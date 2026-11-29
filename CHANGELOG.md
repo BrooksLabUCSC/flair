@@ -43,6 +43,21 @@
     (#718).  That is what was intended: a long read is not a count of one
     transcript when reads are fragmented, so the counts are not normalized by
     isoform length.  The output file name and the values are unchanged
+  * `--check_splice` counts a read for a transcript whose first exon is shorter
+    than three bases.  The window around a splice site was taken as a slice
+    starting three bases before it, which at such a first exon starts below zero,
+    indexes from the end of the vector and comes back empty, so every read over
+    the transcript was rejected (#737).  `check_fusionbp` took the same slice.
+    flair collapse applies the same filter and had the same defect
+  * the help for `--stringent` and `--check_splice`, in flair quantify and in
+    flair collapse, states the checks the code makes (#736), as does modules.rst.
+    `--stringent` has no 80 percent coverage rule, its exception is for a terminal
+    exon shorter than 31 bases rather than 25, it tests a single-exon transcript
+    against both of the transcript's ends, and `--trust_ends` replaces the test
+    rather than relaxing it.  `--check_splice` requires 5 of the 6 bases around a
+    splice site to match rather than 4, and has no separate rule for a 3 base
+    insertion.  Both help texts now state that reads with high error rates fail
+    `--check_splice` at a rate that rises with the number of splice sites (#597)
 * Documentation
   * corrected the v3.0.0 release date in this file to 2026-01-30
   * installing.rst no longer shows a release version for a `+master` tree

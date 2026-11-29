@@ -70,10 +70,12 @@ Optional arguments
                         window size for correcting splice sites (15)
   -s  --support
                         minimum number of supporting reads for an isoform (3)
-  --stringent           [HIGHLY RECOMMENDED] specify if all supporting reads need to be full-length 
-                        (spanning 25 bp of the first and last exons)
-  --check_splice        [HIGHLY RECOMMENDED] enforce coverage of 4 out of 6 bp around each splice site 
-                        and no insertions greater than 3 bp at the splice site DON'T USE WITH DATA WITH HIGH ERROR RATES (old direct-RNA)
+  --stringent           [HIGHLY RECOMMENDED] a read supports a multi-exon isoform only where it covers 
+                        more than 25 bases of both the first and the last exon, or, for a terminal exon 
+                        shorter than 31 bases, starts or ends within 5 bases of the isoform's end
+  --check_splice        [HIGHLY RECOMMENDED] require 5 of the 6 isoform bases around each splice site a 
+                        read covers to be matched, counting each inserted base as a mismatch. DON'T USE 
+                        WITH DATA WITH HIGH ERROR RATES (old direct-RNA)
   -w --end_window
                         window size for comparing TSS/TES (100)
   --noaligntoannot      related to old annotation_reliant, now specify if you don't want an initial alignment 
@@ -380,10 +382,16 @@ Optional arguments
     --support	        Minimum number of supporting reads for an isoform; if s < 1, 
                         it will be treated as a percentage of expression of the gene 
                         (default: 3).
-    --stringent	        Specify if all supporting reads need to be full-length (80% 
-                        coverage and spanning 25 bp of the first and last exons).
-    --check_splice	Enforce coverage of 4 out of 6 bp around each splice site and 
-                        no insertions greater than 3 bp at the splice site. Please note: 
+    --stringent	        A read supports a multi-exon isoform only where it covers more 
+                        than 25 bases of both the first and the last exon, or, for a 
+                        terminal exon shorter than 31 bases, starts or ends within 5 
+                        bases of the isoform's end. A single-exon isoform requires the 
+                        read to start within 25 bases of its start and end within 25 
+                        bases of its end.
+    --check_splice	Require 5 of the 6 isoform bases around each splice site a read 
+                        covers to be matched, counting each inserted base as a mismatch. 
+                        Reads with high error rates, such as older direct RNA, fail this 
+                        at a rate that rises with the number of splice sites. Please note: 
                         If you want to use --annotation_reliant as well, set it to 
                         generate instead of providing an input transcripts fasta file, 
                         otherwise flair may fail to match the transcript IDs. 
@@ -586,9 +594,9 @@ flair quantify
 
 Default: identifes the best isoform assignment based on alignment quality, fraction of read aligned, and fraction of transcript aligned
 
-check_splice: adds check for read matching reference transcript at all splice sites
+check_splice: requires the read to match the isoform at every splice site it covers, 5 of the 6 bases around each
 
-stringent: adds requirement for read to cover at least 25bp of the first and last exons
+stringent: requires the read to cover more than 25 bases of the first and the last exon, and a single-exon isoform almost entirely
 
 If you need your reads to match your isoforms well, use --check_splice and --stringent, while if you need more reads assigned to isoforms for better statistical comparison, use the default.
 
@@ -641,13 +649,19 @@ Optional arguments
                         the old name of this option.
     --isoform_bed	isoform .bed file, must be specified if --stringent or 
                         --check-splice is specified.
-    --stringent	        Supporting reads must cover 80% of their isoform and extend 
-                        at least 25 nt into the first and last exons. If those exons 
-                        are themselves shorter than 25 nt, the requirement becomes 
-                        'must start within 4 nt from the start' or 'end within 4 nt 
-                        from the end'.
-    --check_splice	Enforces coverage of 4 out of 6 bp around each splice site 
-                        and no insertions greater than 3 bp at the splice site.
+    --stringent	        A read is counted for a multi-exon isoform only where it 
+                        covers more than 25 bases of both the first and the last exon, 
+                        or, for a terminal exon shorter than 31 bases, starts or ends 
+                        within 5 bases of the isoform's end. A single-exon isoform 
+                        requires the read to start within 25 bases of its start and 
+                        end within 25 bases of its end. With --trust_ends, each end of 
+                        the read must instead be within 50 bases of the corresponding 
+                        end of the isoform.
+    --check_splice	Requires 5 of the 6 isoform bases around each splice site the 
+                        read covers to be matched, counting each inserted base as a 
+                        mismatch. Reads with high error rates, such as older direct 
+                        RNA, fail this at a rate that rises with the number of splice 
+                        sites.
     --output_bam	If selected, forces output of each reads file aligned to the 
                         FLAIR transcriptome. This will be a bam with no secondary alignments
 

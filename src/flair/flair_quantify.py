@@ -46,12 +46,15 @@ def quantify(isoform_sequences=''):
     parser.add_argument('--isoform_bed', '--isoformbed', default='', type=str, action='store', dest='isoforms',
             help='''isoform .bed file, must be specified if --stringent or check_splice is specified''')
     parser.add_argument('--stringent', default=False, action='store_true', dest='stringent',
-            help='''Supporting reads must cover 80 percent of their isoform and extend at least 25 nt into the
-            first and last exons. If those exons are themselves shorter than 25 nt, the requirement becomes
-            'must start within 4 nt from the start" or "must end within 4 nt from the end" ''')
+            help='''a read is counted for a multi-exon isoform only where it covers more than 25 bases of
+            both the first and the last exon, or, for a terminal exon shorter than 31 bases, starts or ends
+            within 5 bases of the isoform's end; a single-exon isoform requires the read to start within 25
+            bases of its start and end within 25 bases of its end.  With --trust_ends, each end of the read
+            must instead be within 50 bases of the corresponding end of the isoform''')
     parser.add_argument('--check_splice', default=False, action='store_true', dest='check_splice',
-            help='''enforce coverage of 4 out of 6 bp around each splice site and no
-            insertions greater than 3 bp at the splice site''')
+            help='''require 5 of the 6 isoform bases around each splice site the read covers to be matched,
+            counting each inserted base as a mismatch.  Reads with high error rates, such as older direct
+            RNA, fail this at a rate that rises with the number of splice sites''')
     parser.add_argument('--output_bam', default=False, action='store_true', dest='output_bam',
                                             help='whether to output bam file of reads aligned to correct isoforms')
     args = parser.parse_args()

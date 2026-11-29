@@ -22,10 +22,16 @@ def parseargs():
     parser.add_argument('-i', '--isoforms',
                                             help='specify isoforms.bed file if --stringent and/or --check_splice is specified')
     parser.add_argument('--stringent', action='store_true',
-                                            help='only count if read alignment passes stringent criteria')
+                                            help='''only count a read for a multi-exon transcript where it covers more than
+            25 bases of both the first and the last exon, or, for a terminal exon shorter than 31 bases,
+            starts or ends within 5 bases of the transcript's end; a single-exon transcript requires the
+            read to start within 25 bases of its start and end within 25 bases of its end.  With
+            --trust_ends, each end of the read must instead be within 50 bases of the corresponding end
+            of the transcript''')
     parser.add_argument('--check_splice', action='store_true',
-                                            help='''enforce coverage of 4 out of 6 bp around each splice site and no
-            insertions greater than 3 bp at the splice site''')
+                                            help='''require 5 of the 6 transcript bases around each splice site the read
+            covers to be matched, counting each inserted base as a mismatch.  Reads with high error rates,
+            such as older direct RNA, fail this at a rate that rises with the number of splice sites''')
     parser.add_argument('--trust_ends', action='store_true',
                                             help='specify if reads are generated from a long read method with minimal fragmentation')
     parser.add_argument('-t', '--threads', default=4, type=int,
@@ -126,13 +132,20 @@ def check_stringent(coveredpos, exonpos, tlen, blockstarts, blocksizes, trust_en
     else:
         return check_firstlastexon(first_blocksize, last_blocksize, read_start, read_end, tlen, trust_ends)
 
+def splice_site_window(coveredpos, currpos):
+    """The coveredpos within ss_window_flank bases of the splice site at currpos.
+    The start of the slice is clamped at 0: a negative start indexes from the end of
+    coveredpos and gave an empty window, which rejected every read over a transcript
+    whose first exon is shorter than the flank, BrooksLabUCSC/flair#737."""
+    return coveredpos[max(0, currpos - ss_window_flank):currpos + ss_window_flank]
+
 def check_splicesites(coveredpos, exonpos, tstart, tend, tname):
     currpos = 0
     for i in range(len(exonpos)-1):
         elen = exonpos[i]
         currpos += elen
         if tstart < currpos < tend:
-            ssvals = coveredpos[currpos - 3:currpos + 3]
+            ssvals = splice_site_window(coveredpos, currpos)
             totinsert = sum([x-1 for x in ssvals if x > 1]) # value is match = 1 + insertsize
             totmatch = sum([1 for x in ssvals if x >= 1]) # insert at pos still counts as match
             if tname == testtname:
@@ -148,7 +161,7 @@ def check_fusionbp(coveredpos, exonpos, tstart, tend, tname, transcripttobpssind
         eindex = transcripttobpssindex[tname]
         currpos = sum(exonpos[:eindex+1])
         if tstart < currpos < tend:
-            ssvals = coveredpos[currpos - 3:currpos + 3]
+            ssvals = splice_site_window(coveredpos, currpos)
             totinsert = sum([x-1 for x in ssvals if x > 1]) # value is match = 1 + insertsize
             totmatch = sum([1 for x in ssvals if x >= 1]) # insert at pos still counts as match
             if tname == testtname:
@@ -224,7 +237,7 @@ def getbesttranscript(tinfo, args, transcripttoexons, transcripttobpssindex):
     # parse CIGAR + MD tag to ID transcript pos covered by alignment
     # get start + end of transcript on read, alignment block positions
     # also save soft/hard clipping at ends of read
-    # not positions of insertions larger than min_insertion_len, apply those to check_splice
+    # note the positions of insertions, which check_splice counts against the window
     # filter out reads with long indels
     # generate list of 0s and 1s - transcript pos with match to query, val > 1 = insertion
     passingtranscripts = []
@@ -326,7 +339,9 @@ def write_output(args, transcripttoreads):
         countout.write(t + '\t' + str(len(transcripttoreads[t])) + '\n')
 
 
-min_insertion_len = 3
+# bases on each side of a splice site in which matched, mismatched and inserted
+# bases are counted by check_splicesites and check_fusionbp
+ss_window_flank = 3
 num_match_in_ss_window = 4
 trust_ends_window = 50
 large_indel_tolerance = 25
