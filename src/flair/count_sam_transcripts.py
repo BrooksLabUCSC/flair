@@ -34,10 +34,17 @@ def parse_args():
     parser.add_argument('-i', '--isoforms', required=True,
                         help='isoforms bed file for the transcripts the reads are aligned to')
     parser.add_argument('--stringent', action='store_true',
-                        help='only count if read alignment passes stringent criteria')
+                        help=f'''only count a read for a single-exon transcript where it covers more than
+            half of it, and for a multi-exon transcript where each end of the read covers at least
+            {SPLICE_SITE_FLANK} bases of the terminal exon, or, where the transcript has a unique
+            sequence boundary, reaches at least {SPLICE_SITE_FLANK} bases past it.  With --trust_ends,
+            each end of the read must also be within {TRUST_ENDS_WINDOW} bases of the corresponding
+            end of the transcript''')
     parser.add_argument('--check_splice', action='store_true',
-                        help='''enforce coverage of 4 out of 6 bp around each splice site and no
-            insertions greater than 3 bp at the splice site''')
+                        help=f'''allow a read at most {MAX_SPLICE_SITE_MISTAKES} mismatched, deleted or
+            inserted bases in the {2 * SPLICE_SITE_FLANK} transcript bases around each splice site it
+            covers.  Reads with high error rates, such as older direct RNA, fail this at a rate that
+            rises with the number of splice sites''')
     parser.add_argument('--trust_ends', action='store_true',
                         help='specify if reads are generated from a long read method with minimal fragmentation')
     parser.add_argument('-t', '--threads', default=12, type=int,
