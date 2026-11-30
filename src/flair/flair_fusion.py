@@ -89,7 +89,10 @@ def add_subparser(subparsers):
                         help='minimum MAPQ of every piece of a chimeric read in the genome alignment for the '
                              'read to count toward a fusion. Applies to the genome alignments only, not to the '
                              'alignment of reads to annotated transcripts, where a read of a gene with several '
-                             'overlapping isoforms has a low MAPQ regardless (default: %(default)s)')
+                             'overlapping isoforms has a low MAPQ regardless.  The default is higher than in the '
+                             'subcommands that assign a read to an isoform: each piece of a chimeric read is short, '
+                             'and a piece placed on the wrong copy of a repeated sequence reports a fusion that is '
+                             'not there (default: %(default)s)')
     parser.add_argument('--frac_support', type=float, default=0.05,
                         help='minimum fraction of a fusion\'s reads for a fusion isoform to be reported; '
                              'a fusion with one dominant isoform drops its minor ones below this.  For the most '

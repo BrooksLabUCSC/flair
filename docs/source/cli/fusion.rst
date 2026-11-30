@@ -52,7 +52,7 @@
 
 .. option:: --quality QUALITY
 
-   minimum MAPQ of every piece of a chimeric read in the genome alignment for the read to count toward a fusion. Applies to the genome alignments only, not to the alignment of reads to annotated transcripts, where a read of a gene with several overlapping isoforms has a low MAPQ regardless (default: 10)
+   minimum MAPQ of every piece of a chimeric read in the genome alignment for the read to count toward a fusion. Applies to the genome alignments only, not to the alignment of reads to annotated transcripts, where a read of a gene with several overlapping isoforms has a low MAPQ regardless. The default is higher than in the subcommands that assign a read to an isoform: each piece of a chimeric read is short, and a piece placed on the wrong copy of a repeated sequence reports a fusion that is not there (default: 10)
 
 .. option:: --frac_support FRAC_SUPPORT
 
