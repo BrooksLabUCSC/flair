@@ -348,7 +348,7 @@ genome-aligned BAM files directly, with a manifest of each sample's name and
 BAM file, tab-separated.  As with ``flair transcriptome``, include a junction
 reference.
 
-- ``flair spliceevents -m MANIFEST.tsv -g GENOME.fa -f ANNOTATION.gtf --junction_bed LONGREAD.ip_junctions.bed -o OUTPUT``
+- ``flair spliceevents --manifest MANIFEST.tsv -g GENOME.fa -f ANNOTATION.gtf --junction_bed LONGREAD.ip_junctions.bed -o OUTPUT``
 - For a few loci, add ``--region chr12:25,205,001-25,210,000`` or
   ``--region_bed REGIONS.bed``; only the regions' reads and annotation are used,
   and an event reaching past a region is left out rather than counted from part

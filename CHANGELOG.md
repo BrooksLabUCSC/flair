@@ -656,6 +656,8 @@
     isoform: they share the empty junction chain, whose end groups `--max_ends 1`
     merged.  Each group of single-exon isoforms with ends within `--end_window` is
     now its own isoform.  Isoforms on opposite strands are no longer combined.
+  * `--end_window` defaults to 100 bases, where `--endwindow` defaulted to 200.  It
+    is the window flair transcriptome compares ends in, and the two now match.
   * Isoforms without an annotated gene are grouped into novel genes as flair
     transcriptome groups them, by shared splicing, rather than through whichever
     sample genes were seen first.  Isoform and gene ids are numbered in genome

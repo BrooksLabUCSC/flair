@@ -55,7 +55,7 @@ def add_subparser(subparsers):
     parser = subparsers.add_parser('spliceevents', help='Count alternative splicing events from aligned reads',
                                    description=desc)
     required = parser.add_argument_group('required named arguments')
-    required.add_argument('-m', '--manifest', required=True,
+    required.add_argument('--manifest', required=True,
                           help='tab-separated manifest, a line per sample: its name and the path to its '
                                'sorted and indexed bam file aligned to the genome, or the four fields of a '
                                "flair quantify manifest, the name, its condition, its batch and that file.  "
@@ -69,7 +69,7 @@ def add_subparser(subparsers):
                         help='output file name base (default: %(default)s)')
     parser.add_argument('-t', '--threads', type=int, default=12,
                         help='number of threads to run with (default: %(default)s)')
-    parser.add_argument('--annot_basic', default='',
+    parser.add_argument('--annot_basic',
                         help='GTF annotation file of full-length transcripts, such as GENCODE basic, whose '
                              'first and last exons may also be used as internal ones in some reads and '
                              'still count as first and last exons, and which unspliced reads are fragments of, '
@@ -160,7 +160,7 @@ def spliceevents_cmd(args):
                                'event_support', 'quality'),
                         positive=('threads',))
     precheck(files={'manifest': args.manifest, 'annotation GTF': args.annot_gtf,
-                    'basic annotation GTF': args.annot_basic or None,
+                    'basic annotation GTF': args.annot_basic,
                     'junction BED': args.junction_bed, 'STAR junction': args.junction_star,
                     'region BED': args.region_bed},
              programs=PROGRAMS, genome=args.genome,
@@ -198,7 +198,7 @@ def _correction_provenance(args, bamfile):
     """What a sample's corrected reads in a partition are produced from, so that a
     rerun with --keep_intermediate reuses them only where they are what it would
     correct.  The partition's region is part of the file's name, so it is not here."""
-    return provenance(files=(bamfile, args.genome, args.annot_gtf, args.annot_basic or None,
+    return provenance(files=(bamfile, args.genome, args.annot_gtf, args.annot_basic,
                              args.junction_bed, args.junction_star),
                       options={opt: getattr(args, opt)
                                for opt in ('ss_window', 'junction_support', 'quality',

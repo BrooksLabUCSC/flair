@@ -22,7 +22,7 @@
 
 .. option:: --end_window END_WINDOW
 
-   window, in bases, for comparing ends of isoforms with the same intron chain (default: 200)
+   window, in bases, for comparing ends of isoforms with the same intron chain (default: 100)
 
 .. option:: --frac_support FRAC_SUPPORT
 

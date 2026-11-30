@@ -62,7 +62,7 @@ def add_subparser(subparsers):
                         'different samples with different genes are an error, and isoforms have no protein ids')
     parser.add_argument('-o', '--output', default='flair',
                         help="prefix for output file (default: %(default)s)")
-    parser.add_argument('--end_window', type=int, default=200,
+    parser.add_argument('--end_window', type=int, default=100,
                         help="window, in bases, for comparing ends of isoforms with the same intron chain (default: %(default)s)")
     parser.add_argument('--frac_support', type=float, default=0.05,
                         help="minimum share of its gene's reads for an isoform, in one sample, to be kept in the "

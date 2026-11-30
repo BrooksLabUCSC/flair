@@ -279,7 +279,8 @@ flair combine
      -
    * - ``--endwindow``
      - ``--end_window``
-     -
+     - The default is 100 bases, where ``--endwindow`` defaulted to 200.  It is
+       the window flair transcriptome compares ends in.
    * - ``--minpercentusage``
      - ``--frac_support``
      - A fraction of the gene's reads where it was a percentage of them:

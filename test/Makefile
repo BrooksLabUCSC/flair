@@ -1756,10 +1756,10 @@ spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceev
 # again rather than reading the first run's corrected reads, which are not what this
 # run would correct, and gives what a run with nothing to reuse gives
 test-spliceevents-reuse-other-options: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate -o $O/$@
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate --ss_window 50 -o $O/$@ 2> $O/$@.log
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate --ss_window 50 -o $O/$@ 2> $O/$@.log
 	test $$(grep -c 'from other inputs or options' $O/$@.log) -eq 3
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --ss_window 50 -o $O/$@-clean
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --ss_window 50 -o $O/$@-clean
 	diff $O/$@-clean.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv
 	diff $O/$@-clean.spliceevents.psi_junc.tsv $O/$@.spliceevents.psi_junc.tsv
 	$(call cmp_expect,$@.spliceevents.bed)
@@ -1771,7 +1771,7 @@ test-spliceevents-reuse-other-options: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_
 # counts as the sample info file flair diffexp reads, and the counts are those of the
 # same samples named in the two field form (test-spliceevents-outliers)
 test-spliceevents-conditions: mkdirs ${SPLICEEVENTS_MULTI_BAMS} $O/spliceevents.conditions.manifest.tsv
-	flair spliceevents -m $O/spliceevents.conditions.manifest.tsv -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	flair spliceevents --manifest $O/spliceevents.conditions.manifest.tsv -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
 	$(call cmp_expect,$@.spliceevents.sample_info.tsv)
 	diff $E/test-spliceevents-outliers.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv
 	$(call cmp_expect_named,$@.spliceevents.bed,test-spliceevents-outliers.spliceevents.bed)
@@ -1788,7 +1788,7 @@ test-spliceevents-conditions: mkdirs ${SPLICEEVENTS_MULTI_BAMS} $O/spliceevents.
 # traceback for each waiting worker.
 test-spliceevents-stop: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	mkdir -p $O/$@.tmp
-	setsid flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 8 -f $(BASIC_ANNOTATION) \
+	setsid flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 8 -f $(BASIC_ANNOTATION) \
 	    --temp_dir $O/$@.tmp -o $O/$@ 2> $O/$@.err & \
 	    pid=$$!; \
 	    for i in $$(seq 600); do grep -q 'correction 1 of' $O/$@.err && break; sleep 0.05; done; \
@@ -1816,15 +1816,15 @@ define spliceevents_diff
 endef
 
 test-spliceevents: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
 	$(call spliceevents_diff,$@)
 
 test-spliceevents-extraannot: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --annot_basic $(BASIC_ANNOTATION) -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --annot_basic $(BASIC_ANNOTATION) -o $O/$@
 	$(call spliceevents_diff,$@)
 
 test-spliceevents-outliers: mkdirs ${SPLICEEVENTS_MULTI_BAMS} ${SPLICEEVENTS_MULTI_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MULTI_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MULTI_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
 	$(call spliceevents_diff,$@)
 	python3 ../src/flair/spliceevents_outliers.py -i $O/$@ -o $O/$@
 	$(call cmp_expect,$@.spliceevents.outliers.tsv)
@@ -1838,7 +1838,7 @@ test-spliceevents-outliers: mkdirs ${SPLICEEVENTS_MULTI_BAMS} ${SPLICEEVENTS_MUL
 # region's end; KRAS's end events, of all its reads, are left out.  A second region,
 # without genes, adds nothing
 test-spliceevents-region: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region_bed $I/spliceevents.kras_part.bed -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region_bed $I/spliceevents.kras_part.bed -o $O/$@
 	diff <(grep -F 'es|chr12:25215560-25215436(-)' $E/test-spliceevents.spliceevents.counts.tsv) <(sed 1d $O/$@.spliceevents.counts.tsv)
 	diff <(grep -F 'es|chr12:25215560-25215436(-)' $E/test-spliceevents.spliceevents.psi_junc.tsv) <(sed 1d $O/$@.spliceevents.psi_junc.tsv)
 	$(call cmp_expect,$@.spliceevents.regions.bed)
@@ -1849,7 +1849,7 @@ test-spliceevents-region: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 # a region at KRAS's 5' end: expanding it once over the reads that overlap it reaches
 # 25251072, and over the reads that overlap those, 25251120, the whole gene
 test-spliceevents-region-extend: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region=chr12:25205001-25205500 -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region=chr12:25205001-25205500 -o $O/$@
 	$(call cmp_expect,$@.spliceevents.regions.bed)
 	$(call cmp_expect,$@.spliceevents.bed)
 	$(call cmp_expect,$@.spliceevents.counts.tsv)
@@ -1861,7 +1861,7 @@ test-spliceevents-region-extend: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFE
 # give the region's events whatever --partition_items says, as a region is expanded
 # over its reads and transcripts into one cluster
 test-spliceevents-region-partition: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region=chr12:25200001-25235000 --region='chr12 60000000 60010000' --partition_items 1 -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region=chr12:25200001-25235000 --region='chr12 60000000 60010000' --partition_items 1 -o $O/$@
 	diff <(grep -F 'es|chr12:25215560-25215436(-)' $E/test-spliceevents.spliceevents.counts.tsv) <(sed 1d $O/$@.spliceevents.counts.tsv)
 	diff <(grep -F 'es|chr12:25215560-25215436(-)' $E/test-spliceevents.spliceevents.psi_junc.tsv) <(sed 1d $O/$@.spliceevents.psi_junc.tsv)
 	$(call cmp_expect,$@.spliceevents.bed)
@@ -1873,7 +1873,7 @@ test-spliceevents-region-partition: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MAN
 # chromosome can be cut into, gives the events of the default partitions: no read
 # crosses a partition, so where the cuts fall changes nothing
 test-spliceevents-smallparts: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --partition_items 1 -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --partition_items 1 -o $O/$@
 	for s in bed counts.tsv psi_junc.tsv psi_tot.tsv totals.tsv; do \
 	    diff $E/test-spliceevents.spliceevents.$$s $O/$@.spliceevents.$$s || exit 1; done
 	$(call cmp_expect,$@.spliceevents.regions.bed)
@@ -1885,7 +1885,7 @@ test-spliceevents-smallparts: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 
 # whole chromosomes, not cut, give the events of the cut ones
 test-spliceevents-nopartition: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --partition_items 0 -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --partition_items 0 -o $O/$@
 	for s in bed counts.tsv psi_junc.tsv psi_tot.tsv totals.tsv; do \
 	    diff $E/test-spliceevents.spliceevents.$$s $O/$@.spliceevents.$$s || exit 1; done
 	$(call cmp_expect_named,$@.spliceevents.bed,test-spliceevents.spliceevents.bed)
@@ -1899,10 +1899,10 @@ test-spliceevents-nopartition: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST
 # reads, here the one whose file is removed, and gives the same tables
 test-spliceevents-restart: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	rm -rf $O/$@*
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate -o $O/$@
 	mkdir -p $O/$@.first && cp $O/$@.spliceevents.*.tsv $O/$@.first/
 	rm $$(ls $O/$@.intermediate/*/*.read_chains.tsv | head -1)
-	flair --log-level DEBUG spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate -o $O/$@ 2> $O/$@.log
+	flair --log-level DEBUG spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate -o $O/$@ 2> $O/$@.log
 	test $$(grep -c 'reads to the annotated transcripts' $O/$@.log) -eq 1
 	for f in $O/$@.first/*.tsv; do diff $$f $O/$@.$$(basename $$f | sed 's/^$@\.//') || exit 1; done
 	$(call cmp_expect_named,$@.spliceevents.bed,test-spliceevents.spliceevents.bed)
@@ -1916,7 +1916,7 @@ test-spliceevents-restart: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 # is written beside the output; the events are those of a run using $TMPDIR
 test-spliceevents-temp-dir: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	mkdir -p $O/$@.tmp
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --temp_dir $O/$@.tmp -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --temp_dir $O/$@.tmp -o $O/$@
 	diff $E/test-spliceevents.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv
 	test -z "$$(ls $O/$@.tmp)"
 	test ! -e $O/$@.intermediate
@@ -1930,7 +1930,7 @@ test-spliceevents-temp-dir: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 # names a directory they are not in and the run says so
 test-spliceevents-keep-intermediate-with-temp-dir: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	mkdir -p $O/$@.tmp
-	flair spliceevents -m $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate --temp_dir $O/$@.tmp -o $O/$@ > $O/$@.out 2>&1
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_intermediate --temp_dir $O/$@.tmp -o $O/$@ > $O/$@.out 2>&1
 	grep -q -- 'so --temp_dir is not used' $O/$@.out
 	test -d $O/$@.intermediate
 	test -z "$$(ls $O/$@.tmp)" 
@@ -2115,7 +2115,7 @@ test-transcriptome-compress: mkdirs ${BASIC_ALIGN_BAM} ${TI}/basic.annotation.gt
 
 test-spliceevents-compress: mkdirs ${BASIC_ALIGN_BAM} test-spliceevents \
 		$O/spliceevents.manifest.tsv.gz ${TI}/basic.annotation.gtf.gz
-	flair spliceevents -m $O/spliceevents.manifest.tsv.gz -g ${GENOME_FA} -t 4 \
+	flair spliceevents --manifest $O/spliceevents.manifest.tsv.gz -g ${GENOME_FA} -t 4 \
 	   -f ${TI}/basic.annotation.gtf.gz -o $O/$@
 	$(call cmp_expect_sort_as,$@.spliceevents.counts.tsv,test-spliceevents.spliceevents.counts.tsv)
 	$(call cmp_expect_sort_as,$@.spliceevents.totals.tsv,test-spliceevents.spliceevents.totals.tsv)

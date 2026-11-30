@@ -25,7 +25,7 @@ options:
   -o, --output OUTPUT   prefix for output file (default: flair)
   --end_window END_WINDOW
                         window, in bases, for comparing ends of isoforms with
-                        the same intron chain (default: 200)
+                        the same intron chain (default: 100)
   --frac_support FRAC_SUPPORT
                         minimum share of its gene's reads for an isoform, in
                         one sample, to be kept in the combined transcriptome;

@@ -79,11 +79,11 @@ def add_subparser(subparsers):
     parser.add_argument('--batch', action='store_true',
                         help='implies --test. DRIMSeq corrects for the batch of each sample, '
                              'as the sample info TSV beside the counts matrix gives it')
-    parser.add_argument('--condition_a', default='',
+    parser.add_argument('--condition_a',
                         help='implies --test. The reference condition, as named in the counts matrix '
                              'columns; the comparison is --condition_b against this. With neither this '
                              'nor --condition_b given, the two conditions are taken in sorted order')
-    parser.add_argument('--condition_b', default='',
+    parser.add_argument('--condition_b',
                         help='the condition compared against --condition_a')
     parser.add_argument('--temp_dir',
                         help='directory for temporary files; each run makes its own directory, named for the output, in it (default: $TMPDIR or the system temporary directory)')

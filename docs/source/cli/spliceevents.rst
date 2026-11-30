@@ -4,8 +4,8 @@
 
 .. code-block:: text
 
-   usage: flair spliceevents [-h] -m MANIFEST -g GENOME -f GTF [-o OUTPUT]
-                             [-t THREADS] [--annot_basic ANNOT_BASIC]
+   usage: flair spliceevents [-h] --manifest MANIFEST -g GENOME -f GTF
+                             [-o OUTPUT] [-t THREADS] [--annot_basic ANNOT_BASIC]
                              [--junction_star JUNCTION_STAR]
                              [--junction_tab JUNCTION_TAB]
                              [--junction_bed JUNCTION_BED]
@@ -114,7 +114,7 @@
 
 .. rubric:: required named arguments
 
-.. option:: -m, --manifest MANIFEST
+.. option:: --manifest MANIFEST
 
    tab-separated manifest, a line per sample: its name and the path to its sorted and indexed bam file aligned to the genome, or the four fields of a flair quantify manifest, the name, its condition, its batch and that file. With the conditions, the sample info file flair diffexp reads is written beside the counts
 
