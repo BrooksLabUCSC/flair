@@ -151,8 +151,8 @@ def get_bedisoform_info(bedisofile):
     for line in open(bedisofile):
         line = line.rstrip().split('\t')
         thischr, iso, dir, start, esizes, estarts, end = line[0], line[3], line[5], int(line[1]), \
-                                                    [int(x) for x in line[10].split(',')[:-1]], \
-                                                    [int(x) for x in line[11].split(',')[:-1]], int(line[2])
+                                                    [int(x) for x in line[10].rstrip(',').split(',')], \
+                                                    [int(x) for x in line[11].rstrip(',').split(',')], int(line[2])
         exonblocks = []  ##block is gstart, tstart, len
         if dir == '-':
             esizes = esizes[::-1]

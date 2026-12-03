@@ -13,6 +13,10 @@
   * dropped the unused setuptools dependency, which was the last one carrying
     an open advisory (GHSA-h35f-9h28-mq5c)
   * updated certifi, pillow, urllib3 and httpx2 in the lock file
+  * every BED parser accepts `blockSizes` and `blockStarts` with or without a
+    trailing comma, so the output of `flair transcriptome`, which writes no
+    trailing comma, is read correctly.  Previously the last block was dropped,
+    which made `flair variants` misparse those files (#738)
   * the conda environments carry `zlib`.  mappy and ncls publish no linux wheel
     above python 3.12, so pip builds them from source, and mappy needs the zlib
     headers, which the `libzlib` that came in by itself does not have

@@ -109,8 +109,8 @@ def filter_collapsed_isoforms(queryfile, mode, tol, outfile, keep_extra_column=F
         except Exception as ex:
             raise Exception("** filter_collapsed_isoforms FAILED for %s. The final column in this file should be integers, please check." % (queryfile)) from ex
         chrom, name, chrstart = line[0], line[3], int(line[1])
-        sizes = [int(n) for n in line[10].split(',')[:-1]]
-        starts = [int(n) + chrstart for n in line[11].split(',')[:-1]]
+        sizes = [int(n) for n in line[10].rstrip(',').split(',')]
+        starts = [int(n) + chrstart for n in line[11].rstrip(',').split(',')]
         junctions = get_junctions(starts, sizes)
         exons = get_exons(starts, sizes)
         if chrom not in isoforms:

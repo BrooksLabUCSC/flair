@@ -69,6 +69,10 @@ TI = tmp-input
 # reference data
 GENOME_FA = ${TI}/genome.fa
 
+# removes the trailing comma from BED blockSizes and blockStarts, writing the
+# form flair transcriptome produces (issue #738)
+DROP_TRAILING_COMMA = awk 'BEGIN{FS=OFS="\t"} {sub(/,$$/, "", $$11); sub(/,$$/, "", $$12); print}'
+
 ##
 # basic: general tests that programs seem to work
 ##
@@ -210,9 +214,9 @@ test-correct-help: mkdirs
 ###
 # FLAIR COLLAPSE
 ###
-collapse-tests: test-collapse test-collapse-incgtf test-collapse-incgtfannot \
-	test-collapse-annot test-collapse-support test-collapse-support-annot test-collapse-seg1 \
-	test-collapse-help
+collapse-tests: test-collapse test-collapse-no-trailing-comma test-collapse-incgtf \
+	test-collapse-incgtfannot test-collapse-annot test-collapse-support \
+	test-collapse-support-annot test-collapse-seg1 test-collapse-help
 
 # macros to do comparions with expected results
 define collapse_diff
@@ -238,6 +242,18 @@ test-collapse: mkdirs ${GENOME_FA}
 	$(collapse_diff)
 	$(collapse_diff_read_map)
 	$(collapse_promoter_diff)
+
+# issue #738: flair transcriptome writes blockSizes and blockStarts without a
+# trailing comma, so every BED parser must accept it either way.  The same reads
+# with the trailing comma removed must collapse to the isoforms test-collapse
+# produces.
+test-collapse-no-trailing-comma: mkdirs ${GENOME_FA}
+	rm -rf $O/$@.tmp
+	${DROP_TRAILING_COMMA} $(BASIC_CORRECT_READS_BED) > $O/$@.reads.bed
+	flair collapse -r $(BASIC_READS_FA) -q $O/$@.reads.bed -g ${GENOME_FA} -t 4 --generate_map --temp_dir $O/$@.tmp --keep_intermediate -f $(BASIC_ANNOTATION) -o $O/$@ -p $(BASIC_PROMOTER_REGIONS) --gene_tss
+	diff <(sort $E/test-collapse.isoforms.bed) <(sort $O/$@.isoforms.bed)
+	diff <(sort $E/test-collapse.isoforms.gtf) <(sort $O/$@.isoforms.gtf)
+	diff <(${DROP_TRAILING_COMMA} $E/test-collapse.promoter_supported.bed | sort) <(sort $O/$@.promoter_supported.bed)
 
 test-collapse-incgtf: mkdirs ${GENOME_FA}
 	rm -rf $O/$@.tmp

@@ -36,8 +36,8 @@ def main():
 
 def get_info(line):
     chrom, name, chrstart = line[0], line[3], int(line[1])
-    sizes = [int(n) for n in line[10].split(',')[:-1]]
-    starts = [int(n) + chrstart for n in line[11].split(',')[:-1]]
+    sizes = [int(n) for n in line[10].rstrip(',').split(',')]
+    starts = [int(n) + chrstart for n in line[11].rstrip(',').split(',')]
     return chrom, name, sizes, starts
 
 

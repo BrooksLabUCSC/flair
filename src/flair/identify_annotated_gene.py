@@ -6,8 +6,8 @@ from flair import FlairInputDataError
 
 def get_junctions(line):
     junctions = set()
-    starts = [int(n) + 1 for n in line[20].split(',')[:-1]]
-    sizes = [int(n) - 1 for n in line[18].split(',')[:-1]]  # for indexing purposes
+    starts = [int(n) + 1 for n in line[20].rstrip(',').split(',')]
+    sizes = [int(n) - 1 for n in line[18].rstrip(',').split(',')]  # for indexing purposes
     if len(starts) == 1:
         return
     for b in range(len(starts)-1): # block
@@ -67,8 +67,8 @@ def main():
         for line in ref:
             line = line.rstrip().split('\t')
             gene, chrom, strand, numblocks = line[0], line[1], line[2], int(line[7])
-            blockstarts = [int(n) + 1 for n in line[8].split(',')[:-1]]
-            blockends = [int(n) for n in line[9].split(',')[:-1]]
+            blockstarts = [int(n) + 1 for n in line[8].rstrip(',').split(',')]
+            blockends = [int(n) for n in line[9].rstrip(',').split(',')]
             if chrom not in all_juncs:
                 # annotated_juncs[chrom] = []
                 all_juncs[chrom] = {}
@@ -164,7 +164,7 @@ def main():
                         gene_hits[gene] += 1  # gene name, number of hits
 
             if not gene_hits:
-                starts = [int(x) for x in line[20].split(',')[:-1]]  # block/exon starts
+                starts = [int(x) for x in line[20].rstrip(',').split(',')]  # block/exon starts
                 line[9] += '_' + chrom + ':' + str(starts[0])[:-3] + '000'
                 writer.writerow(line)
             else:

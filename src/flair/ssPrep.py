@@ -100,8 +100,8 @@ class BED12(object):
                 self.chrom, self.start, self.end, self.name = cols[0], int(cols[1]), int(cols[2]), cols[3]
                 self.score, self.strand, self.c1, self.c2 = int(cols[4]), cols[5], int(cols[6]), int(cols[7])
                 self.color, self.exons = cols[8], int(cols[9])
-                self.sizes = [int(x) for x in cols[10].split(",")[:-1]] if cols[10][-1] == "," else [int(x) for x in (cols[10]+",").split(",")[:-1]]
-                self.starts = [int(x) for x in cols[11].split(",")[:-1]] if cols[11][-1] == "," else [int(x) for x in (cols[11]+",").split(",")[:-1]]
+                self.sizes = [int(x) for x in cols[10].rstrip(",").split(",")]
+                self.starts = [int(x) for x in cols[11].rstrip(",").split(",")]
                 yield cols
 
     def _bed_error(self, desc):

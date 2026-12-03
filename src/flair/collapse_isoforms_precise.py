@@ -60,8 +60,8 @@ outputfname=args.output
 quiet=args.quiet
 
 def get_junctions(line):
-    starts = [int(n) for n in line[20].split(',')[:-1]]
-    sizes = [int(n) for n in line[18].split(',')[:-1]]
+    starts = [int(n) for n in line[20].rstrip(',').split(',')]
+    sizes = [int(n) for n in line[18].rstrip(',').split(',')]
     if len(starts) == 1:
         return 0, 0
     junctions = set()
@@ -72,8 +72,8 @@ def get_junctions(line):
 
 def get_junctions_bed12(line):
     chrstart = int(line[1])
-    starts = [int(n) + chrstart + 1 for n in line[11].split(',')[:-1]]
-    sizes = [int(n) - 1 for n in line[10].split(',')[:-1]]
+    starts = [int(n) + chrstart + 1 for n in line[11].rstrip(',').split(',')]
+    sizes = [int(n) - 1 for n in line[10].rstrip(',').split(',')]
     if len(starts) == 1:
         return 0, 0
     junctions = set()
@@ -538,8 +538,8 @@ def edit_line(line, tss, tes, blocksize=''):
         line[15] = tss
         line[16] = tes
         return line
-    bsizes = [int(x) for x in line[18].split(',')[:-1]]
-    bstarts = [int(x) for x in line[20].split(',')[:-1]]
+    bsizes = [int(x) for x in line[18].rstrip(',').split(',')]
+    bstarts = [int(x) for x in line[20].rstrip(',').split(',')]
     tstart = int(line[15])  # current chrom start
     tend = int(line[16])
     bsizes[0] += tstart - tss
@@ -560,8 +560,8 @@ def edit_line_bed12(line, tss, tes, blocksize=''):
         line[1] = line[6] = tss
         line[2] = line[7] = tes
         return line
-    bsizes = [int(x) for x in line[10].split(',')[:-1]]
-    bstarts = [int(x) for x in line[11].split(',')[:-1]]
+    bsizes = [int(x) for x in line[10].rstrip(',').split(',')]
+    bstarts = [int(x) for x in line[11].rstrip(',').split(',')]
     tstart = int(line[1])  # current chrom start
     tend = int(line[2])
     bsizes[0] += tstart - tss
