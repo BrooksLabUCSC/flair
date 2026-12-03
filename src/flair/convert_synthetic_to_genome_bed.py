@@ -5,7 +5,7 @@ import sys, os
 def get_iso_to_reads(readmapfile):
     isoreadsup = {}
     for line in open(readmapfile):
-        line = line.split('\t')
+        line = line.rstrip().split('\t')
         reads = line[1].split(',')
         isoreadsup[line[0]] = set(reads)
     return isoreadsup
@@ -22,7 +22,7 @@ def get_paralog_ref(paralogfile):
     genetoparalogs = {}
     # 5  244     2       69321074        69338940        1       ENSG00000205572 SERF1B  small EDRK-rich factor 1B (centromeric) [Source:HGNC Symbol;Acc:10756]
     for line in open(paralogfile):
-        line = line.split('\t')
+        line = line.rstrip().split('\t')
         group = line[1]
         gname = line[6]
         if group not in grouptogenes: grouptogenes[group] = set()

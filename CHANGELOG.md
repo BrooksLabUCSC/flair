@@ -32,6 +32,10 @@
   * two isoforms of one name in the first pass BED stop the run, naming both of
     them, rather than one replacing the other
 * FLAIR fusion
+  * the fusion reads FASTA/FASTQ holds every supporting read.  The read map was
+    split without stripping the newline, so the last read name of each isoform
+    carried a `\n` and never matched, leaving that read out (found while
+    fixing #738)
   * keep the 500 base gene padding inside the sequence.  A gene starting within
     500 bases of a sequence start failed with `ValueError: start out of range`,
     and the far end truncated silently, leaving coordinates that claimed a
