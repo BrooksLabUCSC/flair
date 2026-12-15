@@ -6,9 +6,9 @@ import os
 import os.path as osp
 import shutil
 import pysam
-import logging
 from collections import namedtuple
 from flair.read_processing import fetch_reads, generate_genomic_alignment_read_to_clipping_file
+from flair import read_usage
 from flair.read_correction import filter_correct_group_reads
 from flair.annotation_alignment import identify_good_match_to_annot
 from flair.junction_correct import UNKNOWN_STRAND
@@ -59,6 +59,11 @@ def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junctio
 
 # a read's corrected ends, all event calling needs of it beyond its junction chain
 ReadEnds = namedtuple('ReadEnds', ('start', 'end'))
+
+
+def read_usage_path(partition, sample):
+    "the file of why a sample's reads in a partition were used or not, BrooksLabUCSC/flair#739"
+    return f'{partition.file_prefix}_{sample}.read_usage.tsv'
 
 
 def read_chains_path(partition, sample):
@@ -125,14 +130,16 @@ def annotated_genes(isoform, annots):
     return tuple(sorted(genes, key=lambda g: annots.gene_to_exons[g][0][0], reverse=(strand == '-'))), strand
 
 
-def fragment_chains(reads, fragment_exons, trust_strand):
+def fragment_chains(reads, fragment_exons, trust_strand, usage):
     """the unspliced reads that are fragments of one gene (AnnotatedFragmentExons), as a ReadChain
-    per gene and kind"""
+    per gene and kind, counting into usage the reads that are a fragment of none"""
     by_fragment = {}
     for read in reads:
         found = fragment_exons.fragment(read.start, read.end, read.strand if trust_strand else None)
         if found is not None:
             by_fragment.setdefault(found, []).append(ReadEnds(read.start, read.end))
+    usage.count(read_usage.GROUPING, read_usage.NOT_A_TERMINAL_EXON_FRAGMENT,
+                len(reads) - sum(len(ends) for ends in by_fragment.values()))
     return [ReadChain((gene,), (), strand, ends, kind) for (kind, gene, strand), ends in sorted(by_fragment.items())]
 
 
@@ -151,15 +158,17 @@ def sample_read_chains(region, work_dir, bamfile_name, genome, junction_correcto
                                       windows=windows)
     fragment_exons = AnnotatedFragmentExons(terminal_exons, annots)
     chains = []
+    usage.entered(read_usage.GROUPING, sum(isoform.num_reads for isoform in sj_to_ends.values()))
     for (_, juncs), isoform in sj_to_ends.items():
         if len(juncs) > 0:
             genes, strand = annotated_genes(isoform, annots)
             if strand is None:
-                logging.debug(f'reads dropped: strand unknown and not given by a gene: {juncs}')
+                usage.count(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED, isoform.num_reads)
             else:
                 chains.append(ReadChain(genes, tuple((j.start, j.end) for j in juncs), strand, isoform.reads))
         else:
-            chains.extend(fragment_chains(isoform.reads, fragment_exons, trust_strand))
+            chains.extend(fragment_chains(isoform.reads, fragment_exons, trust_strand, usage))
+    usage.left(read_usage.GROUPING, sum(len(chain.ends) for chain in chains))
     return chains
 
 

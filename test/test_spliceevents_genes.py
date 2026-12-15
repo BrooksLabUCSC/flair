@@ -9,6 +9,7 @@ from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.isoform_data import Isoform, Junc
 from flair.spliceevents_events import extract_terminal_info
 from flair.spliceevents_genes import novel_genes_of_chains, gene_junctions, group_chains
+from flair.read_usage import ReadUsage, NOT_A_TERMINAL_EXON_FRAGMENT
 from flair.spliceevents_reads import (annotated_genes, ReadEnds, ReadChain, read_read_chains, write_read_chains,
                                       annotated_terminal_exons, annotated_terminal_splice_sites, AnnotatedFragmentExons,
                                       AnnotatedTerminalExon, fragment_chains)
@@ -263,11 +264,14 @@ class _Read:
 
 def test_fragments_are_a_chain_per_gene_and_kind(tmp_path):
     reads = [_Read(520, 650), _Read(530, 640, '-'), _Read(50, 180), _Read(320, 380)]
-    chains = fragment_chains(reads, _fragment_exons(tmp_path), trust_strand=False)
+    usage = ReadUsage()
+    chains = fragment_chains(reads, _fragment_exons(tmp_path), False, usage)
     assert chains == [ReadChain(('A',), (), '+', [ReadEnds(50, 180)], 'first'),
                       ReadChain(('A',), (), '+', [ReadEnds(520, 650), ReadEnds(530, 640)], 'last')]
+    # the read of neither terminal exon is counted rather than left out in silence
+    assert [(row.reason, row.count) for row in usage.rows()] == [(NOT_A_TERMINAL_EXON_FRAGMENT, 1)]
     # with a trusted strand, the read on - isn't A's
-    chains = fragment_chains(reads, _fragment_exons(tmp_path), trust_strand=True)
+    chains = fragment_chains(reads, _fragment_exons(tmp_path), True, ReadUsage())
     assert [len(chain.ends) for chain in chains] == [1, 1]
 
 

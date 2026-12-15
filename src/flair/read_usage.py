@@ -9,6 +9,7 @@ A worker counts into its own ReadUsage and writes it, since the workers are fork
 the parent sums the files with combine_usage_files and writes the run's table.  The
 design is dev/design/read-usage-accounting.md.
 """
+import os
 from collections import namedtuple
 from flair.read_usage_tsv import ReadUsageReader, ReadUsageWriter
 
@@ -68,6 +69,9 @@ NO_TRANSCRIPT_PASSED = 'no_transcript_passed'
 GROUPING = 'grouping'
 STRAND_UNRESOLVED = 'strand_unresolved'
 INTERNALLY_PRIMED = 'internally_primed'
+# flair spliceevents: an unspliced read that is a fragment of no annotated gene's
+# first or last exon, which is all it can be counted for without junctions
+NOT_A_TERMINAL_EXON_FRAGMENT = 'not_a_terminal_exon_fragment'
 
 # flair transcriptome: the candidate isoforms built from the groups, each group giving
 # an isoform for each of its end variants
@@ -187,10 +191,13 @@ def _summed_rows(rows):
             for (sample, region, stage, reason, unit, gene), count in summed.items()]
 
 
-def combine_usage_files(read_usage_tsvs):
-    "the rows of the workers' tables, summed and ordered as one table's rows are"
+def combine_usage_files(read_usage_tsvs, missing_ok=False):
+    """The rows of the workers' tables, summed and ordered as one table's rows are.
+    With missing_ok, a file that is absent counts as no rows, for a caller whose
+    workers reuse an intermediate of an earlier run that wrote no table."""
     rows = []
-    for read_usage_tsv in read_usage_tsvs:
+    present = [path for path in read_usage_tsvs if os.path.exists(path)] if missing_ok else read_usage_tsvs
+    for read_usage_tsv in present:
         rows.extend(UsageRow(row.sample, row.region, row.stage, row.reason,
                              row.unit, row.count, row.gene)
                     for row in ReadUsageReader(read_usage_tsv))
