@@ -35,14 +35,14 @@ class FlairLogFormatter(logging.Formatter):
 
 
 def debug_logging():
-    "whether debug logging was asked for"
+    "whether debug logging was requested"
     return logging.getLogger().getEffectiveLevel() <= logging.DEBUG
 
 
 def quiet_pipettor_failures():
     """pipettor logs a failed process at ERROR, with a traceback of the flair code
     that started it; run_program reports the failure as a tool error instead, so the
-    record is dropped unless debug logging was asked for."""
+    record is dropped unless debug logging was requested."""
     if not debug_logging():
         logging.getLogger(pipettor.LOGGER_NAME).setLevel(logging.CRITICAL)
 
@@ -66,7 +66,7 @@ def log_run_start():
 
 def child_log_level_opt():
     """The --log-level option for a flair program this run starts, so that its
-    progress and its diagnostics are those the run was asked for.  The level is
+    progress and its diagnostics are those requested for the run.  The level is
     passed as a number, which covers a level that has no name."""
     return f'--log-level={logging.getLogger().getEffectiveLevel()}'
 
@@ -98,14 +98,20 @@ def count_reads_read(count):
             _reads_read.value += count
 
 
-def report_reads_used(used, what):
-    """How many of the reads a run read it reported, which is otherwise only in the
-    outputs: a run that reports a quarter of its reads looks like one that reports
-    all of them, and a low-quality library, a wrong threshold and an incomplete annotation look
-    alike."""
+def report_reads_used(used, what, of_noun, of_plural):
+    """How many of the reads a run counted it reported, which is otherwise only in the
+    outputs: a run that reports a quarter of its reads looks like one that reports all
+    of them, and a low-quality library, a wrong threshold and an incomplete annotation
+    look alike.
+
+    of_noun and of_plural name what the count is of.  Nothing counts the reads of the
+    input, so the count is of the reads some stage was given, and naming that stage
+    keeps the fraction from being read as a fraction of the input
+    (dev/design/read-usage-accounting.md).  The run's table of why its reads were used
+    or not is OUTPUT.read_usage.tsv."""
     read = _reads_read.value
     if read > 0:
-        logging.info(f"of {plural(read, 'read')} read, {used} {what} ({100 * used / read:.0f}%)")
+        logging.info(f"of {plural(read, of_noun, of_plural)}, {used} {what} ({100 * used / read:.0f}%)")
 
 
 def start_task_progress(total):

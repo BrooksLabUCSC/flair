@@ -706,6 +706,7 @@ test-quantify: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUAN
 	$(call cmp_expect_read_map,$@.isoforms.A3.read.map.tsv)
 	$(call cmp_expect_read_map,$@.isoforms.B1.read.map.tsv)
 	$(call cmp_expect_read_map,$@.isoforms.B2.read.map.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 test-quantify-normends: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUANTIFY_MANIFEST}
 	flair quantify --manifest $(QUANTIFY_MANIFEST) --genome ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) --generate_map -o $O/$@ --normalize_ends

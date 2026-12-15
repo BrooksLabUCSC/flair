@@ -28,7 +28,7 @@ from flair.gene_identification import build_genes, _gene_span
 from flair.read_processing import generate_genomic_alignment_read_to_clipping_file
 from flair.read_correction import filter_correct_group_reads
 from flair import read_usage
-from flair.read_usage import ReadUsage, combine_usage_files, write_usage_rows
+from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage, combine_usage_files, write_usage_rows
 from flair.annotation_data import annot_data_from_gtf
 from flair.pycbio.hgdata.bed import BedReader
 from flair.predictProductivity import predict_productivity
@@ -288,10 +288,6 @@ def add_subparser(subparsers):
                              'an isoform and its reads, comma-separated, under a header')
     parser.set_defaults(entry=transcriptome_cmd)
 
-
-# why the reads of each region were used or not, written by every partition and
-# combined into the run's table (BrooksLabUCSC/flair#739)
-READ_USAGE_SUFFIX = '.read_usage.tsv'
 
 # what a run writes, so that an input that is one of them is rejected before the run
 # starts (precheck).  The bigBed is the one that does not take the compression suffix
@@ -1986,7 +1982,8 @@ def flair_transcriptome(*, genome_aligned_bam, genome, sample_name, output, anno
                             'the reads are aligned to the genome and annotation given')
         report_reads_used(sum(row.full_length_reads for row in
                               IsoformCountsReader(compressed_path(args.output + '.isoforms.counts.tsv'))),
-                          'assigned to a reported isoform')
+                          'assigned to a reported isoform',
+                          'read aligned in the regions', 'reads aligned in the regions')
 
     finally:
         # also on failure, so runs don't leave their files in $TMPDIR

@@ -83,6 +83,9 @@ CONTAINED_OR_LOW_EXPRESSION = 'contained_or_low_expression'
 SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
 
 
+# what a run's table is named, after its output file name base
+READ_USAGE_SUFFIX = '.read_usage.tsv'
+
 # the stages in the order a table lists them.  A run uses the stages of its own
 # subcommand, so these are not the stages of any one run
 STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, BATCH_INTAKE,
