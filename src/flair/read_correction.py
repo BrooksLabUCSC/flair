@@ -119,7 +119,7 @@ def filter_correct_group_reads(*, bam_file, region, read_to_annot_transcript,
                                                trust_strand=trust_strand,
                                                check_motifs=check_motifs,
                                                usage=usage)
-    usage.entered(read_usage.INTAKE, fetched)
-    usage.left(read_usage.INTAKE, corrected)
+    usage.entered(read_usage.INTAKE, fetched, unit=read_usage.ALIGNMENT)
+    usage.left(read_usage.INTAKE, corrected, unit=read_usage.ALIGNMENT)
     usage.entered(read_usage.CORRECTION, corrected)
     usage.left(read_usage.CORRECTION, grouped)

@@ -238,6 +238,39 @@ Read maps and id maps
 The isoform FASTA contains one record per isoform, named by its FLT id, or
 ``FLT00000001|H1`` for an allele of ``flair isoalleles``.
 
+.. _read-usage-format-label:
+
+The read usage table
+--------------------
+
+``<output>.read_usage.tsv``, written by ``flair transcriptome``, ``flair quantify``
+and ``flair spliceevents``, records what became of the reads a run was given.
+:ref:`read-usage-label` covers how to read it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 85
+
+   * - Column
+     - Contents
+   * - ``sample``
+     - the sample these rows count, empty in a run of one unnamed sample
+   * - ``region``
+     - the region they were counted in, ``chrom:start-end``, empty where the stage
+       has no region
+   * - ``stage``
+     - the point in the run that counted them
+   * - ``reason``
+     - why they went no further; ``entered`` and ``left`` on the rows counting what
+       the stage was given and what it passed on
+   * - ``unit``
+     - what is counted: ``alignment`` at an intake stage, ``read`` after it,
+       ``isoform`` where a stage discards isoforms
+   * - ``count``
+     - how many
+   * - ``gene``
+     - the gene they were counted for, empty where the stage has none
+
 flair spliceevents tables
 -------------------------
 

@@ -42,19 +42,19 @@ def should_process_read(read, region, min_quality, keep_sup, usage, allow_outsid
     reason into usage, a ReadUsage, where it is not.  A read is counted for the first
     reason that applies, the tests after it never reached."""
     if read.mapping_quality < min_quality:
-        usage.count(read_usage.INTAKE, read_usage.LOW_QUALITY)
+        usage.count(read_usage.INTAKE, read_usage.LOW_QUALITY, unit=read_usage.ALIGNMENT)
         return False
     if read.is_secondary:
-        usage.count(read_usage.INTAKE, read_usage.SECONDARY_ALIGNMENT)
+        usage.count(read_usage.INTAKE, read_usage.SECONDARY_ALIGNMENT, unit=read_usage.ALIGNMENT)
         return False
     if read.is_supplementary and not keep_sup:
-        usage.count(read_usage.INTAKE, read_usage.SUPPLEMENTARY_ALIGNMENT)
+        usage.count(read_usage.INTAKE, read_usage.SUPPLEMENTARY_ALIGNMENT, unit=read_usage.ALIGNMENT)
         return False
     if read.reference_name != region.name:
-        usage.count(read_usage.INTAKE, read_usage.WRONG_REFERENCE)
+        usage.count(read_usage.INTAKE, read_usage.WRONG_REFERENCE, unit=read_usage.ALIGNMENT)
         return False
     if not (region.start <= read.reference_start and read.reference_end <= region.end) and not allow_outside_range:
-        usage.count(read_usage.INTAKE, read_usage.OUTSIDE_REGION)
+        usage.count(read_usage.INTAKE, read_usage.OUTSIDE_REGION, unit=read_usage.ALIGNMENT)
         return False
     return True
 

@@ -1,0 +1,194 @@
+.. _understanding-results-label:
+
+Understanding FLAIR results
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A run reports what it produced, such as the isoforms of ``flair transcriptome`` or
+the counts of ``flair quantify``.  It also writes a table of what became of the reads
+that are not in that output: ``OUTPUT.read_usage.tsv``, where ``OUTPUT`` is the file
+name base given to ``-o``.
+
+``flair transcriptome``, ``flair quantify`` and ``flair spliceevents`` write it.
+
+.. _read-usage-label:
+
+The read usage table
+====================
+
+A stage is a point where a subcommand can discard what it is given.  Each stage
+records what entered it, what left it, and a reason for each read in between::
+
+   sample  region                   stage               reason                      unit       count
+   sample1 chr20:35542020-35592231  intake              entered                     alignment  90
+   sample1 chr20:35542020-35592231  intake              left                        alignment  90
+   sample1 chr20:35542020-35592231  correction          entered                     read       90
+   sample1 chr20:35542020-35592231  correction          junction_correction_failed  read        6
+   sample1 chr20:35542020-35592231  correction          left                        read       84
+   sample1 chr20:35542020-35592231  grouping            entered                     read       84
+   sample1 chr20:35542020-35592231  grouping            left                        read       84
+   sample1 chr20:35542020-35592231  candidate_isoforms  entered                     read       84
+   sample1 chr20:35542020-35592231  candidate_isoforms  left                        read       84
+   sample1 chr20:35542020-35592231  isoform_filtering   entered                     isoform    13
+   sample1 chr20:35542020-35592231  isoform_filtering   entered                     read       84
+   sample1 chr20:35542020-35592231  isoform_filtering   subset_of_another_isoform   isoform     5
+   sample1 chr20:35542020-35592231  isoform_filtering   subset_of_another_isoform   read        6
+   sample1 chr20:35542020-35592231  isoform_filtering   left                        isoform     8
+   sample1 chr20:35542020-35592231  isoform_filtering   left                        read       78
+
+The columns are in :ref:`file-formats-label`.  Reading one stage:
+
+* ``entered`` less the counts of its reasons is ``left``.  Above, 90 reads entered
+  correction, 6 failed it, and 84 left it.
+* a stage that discards isoforms counts both: the isoforms and the reads they
+  contained, which the run drops with them.  Above, 5 of the region's 13 candidate
+  isoforms were subsets of another, and 6 reads went with them.
+* the first stage counts alignments.  A read has several, and the secondary and
+  supplementary ones are left out there, so a count of them is not a count of reads
+  dropped.  Every stage after it counts reads, each of which reached it as one
+  primary alignment.
+* the rows are per region, so a count for the whole run is a sum over the regions,
+  and a region with an unexpected count can be run on its own.
+
+Some reasons are not reads dropped
+----------------------------------
+
+A read passed from one stage to the next is a row of the stage it leaves, so that a
+stage's entered less its reasons is still what left it.  These rows are handoffs:
+
+* ``realigned``, in ``flair quantify``: the read was not assigned from its genome
+  alignment, and is what enters the realignment stage.
+* ``in_an_earlier_batch`` and ``counted_for_a_fusion``, in ``flair quantify``: another
+  batch of genes, or the counting of fusion isoforms, counts the read.
+
+The table does not balance against the input
+--------------------------------------------
+
+Nothing counts the reads of the input, which would cost a pass over each BAM, so the
+table has no run-wide total and the used and discarded counts do not sum to the reads
+given to the run.
+
+What the table does give is a chain: what left one stage against what entered the
+next.  Where those differ, the reads between them are accounted for by nothing, which
+is visible as a gap rather than absorbed into a percentage.  The summary line a run
+prints names what its own count was of, such as ``of 449 reads over the isoforms, 312
+counted for an isoform``, and is not a fraction of the input either.
+
+.. _read-usage-reasons-label:
+
+The reasons
+===========
+
+flair transcriptome and flair spliceevents
+------------------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Reason
+     - Stage
+     - What it is, and what changes it
+   * - ``low_quality``
+     - intake
+     - MAPQ below ``--quality``.
+   * - ``secondary_alignment``, ``supplementary_alignment``
+     - intake
+     - Not the read's primary alignment.  ``--keep_supplementary`` keeps the
+       supplementary ones.
+   * - ``wrong_reference``, ``outside_region``
+     - intake
+     - The alignment is not in the region being run.
+   * - ``junction_correction_failed``
+     - correction
+     - A splice junction of the read is supported by no annotated junction and by too
+       few other reads.  ``--junction_support``, ``--ss_window``, ``--junction_bed``,
+       ``--junction_star`` and the annotation given with ``-f`` change what supports
+       one.
+   * - ``single_exon_not_kept``
+     - correction
+     - An unspliced read where single-exon reads are not kept.
+   * - ``internally_primed``
+     - grouping
+     - An unspliced read ending in genomic A, taken to be primed inside a transcript
+       rather than at its end.  ``--keep_internally_primed`` keeps these.
+   * - ``strand_unresolved``
+     - grouping
+     - Neither the read's junctions nor an annotated gene gave the strand.  An
+       annotation that covers the locus resolves it; ``--trust_strand`` takes the
+       strand of the alignment.
+   * - ``not_a_terminal_exon_fragment``
+     - grouping
+     - flair spliceevents only: an unspliced read that is a fragment of no annotated
+       gene's first or last exon.  ``--annot_basic`` gives the annotation those exons
+       are taken from.
+   * - ``support_below_threshold``
+     - candidate_isoforms
+     - The reads of a junction chain, or of a cluster of single-exon reads, are fewer
+       than ``--sjc_support`` or ``--single_exon_support``.
+   * - ``subset_of_another_isoform``
+     - isoform_filtering
+     - The isoform's junctions are a run of a longer isoform's.  ``--filter``
+       comprehensive or ginormous keeps these.
+   * - ``in_a_terminal_exon``
+     - isoform_filtering
+     - A single-exon isoform starting inside the 3' terminal exon of a spliced
+       isoform, so it is a fragment of that transcript's end.
+   * - ``contained_or_low_expression``
+     - isoform_filtering
+     - A single-exon isoform inside another, without the reads to be reported
+       separately.
+
+flair quantify
+--------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Reason
+     - Stage
+     - What it is, and what changes it
+   * - ``over_no_isoform``
+     - batch_intake
+     - The alignment overlaps none of the isoforms given with ``--isoform_bed``.  A
+       transcriptome that does not cover the locus is the usual cause.
+   * - ``no_sequence``
+     - batch_intake
+     - The BAM record has no read sequence, so the read cannot be realigned.
+   * - ``no_single_exon_isoform``
+     - direct_assignment
+     - An unspliced read over no single-exon isoform.  Unspliced reads are never
+       realigned, so there is nothing else for them to be counted for.
+   * - ``unmapped``
+     - realignment
+     - minimap2 aligned the read to none of the batch's transcripts.
+   * - ``no_transcript_passed``
+     - realignment
+     - The read aligned to a transcript but is not full length for it: it does not
+       cover every junction and reach into the first and last exons.  This is the
+       usual reason for a read counted in a genome browser and not by FLAIR.
+   * - ``clipping_beyond_genomic``, ``excess_clipping``
+     - realignment
+     - The alignment to the transcript is clipped more than the read's genome
+       alignment was.
+
+.. _read-usage-region-label:
+
+Run a region while investigating
+================================
+
+The table has a row per region, stage and reason, so a whole genome run writes
+thousands of rows and a run of one locus writes tens.  When the question is about one
+gene or one locus, run that region rather than reading the table of a whole run::
+
+   flair transcriptome -b reads.bam -g genome.fa -f annotation.gtf \
+       --region chr20:35,542,020-35,592,231 -o kras_check
+
+``--region`` takes several, and ``--region_bed`` takes a file of them.  Both are
+accepted by ``flair transcriptome`` and ``flair spliceevents``.  A region run is also
+fast enough to repeat with a threshold changed, which is how to tell a filter that is
+too strict from reads that were never going to be counted.
+
+``flair quantify`` has no region option.  Give it an ``--isoform_bed`` of the
+isoforms of interest instead, which limits the reads it takes in and the table it
+writes.

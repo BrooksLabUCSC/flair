@@ -444,7 +444,7 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
             fetched += 1
             reason = _batch_intake_reason(read, loci, prev_end, fusion_reads)
             if reason is not None:
-                usage.count(read_usage.BATCH_INTAKE, reason)
+                usage.count(read_usage.BATCH_INTAKE, reason, unit=read_usage.ALIGNMENT)
             else:
                 num_intake += 1
                 if not read_introns(read):
@@ -462,8 +462,8 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
                         clip_fh.write(read.query_name + '\t'
                                       + '\t'.join(str(c) for c in cigar_clipping(read.cigartuples)) + '\n')
                         num_realign += 1
-    usage.entered(read_usage.BATCH_INTAKE, fetched)
-    usage.left(read_usage.BATCH_INTAKE, num_intake)
+    usage.entered(read_usage.BATCH_INTAKE, fetched, unit=read_usage.ALIGNMENT)
+    usage.left(read_usage.BATCH_INTAKE, num_intake, unit=read_usage.ALIGNMENT)
     usage.entered(read_usage.DIRECT_ASSIGNMENT, num_intake)
     # a read passed to the realignment goes no further in this stage, and is what
     # enters the next one

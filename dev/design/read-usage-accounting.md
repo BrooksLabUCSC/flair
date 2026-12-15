@@ -119,6 +119,9 @@ Per item, written only when requested, in the manner of `--generate_map`: the re
 name, the stage, the reason it ended at, and a detail column for the value that
 determined it, such as the MAPQ.
 
+The read name is the first column because the use of this file is `grep readname`,
+not a join against the read map.  One row per read keeps that grep to one line.
+
 `count_sam_transcripts` is run as a child program, so it writes its own rows to a file
 the caller names, as it does for the read map, and the caller combines them.
 

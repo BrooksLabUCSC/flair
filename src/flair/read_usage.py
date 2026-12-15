@@ -13,7 +13,10 @@ import os
 from collections import namedtuple
 from flair.read_usage_tsv import ReadUsageReader, ReadUsageWriter
 
-# what is counted
+# what is counted.  An intake stage counts alignments, since a read has several and
+# the secondary and supplementary ones are left out there; every stage after it counts
+# reads, each of which reached it as one primary alignment
+ALIGNMENT = 'alignment'
 READ = 'read'
 ISOFORM = 'isoform'
 GENE = 'gene'
@@ -24,8 +27,10 @@ ENTERED = 'entered'
 LEFT = 'left'
 
 # flair transcriptome and flair spliceevents: the alignments a region was read from
-# (read_processing.should_process_read).  A read fails at the first of these, so the
-# reason recorded is the first that applies, not every one that would
+# (read_processing.should_process_read).  An alignment fails at the first of these, so
+# the reason recorded is the first that applies, not every one that would.  A secondary
+# or supplementary alignment dropped here is not a read lost: the read is counted
+# through its primary alignment
 INTAKE = 'intake'
 LOW_QUALITY = 'low_quality'
 SECONDARY_ALIGNMENT = 'secondary_alignment'
@@ -39,7 +44,9 @@ CORRECTION = 'correction'
 JUNCTION_CORRECTION_FAILED = 'junction_correction_failed'
 SINGLE_EXON_NOT_KEPT = 'single_exon_not_kept'
 
-# flair quantify: the alignments a batch of genes was read from (flair_quantify)
+# flair quantify: the alignments a batch of genes was read from (flair_quantify).
+# in_an_earlier_batch and counted_for_a_fusion are not reads lost: another batch, or
+# count_fusions, counts them
 BATCH_INTAKE = 'batch_intake'
 NO_SEQUENCE = 'no_sequence'
 OVER_NO_ISOFORM = 'over_no_isoform'

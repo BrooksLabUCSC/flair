@@ -35,8 +35,9 @@ work and not of the genome.
 
 ``--log-level`` takes the level names of the Python logging module.  ``WARNING``
 prints only the warnings and the error that ends a run, ``DEBUG`` prints every
-program FLAIR runs with its arguments, every read dropped and the reason for it,
-and the diagnostics of the FLAIR programs a run starts.  ``--log-debug`` is a
+program FLAIR runs with its arguments and the diagnostics of the FLAIR programs a
+run starts.  Why the reads of a run were used or not is not logged: it is the
+table :ref:`read-usage-label` covers.  ``--log-debug`` is a
 short form of ``--log-level DEBUG``, and its output is what to send with a bug
 report::
 

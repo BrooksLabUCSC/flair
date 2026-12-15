@@ -64,6 +64,7 @@ analyses.
    installing.rst
    flair-protocol.rst
    running.rst
+   understanding-results.rst
    modules.rst
    ids.rst
    file-formats.rst
