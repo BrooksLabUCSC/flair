@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from functools import partial
 from statistics import median
 from flair import FlairInputDataError
+from flair import read_usage
 from flair.run_logging import plural
 from flair.convert_synthetic_to_genome_bed import identify_fusion_problems, fusion_role
 from flair.pycbio.sys import fileOps
@@ -376,7 +377,8 @@ def read_pieces(mode, bam, piece_of, min_mapq, only_reads):
     be on the transcript's strand.  Mapping quality is only used for genome alignments:
     aligned to transcripts, a read of a gene with several overlapping isoforms has a low
     one regardless.  Reads with a low piece are left out after the pass, as the piece can
-    come after the others."""
+    come after the others.  Returns the pieces and the names those left out, which the
+    caller counts (read_usage)."""
     low_quality = set()
     read_to_pieces = {}
     with pysam.AlignmentFile(bam, "rb") as bam_file:
@@ -389,18 +391,18 @@ def read_pieces(mode, bam, piece_of, min_mapq, only_reads):
                 read_to_pieces.setdefault(read.query_name, []).append(piece_of(read))
     for read in low_quality:
         read_to_pieces.pop(read, None)
-    if low_quality:
-        logging.info(f"{mode} chimeras: {plural(len(low_quality), 'read')} with a piece below "
-                     f"MAPQ {min_mapq} left out")
-    return read_to_pieces
+    return read_to_pieces, low_quality
 
 
 def drop_foldbacks(mode, read_to_pieces):
+    """Remove the reads whose pieces fold back on themselves, returning their names
+    for the caller to count (read_usage)"""
     foldbacks = [read for read, pieces in read_to_pieces.items() if is_foldback(pieces)]
     for read in foldbacks:
         del read_to_pieces[read]
     logging.info(f"{mode} chimeras: {plural(len(foldbacks), 'fold-back read')} of "
                  f"{len(read_to_pieces) + len(foldbacks)} left out")
+    return set(foldbacks)
 
 
 def consensus_gene(genes):
@@ -644,7 +646,7 @@ def _use_transcript_pieces(transcript_pieces, genome_pieces):
         _singly_aligned(transcript_pieces) >= _singly_aligned(genome_pieces)
 
 
-def id_chimeras(genome_bam, annot, min_support, max_loci=10, max_dist_to_tss=None, max_partners=4,
+def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_tss=None, max_partners=4,
                 transcriptome_bam=None, min_mapq=0, transcriptome_reads=None):
     """The preliminary fusions of the chimeric reads of the genome alignment and, if
     given, of the alignment to annotated transcripts (of transcriptome_reads), as one
@@ -661,17 +663,21 @@ def id_chimeras(genome_bam, annot, min_support, max_loci=10, max_dist_to_tss=Non
 
     # each read's pieces, from the alignment to transcripts, then the genome alignment
     read_to_pieces = {}
+    low_quality, foldbacks = set(), set()
     if transcriptome_bam is not None:
         piece_of = partial(transcriptomic_piece, genetoinfo=annot.genetoinfo, intronLocs=annot.intronLocs,
                            intronToGenome=annot.intronToGenome, sharing=sharing,
                            gene_to_all_exons=annot.gene_to_all_exons)
-        read_to_pieces = read_pieces('transcriptomic', transcriptome_bam, piece_of, min_mapq, transcriptome_reads)
-        drop_foldbacks('transcriptomic', read_to_pieces)
+        read_to_pieces, low = read_pieces('transcriptomic', transcriptome_bam, piece_of, min_mapq,
+                                          transcriptome_reads)
+        low_quality |= low
+        foldbacks |= drop_foldbacks('transcriptomic', read_to_pieces)
     piece_of = partial(genomic_piece, chrom_to_gene_pos=annot.chrom_to_gene_pos,
                        gene_to_all_exons=annot.gene_to_all_exons, juncs_to_gene=annot.juncs_to_gene,
                        sharing=sharing, genetoinfo=annot.genetoinfo)
-    read_to_genome_pieces = read_pieces('genomic', genome_bam, piece_of, min_mapq, None)
-    drop_foldbacks('genomic', read_to_genome_pieces)
+    read_to_genome_pieces, low = read_pieces('genomic', genome_bam, piece_of, min_mapq, None)
+    low_quality |= low
+    foldbacks |= drop_foldbacks('genomic', read_to_genome_pieces)
 
     # the genome pieces take precedence unless the transcript ones find a gene they missed
     for read, genome_pieces in read_to_genome_pieces.items():
@@ -681,11 +687,24 @@ def id_chimeras(genome_bam, annot, min_support, max_loci=10, max_dist_to_tss=Non
     logging.info(f'chimeric reads: {num_from_genome} with pieces from the genome alignment, '
                  f'{len(read_to_pieces) - num_from_genome} from the alignment to transcripts')
 
+    # a read left out of one alignment's pieces and kept from the other's is not lost
+    kept = set(read_to_pieces)
+    usage.entered(read_usage.CHIMERA_INTAKE, len(kept | low_quality | foldbacks))
+    usage.count(read_usage.CHIMERA_INTAKE, read_usage.LOW_QUALITY, len(low_quality - kept))
+    usage.count(read_usage.CHIMERA_INTAKE, read_usage.FOLDBACK, len(foldbacks - kept))
+    usage.left(read_usage.CHIMERA_INTAKE, len(kept))
+
     # reads grouped into fusions by their genes, each fusion then filtered as a whole
     genes_to_reads = reads_by_genes(read_to_pieces, annot.gene_to_all_exons, max_loci)
+    usage.entered(read_usage.FUSION_GROUPING, len(kept))
+    usage.count(read_usage.FUSION_GROUPING, read_usage.NOT_A_FUSION_CANDIDATE,
+                len(kept) - sum(len(reads) for reads in genes_to_reads.values()))
     supported = [genes for genes, reads in genes_to_reads.items() if len(reads) >= min_support]
+    usage.count(read_usage.FUSION_GROUPING, read_usage.BELOW_MIN_SUPPORT,
+                sum(len(reads) for genes, reads in genes_to_reads.items() if genes not in set(supported)))
     gene_to_partners = fusion_partners(supported, annot.gene_to_paralogs)
     fusion_to_info = {}
+    called = 0
     for fusion_genes in supported:
         chroms = [annot.genetoinfo[g][0] if g in annot.genetoinfo else g.split(':')[0] for g in fusion_genes]
         if identify_fusion_problems(fusion_genes, gene_to_partners, max_partners, annot.genetoname,
@@ -694,4 +713,12 @@ def id_chimeras(genome_bam, annot, min_support, max_loci=10, max_dist_to_tss=Non
                                chroms, max_dist_to_tss)
             if info is not None:
                 fusion_to_info['__'.join(fusion_genes)] = info
+                called += len(genes_to_reads[fusion_genes])
+            else:
+                usage.count(read_usage.FUSION_GROUPING, read_usage.NO_FUSION_CALLED,
+                            len(genes_to_reads[fusion_genes]))
+        else:
+            usage.count(read_usage.FUSION_GROUPING, read_usage.TOO_MANY_PARTNERS,
+                        len(genes_to_reads[fusion_genes]))
+    usage.left(read_usage.FUSION_GROUPING, called)
     return fusion_to_info

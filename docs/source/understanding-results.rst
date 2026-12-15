@@ -8,7 +8,8 @@ the counts of ``flair quantify``.  It also writes a table of what became of the 
 that are not in that output: ``OUTPUT.read_usage.tsv``, where ``OUTPUT`` is the file
 name base given to ``-o``.
 
-``flair transcriptome``, ``flair quantify`` and ``flair spliceevents`` write it.
+``flair transcriptome``, ``flair quantify``, ``flair spliceevents`` and ``flair
+fusion`` write it.
 
 .. _read-usage-label:
 
@@ -137,6 +138,45 @@ flair transcriptome and flair spliceevents
      - isoform_filtering
      - A single-exon isoform inside another, without the reads to be reported
        separately.
+
+flair fusion
+------------
+
+The stages count the chimeric reads, those whose alignment is in pieces in more than
+one place.  A read aligned in one piece is no candidate for a fusion and is counted
+by neither stage.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Reason
+     - Stage
+     - What it is, and what changes it
+   * - ``low_quality``
+     - chimera_intake
+     - A piece of the read is aligned to the genome below ``--quality``.  The check
+       is of the genome alignment only: aligned to transcripts, a read of a gene with
+       several overlapping isoforms has a low MAPQ whatever its quality.
+   * - ``foldback``
+     - chimera_intake
+     - The read's pieces fold back on themselves, which is an artifact rather than a
+       fusion.
+   * - ``not_a_fusion_candidate``
+     - fusion_grouping
+     - The read's pieces are in one gene, in more than ``--max_loci`` genes, or its
+       5' gene is not annotated.
+   * - ``below_min_support``
+     - fusion_grouping
+     - The reads of the gene pair are fewer than ``--min_support``.
+   * - ``too_many_partners``
+     - fusion_grouping
+     - A gene of the fusion is in more than ``--max_partners`` fusions, or the two
+       genes are paralogs, so the pieces are as likely a misalignment.
+   * - ``no_fusion_called``
+     - fusion_grouping
+     - The reads of the pair gave no breakpoint, such as when none of them reaches
+       within ``--max_dist_to_tss`` of the 5' gene's start.
 
 flair quantify
 --------------

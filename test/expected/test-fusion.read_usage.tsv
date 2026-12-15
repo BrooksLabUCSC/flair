@@ -1,0 +1,6 @@
+sample	region	stage	reason	unit	count	gene
+test-fusion		chimera_intake	entered	read	33	
+test-fusion		chimera_intake	low_quality	read	1	
+test-fusion		chimera_intake	left	read	32	
+test-fusion		fusion_grouping	entered	read	32	
+test-fusion		fusion_grouping	left	read	32	

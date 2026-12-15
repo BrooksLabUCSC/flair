@@ -1566,6 +1566,7 @@ test-fusion: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM}
 	$(call cmp_expect,$@.fusions.isoforms.gtf)
 	$(call cmp_expect_read_map,$@.fusions.isoforms.read.map.tsv)
 	$(call cmp_expect,$@.fusions.prelim.bed)
+	$(call cmp_expect,$@.read_usage.tsv)
 # 	diff <(sort <(cut -f 1,2,3,5,6,7,8,9,10,11,12 $E/$@.fusions.isoforms.bed)) <(sort <(cut -f 1,2,3,5,6,7,8,9,10,11,12 $O/$@.fusions.isoforms.bed))
 # 	diff <(sort <(grep -v ">" $E/$@.fusions.isoforms.fa)) <(sort <(grep -v ">" $O/$@.fusions.isoforms.fa))
 

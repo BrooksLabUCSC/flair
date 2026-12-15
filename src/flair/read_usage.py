@@ -85,6 +85,20 @@ NOT_A_TERMINAL_EXON_FRAGMENT = 'not_a_terminal_exon_fragment'
 CANDIDATE_ISOFORMS = 'candidate_isoforms'
 SUPPORT_BELOW_THRESHOLD = 'support_below_threshold'
 
+# flair fusion: the chimeric reads, those whose alignment is in pieces in more than
+# one place.  The stage counts those reads rather than every read of the input: a read
+# aligned in one piece is no candidate for a fusion and is not counted here
+CHIMERA_INTAKE = 'chimera_intake'
+FOLDBACK = 'foldback'
+
+# flair fusion: the chimeric reads grouped into fusions by the genes of their pieces,
+# each fusion then filtered as a whole
+FUSION_GROUPING = 'fusion_grouping'
+NOT_A_FUSION_CANDIDATE = 'not_a_fusion_candidate'
+BELOW_MIN_SUPPORT = 'below_min_support'
+TOO_MANY_PARTNERS = 'too_many_partners'
+NO_FUSION_CALLED = 'no_fusion_called'
+
 # flair transcriptome: the candidates compared with each other.  An isoform dropped
 # here takes its reads with it, so the reads it contained are counted as well, under
 # the same reason
@@ -99,8 +113,9 @@ READ_USAGE_SUFFIX = '.read_usage.tsv'
 
 # the stages in the order a table lists them.  A run uses the stages of its own
 # subcommand, so these are not the stages of any one run
-STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, BATCH_INTAKE,
-               DIRECT_ASSIGNMENT, REALIGNMENT, ISOFORM_FILTERING)
+STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
+               FUSION_GROUPING, BATCH_INTAKE, DIRECT_ASSIGNMENT, REALIGNMENT,
+               ISOFORM_FILTERING)
 
 
 # one row of the table, the count of a (stage, reason, unit, gene) within a sample and

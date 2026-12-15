@@ -22,6 +22,7 @@ from flair.io_utils import (GenomeFasta, index_bam, index_fasta, keep_or_remove,
                             make_run_temp_dir, run_program)
 from flair.pycbio.sys import fileOps
 from flair.reuse import provenance, record_provenance, reuse_file
+from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_annotation, check_option_ranges, check_sample_name, precheck,
                               report_result_count,
                               count_records)
@@ -128,7 +129,8 @@ def add_subparser(subparsers):
 # not take the compression suffix
 OUTPUT_TEXT_SUFFIXES = ('.fusions.isoforms.bed', '.fusions.isoforms.gtf', '.fusions.isoforms.fa',
                         '.fusions.isoforms.counts.tsv', '.fusions.isoforms.read.map.tsv',
-                        '.fusions.aaseq.tsv', '.fusions.tsv', '.fusions.prelim.bed')
+                        '.fusions.aaseq.tsv', '.fusions.tsv', '.fusions.prelim.bed',
+                        READ_USAGE_SUFFIX)
 OUTPUT_BINARY_SUFFIXES = ('.fusions.isoforms.bb', '.genome_aligned.chim.bam',
                           '.transcriptome_aligned.chim.bam')
 
@@ -612,7 +614,9 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
         # run may contain others.  A read aligned to the genome in one piece is left out, and
         # with it a fusion from a deletion between genes closer than the genome aligner's
         # maximum intron length, which aligns to the genome as one spliced read
-        prelim_fusions = id_chimeras(output + '.genome_aligned.chim.bam', annot, min_support, max_loci=max_loci,
+        usage = ReadUsage(sample=sample_name)
+        prelim_fusions = id_chimeras(output + '.genome_aligned.chim.bam', annot, min_support, usage,
+                                     max_loci=max_loci,
                                      max_dist_to_tss=max_dist_to_tss, max_partners=max_partners,
                                      transcriptome_bam=output + '.transcriptome_aligned.chim.bam' if transcriptome_alignment else None,
                                      min_mapq=quality, transcriptome_reads=transcriptome_reads)
@@ -624,6 +628,7 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
                                  run_dir=run_dir, keep_intermediate=keep_intermediate)
         else:
             report_nofusions(output)
+        usage.write(compressed_path(output + READ_USAGE_SUFFIX))
         report_result_count('fusion', count_records(compressed_path(output + '.fusions.tsv')) - 1,
                             remedy='check that the reads are stranded and aligned with minimap2 -ax splice, or '
                             'lower --min_support')
