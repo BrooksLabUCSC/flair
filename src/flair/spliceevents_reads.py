@@ -21,7 +21,7 @@ from flair.read_chains_tsv import read_chains_writer
 
 def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junction_corrector, *,
                          no_align_to_annot, trust_strand, trust_junctions, quality, keep_supplementary,
-                         windows=None):
+                         usage, windows=None):
     """The sample's reads in region, corrected as flair transcriptome corrects them,
     grouped by junction chain: aligned to the annotated transcripts, then their
     junctions corrected, the unspliced reads under no junctions.  Given windows,
@@ -48,7 +48,7 @@ def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junctio
                                        annots=annots, junction_corrector=junction_corrector,
                                        genome=genome,
                                        quality=quality, keep_sup=keep_supplementary,
-                                       sj_to_ends=sj_to_ends,
+                                       sj_to_ends=sj_to_ends, usage=usage,
                                        allow_outside_range=True,
                                        keep_single_exon=True, trust_strand=trust_strand,
                                        check_motifs=not trust_junctions, windows=windows)
@@ -138,7 +138,7 @@ def fragment_chains(reads, fragment_exons, trust_strand):
 
 def sample_read_chains(region, work_dir, bamfile_name, genome, junction_corrector, annots, terminal_exons, *,
                        no_align_to_annot, trust_strand, trust_junctions, quality, keep_supplementary,
-                       windows=None):
+                       usage, windows=None):
     """A sample's reads in region, corrected and grouped into junction chains with
     their annotated genes, and the unspliced reads that are fragments of one gene's
     first or last exons, terminal_exons; the chains of no annotated gene get novel
@@ -147,7 +147,8 @@ def sample_read_chains(region, work_dir, bamfile_name, genome, junction_correcto
     sj_to_ends = correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junction_corrector,
                                       no_align_to_annot=no_align_to_annot, trust_strand=trust_strand,
                                       trust_junctions=trust_junctions, quality=quality,
-                                      keep_supplementary=keep_supplementary, windows=windows)
+                                      keep_supplementary=keep_supplementary, usage=usage,
+                                      windows=windows)
     fragment_exons = AnnotatedFragmentExons(terminal_exons, annots)
     chains = []
     for (_, juncs), isoform in sj_to_ends.items():

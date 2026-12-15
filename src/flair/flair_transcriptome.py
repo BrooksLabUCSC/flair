@@ -27,6 +27,7 @@ from flair.isoform_data import (Exon, Isoform, ReadRec, convert_to_bed12, conver
 from flair.gene_identification import build_genes, _gene_span
 from flair.read_processing import generate_genomic_alignment_read_to_clipping_file
 from flair.read_correction import filter_correct_group_reads
+from flair.read_usage import ReadUsage, combine_usage_files, write_usage_rows
 from flair.annotation_data import annot_data_from_gtf
 from flair.pycbio.hgdata.bed import BedReader
 from flair.predictProductivity import predict_productivity
@@ -287,11 +288,16 @@ def add_subparser(subparsers):
     parser.set_defaults(entry=transcriptome_cmd)
 
 
+# why the reads of each region were used or not, written by every partition and
+# combined into the run's table (BrooksLabUCSC/flair#739)
+READ_USAGE_SUFFIX = '.read_usage.tsv'
+
 # what a run writes, so that an input that is one of them is rejected before the run
 # starts (precheck).  The bigBed is the one that does not take the compression suffix
 OUTPUT_TEXT_SUFFIXES = ('.isoforms.bed', '.isoforms.gtf', '.isoforms.fa', '.isoforms.counts.tsv',
                         '.isoforms.read.map.tsv', '.aaseq.tsv', '.regions.bed', '.firstpass.bed',
-                        '.firstpass.unfiltered.bed', '.firstpass.reallyunfiltered.bed')
+                        '.firstpass.unfiltered.bed', '.firstpass.reallyunfiltered.bed',
+                        READ_USAGE_SUFFIX)
 OUTPUT_BINARY_SUFFIXES = ('.isoforms.bb',)
 
 
@@ -675,8 +681,8 @@ def store_by_name(isoforms, isoform, what):
     An isoform's name is a hash of its chromosome and its exons, so two take one name
     only when the code building them made two of one structure, or when their hashes
     collide.  Either way the second replaces the first in the dict, and that isoform is
-    gone from the run with nothing said: FLAIR 3.0.1 lost end variants that way, which
-    is BrooksLabUCSC/flair#732."""
+    gone from the run with nothing reported: FLAIR 3.0.1 dropped end variants that way,
+    which is BrooksLabUCSC/flair#732."""
     other = isoforms.get(isoform.name)
     if other is not None:
         raise FlairError(f'two {what} isoforms have the name {isoform.name}: '
@@ -1552,6 +1558,7 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
 
 def _run_region(*, partition, gtf_data, junction_corrector, args):
     region = partition.region
+    usage = ReadUsage(sample=args.sample_name, region=region)
     # junction chains are interned in class-level caches; with one thread every region
     # runs in this process, so they have to be dropped between regions
     ReadRec.clear_juncs_cache()
@@ -1563,14 +1570,16 @@ def _run_region(*, partition, gtf_data, junction_corrector, args):
                 stdout=partition.output_path('reads.fasta'))
     if os.path.getsize(partition.output_path('reads.fasta')) > 0:
         _run_region_reads(partition=partition, region=region, gtf_data=gtf_data,
-                          junction_corrector=junction_corrector, args=args)
+                          junction_corrector=junction_corrector, args=args, usage=usage)
     else:
         generate_empty_intermediate_files(partition.file_prefix, ['.firstpass.bed', '.isoforms.counts.tsv', '.isoforms.read.map.tsv', '.isoforms.bed', '.isoforms.fa', '.firstpass.reallyunfiltered.bed', '.firstpass.unfiltered.bed'])
+    # written by every partition, so that combine_chunks has one file from each
+    usage.write(partition.file_prefix + READ_USAGE_SUFFIX)
 
 
 def _annot_matches(partition, region, annots, genome, bam_file, args):
-    """each read's good match to an annotated transcript, after recording the reads'
-    clipping in the genome alignment"""
+    """each read's match to an annotated transcript that passed the checks, after
+    recording the reads' clipping in the genome alignment"""
     # genomic clipping: amount of clipping (from cigar) at ends of reads when aligned to genome
     # generates file with [read{\t}clipping amount] on each line
     # For comparing with amount of clipping after alignment to transcriptome
@@ -1669,7 +1678,7 @@ def _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets
     write_final_isoform_output(partition, args, final_transcript_objs, iso_to_counts, gene_to_tot, annots, genome, args.generate_map)
 
 
-def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args):
+def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, usage):
     # FIXME confusing name if taking gtf_data,
     # FIXME: should only have region, so why take region arg
     # a partition is one cluster, so gtf_data, the junctions and the firstpass isoforms
@@ -1692,7 +1701,8 @@ def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args):
                                    annots=annots, junction_corrector=junction_corrector,
                                    genome=genome,
                                    quality=args.quality, keep_sup=args.keep_supplementary,
-                                   sj_to_ends=sj_to_ends, trust_strand=args.trust_strand,
+                                   sj_to_ends=sj_to_ends, usage=usage,
+                                   trust_strand=args.trust_strand,
                                    check_motifs=not args.trust_junctions)
         bam_file.close()
         se_reads = single_exon_reads(sj_to_ends)
@@ -1728,6 +1738,10 @@ def combine_chunks(args, output, partitions):
         files_to_combine.extend(['.firstpass.reallyunfiltered.bed', '.firstpass.unfiltered.bed', '.firstpass.bed'])
     combine_temp_files_by_suffix(output, [p.file_prefix for p in partitions], files_to_combine,
                                  headers=TSV_SUFFIXES)
+    # summed rather than joined, so that a reason counted in several regions is one
+    # row per region rather than one per partition file
+    write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
+                     combine_usage_files([p.file_prefix + READ_USAGE_SUFFIX for p in partitions]))
 
 def get_new_ids(output):
     iso_hash_to_id, gene_hash_to_id, aaseq_to_id = {}, {}, {}
@@ -1736,7 +1750,7 @@ def get_new_ids(output):
         for bed_rec in BedReader(output + '.isoforms.bed', bedClass=FlairBed):
             if bed_rec.name in iso_hash_to_id:
                 # one id on two isoforms, which the counts matrix and the read map
-                # would carry as one; the names are hashes of the exons (store_by_name)
+                # would contain as one; the names are hashes of the exons (store_by_name)
                 raise FlairError(f'two isoforms of {output}.isoforms.bed have the name {bed_rec.name}, '
                                  f'the second at {bed_rec.chrom}:{bed_rec.chromStart}-{bed_rec.chromEnd}; '
                                  'report it at https://github.com/BrooksLabUCSC/flair/issues with this message')

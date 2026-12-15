@@ -1,0 +1,16 @@
+sample	region	stage	reason	unit	count	gene
+test-transcriptome	chr12:25205241-25251120	intake	entered	read	184	
+test-transcriptome	chr12:25205241-25251120	intake	left	read	184	
+test-transcriptome	chr12:25205241-25251120	correction	entered	read	184	
+test-transcriptome	chr12:25205241-25251120	correction	junction_correction_failed	read	9	
+test-transcriptome	chr12:25205241-25251120	correction	left	read	175	
+test-transcriptome	chr17:64477787-64508199	intake	entered	read	739	
+test-transcriptome	chr17:64477787-64508199	intake	left	read	739	
+test-transcriptome	chr17:64477787-64508199	correction	entered	read	739	
+test-transcriptome	chr17:64477787-64508199	correction	junction_correction_failed	read	32	
+test-transcriptome	chr17:64477787-64508199	correction	left	read	707	
+test-transcriptome	chr20:35542020-35592231	intake	entered	read	90	
+test-transcriptome	chr20:35542020-35592231	intake	left	read	90	
+test-transcriptome	chr20:35542020-35592231	correction	entered	read	90	
+test-transcriptome	chr20:35542020-35592231	correction	junction_correction_failed	read	6	
+test-transcriptome	chr20:35542020-35592231	correction	left	read	84	

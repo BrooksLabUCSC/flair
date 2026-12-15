@@ -1,8 +1,8 @@
 """Shared read-processing logic for FLAIR modules."""
 
-import logging
 import os
 from collections import namedtuple
+from flair import read_usage
 from flair.io_utils import run_program
 from flair.isoform_data import Isoform, cigar_clipping
 from flair.pycbio.sys import fileOps
@@ -37,22 +37,24 @@ def fetch_reads(bam_file, chrom, start, end, windows=None):
                 yield read
 
 
-def should_process_read(read, region, min_quality, keep_sup, allow_outside_range=False):
-    """Check if read passes filtering criteria for processing"""
+def should_process_read(read, region, min_quality, keep_sup, usage, allow_outside_range=False):
+    """Whether an alignment is one the region's reads are corrected from, counting the
+    reason into usage, a ReadUsage, where it is not.  A read is counted for the first
+    reason that applies, the tests after it never reached."""
     if read.mapping_quality < min_quality:
-        logging.debug(f"read dropped: low quality ({read.mapping_quality} < {min_quality}): {read.query_name}")
+        usage.count(read_usage.INTAKE, read_usage.LOW_QUALITY)
         return False
     if read.is_secondary:
-        logging.debug(f"read dropped: secondary alignment: {read.query_name}")
+        usage.count(read_usage.INTAKE, read_usage.SECONDARY_ALIGNMENT)
         return False
     if read.is_supplementary and not keep_sup:
-        logging.debug(f"read dropped: supplementary alignment: {read.query_name}")
+        usage.count(read_usage.INTAKE, read_usage.SUPPLEMENTARY_ALIGNMENT)
         return False
     if read.reference_name != region.name:
-        logging.debug(f"read dropped: wrong reference ({read.reference_name} != {region.name}): {read.query_name}")
+        usage.count(read_usage.INTAKE, read_usage.WRONG_REFERENCE)
         return False
     if not (region.start <= read.reference_start and read.reference_end <= region.end) and not allow_outside_range:
-        logging.debug(f"read dropped: outside region range ({read.reference_start}-{read.reference_end} not in {region.start}-{region.end}): {read.query_name}")
+        usage.count(read_usage.INTAKE, read_usage.OUTSIDE_REGION)
         return False
     return True
 

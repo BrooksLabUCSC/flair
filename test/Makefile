@@ -1008,6 +1008,7 @@ test-transcriptome: mkdirs ${BASIC_ALIGN_BAM}
 	$(call cmp_expect,$@.firstpass.bed)
 	$(call cmp_expect,$@.firstpass.reallyunfiltered.bed)
 	$(call cmp_expect,$@.firstpass.unfiltered.bed)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 # --directRNA: trusts read strand and does not tolerate large indels in terminal exons
 test-transcriptome-directrna: mkdirs ${BASIC_ALIGN_BAM}

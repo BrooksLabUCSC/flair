@@ -8,6 +8,7 @@ from flair.junction_correct import junction_corrector_factory
 from collections import namedtuple
 from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir, read_manifest_rows
 from flair.output_compress import compressed_path, output_paths
+from flair.read_usage import ReadUsage
 from flair.reuse import provenance, record_provenance, reuse_file
 from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
 from flair.run_logging import plural
@@ -169,7 +170,7 @@ def spliceevents_cmd(args):
 
 
 def _correct_cluster_sample(args, cluster, work_dir, bamfile, genome, junction_corrector, gtf_data,
-                            terminal_exons, reports):
+                            terminal_exons, reports, usage):
     """One sample's read chains in a cluster of overlapping reads and annotated
     transcripts.  Reads are aligned to the cluster's annotated transcripts, not the
     partition's, so a chain is the same however the clusters are grouped into
@@ -191,7 +192,8 @@ def _correct_cluster_sample(args, cluster, work_dir, bamfile, genome, junction_c
     return sample_read_chains(cluster, work_dir, bamfile, genome, cluster_juncs, annots, cluster_terminal,
                               no_align_to_annot=args.no_align_to_annot, trust_strand=args.trust_strand,
                               trust_junctions=args.trust_junctions, quality=args.quality,
-                              keep_supplementary=args.keep_supplementary, windows=windows)
+                              keep_supplementary=args.keep_supplementary, usage=usage,
+                              windows=windows)
 
 
 def _correction_provenance(args, bamfile):
@@ -218,10 +220,13 @@ def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, ite
         return
     reports = region_reports[region_key(region)]
     chains = []
+    # flair spliceevents counts why its reads were used or not, and does not yet write
+    # the table of it that flair transcriptome writes: BrooksLabUCSC/flair#739
+    usage = ReadUsage(sample=sample, region=region)
     with GenomeFasta(args.genome) as genome:
         for num, cluster in enumerate(region_clusters[region_key(region)]):
             chains += _correct_cluster_sample(args, cluster, f'{path}.{num}.correction', bamfile, genome,
-                                              junction_corrector, gtf_data, terminal_exons, reports)
+                                              junction_corrector, gtf_data, terminal_exons, reports, usage)
     write_read_chains(path, region.name, chains)
     record_provenance(path, prov)
 

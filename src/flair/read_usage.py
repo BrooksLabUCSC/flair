@@ -54,7 +54,6 @@ REALIGNED = 'realigned'
 # flair transcriptome and flair quantify: the reads aligned to transcript sequences
 # (count_sam_transcripts)
 REALIGNMENT = 'realignment'
-ANNOTATION_MATCH = 'annotation_match'
 UNMAPPED = 'unmapped'
 ANTISENSE = 'antisense'
 CLIPPING_BEYOND_GENOMIC = 'clipping_beyond_genomic'
@@ -74,9 +73,40 @@ CONTAINED_OR_LOW_EXPRESSION = 'contained_or_low_expression'
 SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
 
 
+# the stages in the order a table lists them.  A run uses the stages of its own
+# subcommand, so these are not the stages of any one run
+STAGE_ORDER = (INTAKE, CORRECTION, BATCH_INTAKE, DIRECT_ASSIGNMENT, REALIGNMENT,
+               ISOFORM_FILTERING)
+
+
 # one row of the table, the count of a (stage, reason, unit, gene) within a sample and
 # a region
 UsageRow = namedtuple('UsageRow', ('sample', 'region', 'stage', 'reason', 'unit', 'count', 'gene'))
+
+
+def _stage_index(stage):
+    return STAGE_ORDER.index(stage) if stage in STAGE_ORDER else len(STAGE_ORDER)
+
+
+def ordered_rows(rows):
+    """The rows grouped by sample and region, each group in the order it was first
+    counted, which for the combined tables of a run's workers is the order of its
+    regions.  Within a group the stages run in the order of STAGE_ORDER, a stage not
+    named there after them in the order it was first counted, and each stage's rows
+    run from what entered it, through its reasons in that same order, to what left
+    it."""
+    group_first, stage_first, reason_first = {}, {}, {}
+    for i, row in enumerate(rows):
+        group_first.setdefault((row.sample, row.region), i)
+        stage_first.setdefault((row.sample, row.region, row.stage), i)
+        reason_first.setdefault((row.sample, row.region, row.stage, row.reason), i)
+
+    def row_key(row):
+        group = (row.sample, row.region)
+        within_stage = {ENTERED: 0, LEFT: 2}.get(row.reason, 1)
+        return (group_first[group], _stage_index(row.stage), stage_first[group + (row.stage,)],
+                within_stage, reason_first[group + (row.stage, row.reason)], row.unit, row.gene)
+    return sorted(rows, key=row_key)
 
 
 def region_name(region):
@@ -108,9 +138,10 @@ class ReadUsage:
         self.count(stage, LEFT, count, unit=unit)
 
     def rows(self):
-        "the counts as rows, in the order they were first counted"
-        return [UsageRow(self.sample, self.region, stage, reason, unit, count, gene)
-                for (stage, reason, unit, gene), count in self._counts.items()]
+        """the counts as rows, the stages in the order of STAGE_ORDER and each stage's
+        rows from what entered it, through its reasons, to what left it"""
+        return ordered_rows([UsageRow(self.sample, self.region, stage, reason, unit, count, gene)
+                             for (stage, reason, unit, gene), count in self._counts.items()])
 
     def write(self, read_usage_tsv, *, write_header=True):
         with ReadUsageWriter(read_usage_tsv, writeHeader=write_header) as writer:
@@ -130,13 +161,13 @@ def _summed_rows(rows):
 
 
 def combine_usage_files(read_usage_tsvs):
-    "the rows of the workers' tables, summed"
+    "the rows of the workers' tables, summed and ordered as one table's rows are"
     rows = []
     for read_usage_tsv in read_usage_tsvs:
         rows.extend(UsageRow(row.sample, row.region, row.stage, row.reason,
                              row.unit, row.count, row.gene)
                     for row in ReadUsageReader(read_usage_tsv))
-    return _summed_rows(rows)
+    return ordered_rows(_summed_rows(rows))
 
 
 def write_usage_rows(read_usage_tsv, rows):
