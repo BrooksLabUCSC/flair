@@ -5,6 +5,7 @@ import pysam
 import pytest
 from flair import FlairInputDataError
 from flair.count_sam_transcripts import parse_sam, read_clipping, read_isoforms_bed
+from flair.read_usage import ReadUsage
 from flair.flair_isoalleles import LABEL_TAG, _write_labelled_read
 from flair.read_map_tsv import ReadMapWriter, check_read_ids_unique
 
@@ -114,7 +115,7 @@ def write_transcript_bed(path, tlen=300):
 
 def count_sam(tmp_path, alignments):
     info = read_isoforms_bed(isoforms=write_transcript_bed(tmp_path / 'isoforms.bed'))
-    return parse_sam(write_transcript_sam(tmp_path / 'aln.sam', alignments), info, {},
+    return parse_sam(write_transcript_sam(tmp_path / 'aln.sam', alignments), info, {}, ReadUsage(),
                      stringent=False, check_splice=False, fusion_breakpoints=None,
                      allow_UTR_indels=False, trimmedreads=None, soft_clipping_buffer=50,
                      output_endpos=None, trust_ends=False)

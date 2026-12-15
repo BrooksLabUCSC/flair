@@ -158,6 +158,12 @@ class ReadUsage:
         self.count(stage, reason, 1, unit=ISOFORM)
         self.count(stage, reason, isoform.num_reads, unit=READ)
 
+    def add_usage_file(self, read_usage_tsv):
+        """Add the counts of a child program, which names no sample and no region of
+        its own: they are this one's, which the program that ran the child has."""
+        for row in ReadUsageReader(read_usage_tsv):
+            self.count(row.stage, row.reason, row.count, unit=row.unit, gene=row.gene or None)
+
     def rows(self):
         """the counts as rows, the stages in the order of STAGE_ORDER and each stage's
         rows from what entered it, through its reasons, to what left it"""

@@ -1,5 +1,7 @@
 import pysam
-from flair.count_sam_transcripts import check_splicesites, process_cigar
+from flair.count_sam_transcripts import (check_splicesites, process_cigar,
+                                         return_best_transcript_stringent)
+from flair.read_usage import CLIPPING_BEYOND_GENOMIC
 
 # a transcript of two 100-base exons, its splice site at offset 100; coveredpos has
 # 1 for a matched position, 0 for unmatched, and 1 + insert size before an insertion,
@@ -54,28 +56,32 @@ def _passing(tname, left_clipping, right_clipping):
             (0, 100, 5, left_clipping), (1, 100, 5, right_clipping)]
 
 
+def _best_name(passing, **opts):
+    "the transcript return_best_transcript_stringent selects, with the reason for none"
+    best, reason = return_best_transcript_stringent(passing, [0, 0], 50, 'r', **opts)
+    return (None if best is None else best[0][0]), reason
+
+
 def test_no_extra_clipping_rejects_alignments_clipped_at_a_transcript_end():
-    from flair.count_sam_transcripts import return_best_transcript_stringent
     clipped = [_passing('t1', 0, 30)]
-    assert return_best_transcript_stringent(clipped, [0, 0], 50, 'r')[0][0] == 't1'
-    assert return_best_transcript_stringent(clipped, [0, 0], 50, 'r', no_extra_clipping=True) is None
+    assert _best_name(clipped) == ('t1', None)
+    # the read is counted for no transcript, and the table names the test that dropped it
+    assert _best_name(clipped, no_extra_clipping=True) == (None, CLIPPING_BEYOND_GENOMIC)
     both = [_passing('t1', 0, 30), _passing('t2', 0, 0)]
-    assert return_best_transcript_stringent(both, [0, 0], 50, 'r', no_extra_clipping=True)[0][0] == 't2'
+    assert _best_name(both, no_extra_clipping=True) == ('t2', None)
 
 
 def test_tied_transcripts_chosen_by_name_not_sam_order():
     # two transcripts tied on every ranking criterion, as identical paralogs are: the
     # same one is selected whatever order minimap2 reported them in, so a paralog pair's
     # tied reads all go to one copy rather than being split between them
-    from flair.count_sam_transcripts import return_best_transcript_stringent
     a, b = _passing('paralogB', 0, 0), _passing('paralogA', 0, 0)
-    assert return_best_transcript_stringent([a, b], [0, 0], 50, 'r')[0][0] == 'paralogA'
-    assert return_best_transcript_stringent([b, a], [0, 0], 50, 'r')[0][0] == 'paralogA'
+    assert _best_name([a, b]) == ('paralogA', None)
+    assert _best_name([b, a]) == ('paralogA', None)
 
 
 def test_name_only_breaks_ties():
     # a better end still takes precedence over a name that sorts first
-    from flair.count_sam_transcripts import return_best_transcript_stringent
     better = _passing('zzz', 0, 0)
     worse = [0, -1000, -900, -2, 0, 1500, 'aaa', (0, 100, 40, 0), (1, 100, 5, 0)]
-    assert return_best_transcript_stringent([worse, better], [0, 0], 50, 'r')[0][0] == 'zzz'
+    assert _best_name([worse, better]) == ('zzz', None)

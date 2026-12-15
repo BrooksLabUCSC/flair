@@ -545,6 +545,7 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
                     # The batch's isoforms of all its genes are realigned to together, so a read
                     # fitting isoforms of two overlapping genes is ranked against both, once.
                     read_map_file = prefix + '.isoforms.read.map.tsv' if generate_map else None
+                    realign_usage = prefix + '.realign.read_usage.tsv'
                     mm2_cmd = ['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', temp_prefix + 'isoforms.fa',
                                prefix + '.reads.fasta']
                     # minimap2 borrows threads left idle in the thread budget while it runs
@@ -560,8 +561,10 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
                             check_splice=True,
                             isoforms=temp_prefix + 'isoforms.bed',
                             trust_ends=trust_ends,
+                            read_usage_tsv=realign_usage,
                         )
                     usage.entered(read_usage.REALIGNMENT, num_realign)
+                    usage.add_usage_file(realign_usage)
                     usage.left(read_usage.REALIGNMENT,
                                read_count_sam_results(prefix + '.isoforms.counts.tsv', read_map_file, assigned))
                 results.append(assigned)

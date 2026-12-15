@@ -3,6 +3,8 @@ A stage records what it was given, what it passed on, and a reason for each item
 between.  The workers of a run each write their own counts, which the parent sums:
 BrooksLabUCSC/flair#739.
 """
+import os
+import pytest
 from flair.read_usage import (ReadUsage, UsageRow, combine_usage_files, region_name,
                               write_usage_rows, ENTERED, LEFT, INTAKE, CORRECTION,
                               ISOFORM_FILTERING, LOW_QUALITY, OUTSIDE_REGION,
@@ -119,3 +121,29 @@ def test_rows_written_by_the_parent_round_trip(tmp_path):
     rows = [UsageRow('s1', 'chr1:0-10', INTAKE, ENTERED, READ, 3, '')]
     write_usage_rows(path, rows)
     assert [row.count for row in ReadUsageReader(path)] == [3]
+
+
+# every stage of a run's table closes: what entered it, less the counts of its
+# reasons, is what left it.  The tables of the committed runs are the check.
+
+def _stage_totals(path):
+    "(sample, region, stage, unit) -> (entered, reasons, left), where both ends are given"
+    ends, reasons = {}, {}
+    for row in ReadUsageReader(path):
+        key = (row.sample, row.region, row.stage, row.unit)
+        if row.reason in (ENTERED, LEFT):
+            ends.setdefault(key, {})[row.reason] = row.count
+        else:
+            reasons[key] = reasons.get(key, 0) + row.count
+    return {key: (both[ENTERED], reasons.get(key, 0), both[LEFT])
+            for key, both in ends.items() if ENTERED in both and LEFT in both}
+
+
+@pytest.mark.parametrize('table', ('test-transcriptome.read_usage.tsv',
+                                   'test-quantify.read_usage.tsv'))
+def test_every_stage_of_a_run_closes(table):
+    # beside this file, so the test passes wherever pytest is run from
+    totals = _stage_totals(os.path.join(os.path.dirname(__file__), 'expected', table))
+    assert len(totals) > 0
+    assert {key: total for key, total in totals.items()
+            if total[0] - total[1] != total[2]} == {}

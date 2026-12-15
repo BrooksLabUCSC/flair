@@ -14,7 +14,9 @@ from flair.run_logging import child_log_level_opt, configure_logging
 import pysam
 from flair import FlairError, FlairInputDataError
 from flair.isoform_data import cigar_clipping
+from flair import read_usage
 from flair.read_ends_tsv import ReadEndsWriter
+from flair.read_usage import ReadUsage
 from flair.read_map_tsv import ReadMapWriter
 from flair.transcript_counts_tsv import TranscriptCountsWriter
 from flair.pycbio.hgdata.bed import BedReader
@@ -66,6 +68,10 @@ def parse_args():
     parser.add_argument('--trimmedreads',
                         help='[requires file path] specify if your reads are properly trimmed and you want to remove alignments '
                         'with too much softclipping at the ends (improves accuracy when possible). Provide a file of read to level of clipping when aligned to the genome.')
+    parser.add_argument('--read_usage',
+                        help='write why a read was counted for no transcript to this file, as the '
+                             'stages and reasons of BrooksLabUCSC/flair#739.  The rows name no sample '
+                             'or region: the program that runs this names them when it combines the files')
     parser.add_argument('--output_endpos',
                         help='if desired, specify path to which to output the genomic position of all read ends after transcriptomic alignment')
     parser.add_argument('--no_extra_clipping', action='store_true',
@@ -527,11 +533,12 @@ def _end_dist(end_info):
 
 def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, rname,
                                      no_extra_clipping=False):
+    """The transcripts the read is counted for, or None and the reason it is counted
+    for none (read_usage)"""
     if no_extra_clipping and genomicclipping is not None:
         passing_transcripts = [x for x in passing_transcripts if x[-2][3] <= 0 and x[-1][3] <= 0]
         if len(passing_transcripts) == 0:
-            logging.debug(f"{rname} read dropped: soft-clipping beyond the genomic clipping in all transcript alignments")
-            return None
+            return None, read_usage.CLIPPING_BEYOND_GENOMIC
     # check that any of the alignments have low clipping
     # if there's no genomic clipping info, skip this first filter (will filter for minimum clipping later)
     if genomicclipping is None or any([x[-2][3] < soft_clipping_buffer and x[-1][3] < soft_clipping_buffer for x in passing_transcripts]):
@@ -560,10 +567,9 @@ def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_
         # the same one is selected for every read, whatever order minimap2 reported them in
         passes_end_qual.sort(key=lambda x: (_end_dist(x[-2]) + x[-2][3] + _end_dist(x[-1]) + x[-1][3], x[6]))
 
-        return [passes_end_qual[0][-3:], ]
+        return [passes_end_qual[0][-3:], ], None
     else:
-        logging.debug(f"{rname} read dropped: excess soft-clipping in all transcript alignments")
-        return None
+        return None, read_usage.EXCESS_CLIPPING
 
 def filter_transcript_by_align_issue(passing_transcripts, rname, tname, indel_detected, exoninfo, thist,
                                      coveredpos, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
@@ -610,8 +616,9 @@ def get_best_transcript(tinfo, info, genomicclipping,
                         *, stringent, check_splice, fusion_breakpoints, allow_UTR_indels,
                         trimmedreads, soft_clipping_buffer, output_endpos,
                         trust_ends, rname, no_extra_clipping=False):
-    """Given all transcript alignments for a single read, apply the filtering
-    checks and return the single best assignment (or None if none qualify).  Of
+    """Given all transcript alignments for a single read, apply the filtering checks
+    and return the single best assignment, with None as the reason, or None and the
+    reason the read is counted for no transcript (read_usage).  Of
     alignments tied on every ranking criterion, the one to the transcript whose
     name sorts first is returned, so tied reads, as of paralogs, all go to the same
     transcript."""
@@ -662,13 +669,12 @@ def get_best_transcript(tinfo, info, genomicclipping,
                 passing_transcripts.sort(key=lambda x: (x[3], x[0], x[1], x[2], x[4], x[5], x[6]))
             else:
                 passing_transcripts.sort(key=lambda x: (x[1], x[2], x[3], x[4], x[5], x[6]))
-            return [passing_transcripts[0][-3:], ]
+            return [passing_transcripts[0][-3:], ], None
         else:
             return return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, rname,
                                                     no_extra_clipping=no_extra_clipping)
     else:
-        logging.debug(f"{rname} read dropped: no transcripts passed filters")
-        return None
+        return None, read_usage.NO_TRANSCRIPT_PASSED
 
 
 class IsoAln(object):
@@ -714,18 +720,19 @@ def _read_alignment(read, samfile):
                   samfile.get_reference_length(read.reference_name), alignscore, mdtag)
 
 
-def _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options):
-    "the transcripts a finished read is counted for, added to transcript_to_reads"
+def _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options, usage):
+    """the transcripts a finished read is counted for, added to transcript_to_reads,
+    counting into usage, a ReadUsage, the reason for a read counted for none"""
     clipping = readstoclipping.get(rname)
-    assignedts = get_best_transcript(curr_transcripts, info, clipping, rname=rname, **assign_options)
+    assignedts, reason = get_best_transcript(curr_transcripts, info, clipping, rname=rname, **assign_options)
     if not assignedts:
-        logging.debug(f"read dropped: no passing transcript assignment: {rname}")
+        usage.count(read_usage.REALIGNMENT, reason)
     else:
         for assignedt, gtstart, gtend in assignedts:
             transcript_to_reads.setdefault(assignedt, []).append((rname, gtstart, gtend))
 
 
-def parse_sam(sam, info, readstoclipping,
+def parse_sam(sam, info, readstoclipping, usage,
               *, stringent, check_splice, fusion_breakpoints, allow_UTR_indels,
               trimmedreads, soft_clipping_buffer, output_endpos,
               trust_ends, stranded=False, no_extra_clipping=False):
@@ -736,7 +743,11 @@ def parse_sam(sam, info, readstoclipping,
     A read's alignments are taken to be together in the stream, as an aligner writes
     them, and that is checked: a name coming back after another read's alignments is
     two reads sharing an id.  The check keeps the names of this stream, which is the
-    reads of one batch of loci, not of a sample."""
+    reads of one batch of loci, not of a sample.
+
+    Why a read is counted for no transcript is counted into usage, a ReadUsage.  The
+    reasons an alignment of a read is left out are not: a read has one row here, the
+    reason it ended at, and the caller counts what entered this and what left it."""
     assign_options = dict(stringent=stringent, check_splice=check_splice,
                           fusion_breakpoints=fusion_breakpoints, allow_UTR_indels=allow_UTR_indels,
                           trimmedreads=trimmedreads, soft_clipping_buffer=soft_clipping_buffer,
@@ -750,14 +761,14 @@ def parse_sam(sam, info, readstoclipping,
 
     for read in samfile:
         if not read.is_mapped:
-            logging.debug(f"read dropped: unmapped: {read.query_name}")
+            usage.count(read_usage.REALIGNMENT, read_usage.UNMAPPED)
         elif stranded and read.is_reverse:
             logging.debug(f"alignment dropped: antisense to {read.reference_name}: {read.query_name}")
         else:
             readname = read.query_name
             if lastread and readname != lastread:
                 _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads,
-                             assign_options)
+                             assign_options, usage)
                 curr_transcripts = {}
                 finished.add(lastread)
                 if readname in finished:
@@ -765,7 +776,7 @@ def parse_sam(sam, info, readstoclipping,
             curr_transcripts[read.reference_name] = _read_alignment(read, samfile)
             lastread = readname
     if lastread:
-        _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options)
+        _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options, usage)
 
     return transcript_to_reads
 
@@ -799,7 +810,7 @@ def build_count_sam_transcripts_cmd(*, output, sam='-', threads=4,
                                     fusion_breakpoints=None,
                                     allow_UTR_indels=False, trimmedreads=None,
                                     output_endpos=None, stranded=False, no_extra_clipping=False,
-                                    transcript_fasta=None):
+                                    transcript_fasta=None, read_usage_tsv=None):
     """Build count_sam_transcripts.py argv.  The interpreter is this one, not a
     python3 from PATH: a child started by name fails with ModuleNotFoundError when
     the ambient python3 is not the one flair is installed in, which an unactivated
@@ -824,6 +835,7 @@ def build_count_sam_transcripts_cmd(*, output, sam='-', threads=4,
                           ('--transcript_fasta', transcript_fasta or None),
                           ('--trimmedreads', trimmedreads or None),
                           ('--output_endpos', output_endpos or None),
+                          ('--read_usage', read_usage_tsv or None),
                           ('--stranded', stranded or None),
                           ('--no_extra_clipping', no_extra_clipping or None)):
         if value is True:
@@ -841,7 +853,7 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
                               fusion_breakpoints=None,
                               allow_UTR_indels=False, trimmedreads=None,
                               output_endpos=None, stranded=False, no_extra_clipping=False,
-                              transcript_fasta=None):
+                              transcript_fasta=None, read_usage_tsv=None):
     """Run count_sam_transcripts.py; if mm2_cmd given, pipe its stdout in as SAM."""
     cmd = build_count_sam_transcripts_cmd(
         output=output, sam=sam, threads=threads,
@@ -852,7 +864,7 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
         fusion_breakpoints=fusion_breakpoints,
         allow_UTR_indels=allow_UTR_indels, trimmedreads=trimmedreads,
         output_endpos=output_endpos, stranded=stranded, no_extra_clipping=no_extra_clipping,
-        transcript_fasta=transcript_fasta)
+        transcript_fasta=transcript_fasta, read_usage_tsv=read_usage_tsv)
     pipeline = [mm2_cmd, cmd] if mm2_cmd else [cmd]
     run_program(pipeline)
 
@@ -867,7 +879,8 @@ def main():
         info = read_isoforms_bed(isoforms=args.isoforms, fusion_breakpoints=args.fusion_breakpoints,
                                  unique_bound=args.unique_bound, transcript_fasta=args.transcript_fasta)
         readstoclipping = read_clipping(args.trimmedreads) if args.trimmedreads else {}
-        transcript_to_reads = parse_sam(args.sam, info, readstoclipping,
+        usage = ReadUsage()
+        transcript_to_reads = parse_sam(args.sam, info, readstoclipping, usage,
                                         stringent=args.stringent, check_splice=args.check_splice,
                                         fusion_breakpoints=args.fusion_breakpoints,
                                         allow_UTR_indels=args.allow_UTR_indels,
@@ -877,6 +890,8 @@ def main():
                                         trust_ends=args.trust_ends, stranded=args.stranded,
                                         no_extra_clipping=args.no_extra_clipping)
         write_output(args, transcript_to_reads)
+        if args.read_usage:
+            usage.write(args.read_usage)
 
 
 if __name__ == '__main__':
