@@ -1,0 +1,121 @@
+"""
+A stage records what it was given, what it passed on, and a reason for each item in
+between.  The workers of a run each write their own counts, which the parent sums:
+BrooksLabUCSC/flair#739.
+"""
+from flair.read_usage import (ReadUsage, UsageRow, combine_usage_files, region_name,
+                              write_usage_rows, ENTERED, LEFT, INTAKE, CORRECTION,
+                              ISOFORM_FILTERING, LOW_QUALITY, OUTSIDE_REGION,
+                              JUNCTION_CORRECTION_FAILED, SUPPORT_BELOW_THRESHOLD,
+                              READ, ISOFORM)
+from flair.read_usage_tsv import COLUMNS, ReadUsageReader
+from flair.region_spec import SeqRange
+
+
+def test_rows_are_in_the_order_they_were_counted():
+    usage = ReadUsage(sample='s1', region=SeqRange('chr1', 100, 200))
+    usage.entered(INTAKE, 10)
+    usage.count(INTAKE, LOW_QUALITY, 3)
+    usage.count(INTAKE, OUTSIDE_REGION)
+    usage.left(INTAKE, 6)
+    assert [(row.stage, row.reason, row.count) for row in usage.rows()] == [
+        (INTAKE, ENTERED, 10), (INTAKE, LOW_QUALITY, 3),
+        (INTAKE, OUTSIDE_REGION, 1), (INTAKE, LEFT, 6)]
+
+
+def test_every_row_names_the_sample_and_the_region():
+    usage = ReadUsage(sample='s1', region=SeqRange('chr1', 100, 200))
+    usage.entered(INTAKE, 10)
+    row = usage.rows()[0]
+    assert (row.sample, row.region, row.unit, row.gene) == ('s1', 'chr1:100-200', READ, '')
+
+
+def test_a_run_without_a_sample_or_a_region_leaves_both_empty():
+    usage = ReadUsage()
+    usage.entered(INTAKE, 1)
+    row = usage.rows()[0]
+    assert (row.sample, row.region) == ('', '')
+
+
+def test_counting_the_same_reason_twice_adds_to_it():
+    usage = ReadUsage()
+    usage.count(INTAKE, LOW_QUALITY, 2)
+    usage.count(INTAKE, LOW_QUALITY, 3)
+    assert [row.count for row in usage.rows()] == [5]
+
+
+def test_a_count_of_zero_is_not_a_row():
+    usage = ReadUsage()
+    usage.count(INTAKE, LOW_QUALITY, 0)
+    usage.entered(INTAKE, 0)
+    assert usage.rows() == []
+
+
+def test_one_reason_counted_for_two_units_is_two_rows():
+    usage = ReadUsage()
+    usage.count(ISOFORM_FILTERING, SUPPORT_BELOW_THRESHOLD, 2, unit=ISOFORM)
+    usage.count(ISOFORM_FILTERING, SUPPORT_BELOW_THRESHOLD, 17, unit=READ)
+    assert [(row.unit, row.count) for row in usage.rows()] == [(ISOFORM, 2), (READ, 17)]
+
+
+def test_one_reason_counted_for_two_genes_is_two_rows():
+    usage = ReadUsage()
+    usage.count(ISOFORM_FILTERING, SUPPORT_BELOW_THRESHOLD, 2, unit=ISOFORM, gene='g1')
+    usage.count(ISOFORM_FILTERING, SUPPORT_BELOW_THRESHOLD, 5, unit=ISOFORM, gene='g2')
+    assert [(row.gene, row.count) for row in usage.rows()] == [('g1', 2), ('g2', 5)]
+
+
+def test_a_region_given_as_a_name_is_kept_as_it_is():
+    assert ReadUsage(region='chr2').rows() == []
+    usage = ReadUsage(region='chr2')
+    usage.entered(INTAKE, 1)
+    assert usage.rows()[0].region == 'chr2'
+
+
+def test_region_name_of_nothing_is_empty():
+    assert region_name(None) == ''
+
+
+def _write_worker(tmp_path, name, region, counts):
+    usage = ReadUsage(sample='s1', region=region)
+    for stage, reason, count in counts:
+        usage.count(stage, reason, count)
+    path = str(tmp_path / name)
+    usage.write(path)
+    return path
+
+
+def test_the_workers_tables_are_summed_by_stage_reason_and_region(tmp_path):
+    first = _write_worker(tmp_path, 'a.tsv', SeqRange('chr1', 0, 10),
+                          [(INTAKE, ENTERED, 10), (INTAKE, LOW_QUALITY, 2),
+                           (CORRECTION, JUNCTION_CORRECTION_FAILED, 1)])
+    second = _write_worker(tmp_path, 'b.tsv', SeqRange('chr1', 0, 10),
+                           [(INTAKE, ENTERED, 5), (INTAKE, LOW_QUALITY, 1)])
+    third = _write_worker(tmp_path, 'c.tsv', SeqRange('chr2', 0, 10),
+                          [(INTAKE, ENTERED, 7)])
+    rows = combine_usage_files([first, second, third])
+    assert [(row.region, row.stage, row.reason, row.count) for row in rows] == [
+        ('chr1:0-10', INTAKE, ENTERED, 15),
+        ('chr1:0-10', INTAKE, LOW_QUALITY, 3),
+        ('chr1:0-10', CORRECTION, JUNCTION_CORRECTION_FAILED, 1),
+        ('chr2:0-10', INTAKE, ENTERED, 7)]
+
+
+def test_the_table_round_trips(tmp_path):
+    path = str(tmp_path / 'x.read_usage.tsv')
+    usage = ReadUsage(sample='s1', region=SeqRange('chr1', 0, 10))
+    usage.entered(INTAKE, 10)
+    usage.count(ISOFORM_FILTERING, SUPPORT_BELOW_THRESHOLD, 2, unit=ISOFORM, gene='g1')
+    usage.write(path)
+    with open(path) as fh:
+        assert fh.readline().rstrip('\n').split('\t') == list(COLUMNS)
+    read_back = [UsageRow(row.sample, row.region, row.stage, row.reason, row.unit,
+                          row.count, row.gene) for row in ReadUsageReader(path)]
+    assert read_back == usage.rows()
+
+
+def test_rows_written_by_the_parent_round_trip(tmp_path):
+    path = str(tmp_path / 'y.read_usage.tsv')
+    rows = [UsageRow('s1', 'chr1:0-10', INTAKE, ENTERED, READ, 3, '')]
+    write_usage_rows(path, rows)
+    assert [row.count for row in ReadUsageReader(path)] == [3]

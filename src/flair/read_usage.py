@@ -1,0 +1,145 @@
+"""Recording why a run used what it was given, or did not: BrooksLabUCSC/flair#739.
+
+A stage is a point where a subcommand can discard what it is given.  Each one records
+what it was given, ENTERED, what it passed on, LEFT, and the reason for each item in
+between.  The whole vocabulary of stages and reasons is here rather than at the call
+sites, so that two sites counting one discard name it alike.
+
+A worker counts into its own ReadUsage and writes it, since the workers are forked;
+the parent sums the files with combine_usage_files and writes the run's table.  The
+design is dev/design/read-usage-accounting.md.
+"""
+from collections import namedtuple
+from flair.read_usage_tsv import ReadUsageReader, ReadUsageWriter
+
+# what is counted
+READ = 'read'
+ISOFORM = 'isoform'
+GENE = 'gene'
+EVENT = 'event'
+
+# the rows counting what a stage was given and what it passed on, rather than a reason
+ENTERED = 'entered'
+LEFT = 'left'
+
+# flair transcriptome and flair spliceevents: the alignments a region was read from
+# (read_processing.should_process_read).  A read fails at the first of these, so the
+# reason recorded is the first that applies, not every one that would
+INTAKE = 'intake'
+LOW_QUALITY = 'low_quality'
+SECONDARY_ALIGNMENT = 'secondary_alignment'
+SUPPLEMENTARY_ALIGNMENT = 'supplementary_alignment'
+WRONG_REFERENCE = 'wrong_reference'
+OUTSIDE_REGION = 'outside_region'
+
+# flair transcriptome and flair spliceevents: splice junction correction
+# (read_correction)
+CORRECTION = 'correction'
+JUNCTION_CORRECTION_FAILED = 'junction_correction_failed'
+SINGLE_EXON_NOT_KEPT = 'single_exon_not_kept'
+
+# flair quantify: the alignments a batch of genes was read from (flair_quantify)
+BATCH_INTAKE = 'batch_intake'
+NO_SEQUENCE = 'no_sequence'
+OVER_NO_ISOFORM = 'over_no_isoform'
+COUNTED_FOR_A_FUSION = 'counted_for_a_fusion'
+IN_AN_EARLIER_BATCH = 'in_an_earlier_batch'
+
+# flair quantify: the reads given an isoform from their genome alignment, the rest
+# going to the realignment (flair_quantify.batch_reads)
+DIRECT_ASSIGNMENT = 'direct_assignment'
+NO_SINGLE_EXON_ISOFORM = 'no_single_exon_isoform'
+REALIGNED = 'realigned'
+
+# flair transcriptome and flair quantify: the reads aligned to transcript sequences
+# (count_sam_transcripts)
+REALIGNMENT = 'realignment'
+ANNOTATION_MATCH = 'annotation_match'
+UNMAPPED = 'unmapped'
+ANTISENSE = 'antisense'
+CLIPPING_BEYOND_GENOMIC = 'clipping_beyond_genomic'
+EXCESS_CLIPPING = 'excess_clipping'
+LARGE_INDEL = 'large_indel'
+NOT_FULL_LENGTH = 'not_full_length'
+FAILED_SPLICE_CHECK = 'failed_splice_check'
+NO_TRANSCRIPT_PASSED = 'no_transcript_passed'
+
+# flair transcriptome: the isoforms built from the corrected reads, and the reads they
+# were built from, which an isoform dropped here takes with it
+ISOFORM_FILTERING = 'isoform_filtering'
+SUPPORT_BELOW_THRESHOLD = 'support_below_threshold'
+STRAND_UNRESOLVED = 'strand_unresolved'
+IN_A_TERMINAL_EXON = 'in_a_terminal_exon'
+CONTAINED_OR_LOW_EXPRESSION = 'contained_or_low_expression'
+SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
+
+
+# one row of the table, the count of a (stage, reason, unit, gene) within a sample and
+# a region
+UsageRow = namedtuple('UsageRow', ('sample', 'region', 'stage', 'reason', 'unit', 'count', 'gene'))
+
+
+def region_name(region):
+    "a region as the table names it, and an empty name for a stage that has none"
+    return '' if region is None else f'{region.name}:{region.start}-{region.end}'
+
+
+class ReadUsage:
+    """The counts of one worker, or of a whole run with no workers.  Counted under one
+    sample and one region, which the rows this writes name."""
+
+    def __init__(self, sample=None, region=None):
+        self.sample = sample if sample is not None else ''
+        self.region = region if isinstance(region, str) else region_name(region)
+        # (stage, reason, unit, gene) -> count, in the order the run met them, which
+        # is the order the rows are written in
+        self._counts = {}
+
+    def count(self, stage, reason, count=1, *, unit=READ, gene=None):
+        "add to the count of one reason, or of ENTERED or LEFT, in one stage"
+        if count:
+            key = (stage, reason, unit, gene if gene is not None else '')
+            self._counts[key] = self._counts.get(key, 0) + count
+
+    def entered(self, stage, count, *, unit=READ):
+        self.count(stage, ENTERED, count, unit=unit)
+
+    def left(self, stage, count, *, unit=READ):
+        self.count(stage, LEFT, count, unit=unit)
+
+    def rows(self):
+        "the counts as rows, in the order they were first counted"
+        return [UsageRow(self.sample, self.region, stage, reason, unit, count, gene)
+                for (stage, reason, unit, gene), count in self._counts.items()]
+
+    def write(self, read_usage_tsv, *, write_header=True):
+        with ReadUsageWriter(read_usage_tsv, writeHeader=write_header) as writer:
+            for row in self.rows():
+                writer.writeRow(row)
+
+
+def _summed_rows(rows):
+    """the rows with those of one sample, region, stage, reason, unit and gene summed,
+    in the order they first appear"""
+    summed = {}
+    for row in rows:
+        key = (row.sample, row.region, row.stage, row.reason, row.unit, row.gene)
+        summed[key] = summed.get(key, 0) + row.count
+    return [UsageRow(sample, region, stage, reason, unit, count, gene)
+            for (sample, region, stage, reason, unit, gene), count in summed.items()]
+
+
+def combine_usage_files(read_usage_tsvs):
+    "the rows of the workers' tables, summed"
+    rows = []
+    for read_usage_tsv in read_usage_tsvs:
+        rows.extend(UsageRow(row.sample, row.region, row.stage, row.reason,
+                             row.unit, row.count, row.gene)
+                    for row in ReadUsageReader(read_usage_tsv))
+    return _summed_rows(rows)
+
+
+def write_usage_rows(read_usage_tsv, rows):
+    with ReadUsageWriter(read_usage_tsv) as writer:
+        for row in rows:
+            writer.writeRow(row)
