@@ -27,6 +27,7 @@ from flair.isoform_data import (Exon, Isoform, ReadRec, convert_to_bed12, conver
 from flair.gene_identification import build_genes, _gene_span
 from flair.read_processing import generate_genomic_alignment_read_to_clipping_file
 from flair.read_correction import filter_correct_group_reads
+from flair import read_usage
 from flair.read_usage import ReadUsage, combine_usage_files, write_usage_rows
 from flair.annotation_data import annot_data_from_gtf
 from flair.pycbio.hgdata.bed import BedReader
@@ -721,7 +722,7 @@ class CandidateIsoforms:
             strand_exons.update(subset_check_exons(isoform))
 
 
-def _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh):
+def _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, usage):
     if isoform.juncs != ():
         # no end groups: one isoform, whatever max_ends is; assign_final_ends splits
         # it into end variants
@@ -741,7 +742,9 @@ def _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh):
     _write_unfiltered_ends(these_firstpass, iso_unfilt_fh)
     num_reads = sum(variant.num_reads for variant in these_firstpass)
     if num_reads < support:
-        logging.debug(f"isoform group dropped: insufficient support ({num_reads} < {support}): {isoform.chrom}:{isoform.start}-{isoform.end}")
+        usage.count(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD,
+                    len(these_firstpass), unit=read_usage.ISOFORM)
+        usage.count(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD, num_reads)
         return
     for variant in these_firstpass:
         candidates.add(variant)
@@ -801,7 +804,7 @@ def _internally_primed(read, trust_strand):
         return right if read.strand == '+' else left
     return left or right
 
-def _se_read_groups(reads, se_support, trust_strand, keep_internally_primed=False):
+def _se_read_groups(reads, se_support, trust_strand, usage, keep_internally_primed=False):
     """(strand, reads) for each overlap group of single-exon reads.  With
     trust_strand, the reads' strands are their transcripts', and each strand's reads
     are grouped separately, so sense and antisense transcripts at a locus are both
@@ -812,7 +815,9 @@ def _se_read_groups(reads, se_support, trust_strand, keep_internally_primed=Fals
     introns and UTRs.  With keep_internally_primed they are kept, for reads not primed
     on poly(A), where the check only drops real ends in A-rich sequence."""
     if not keep_internally_primed:
-        reads = [read for read in reads if not _internally_primed(read, trust_strand)]
+        kept = [read for read in reads if not _internally_primed(read, trust_strand)]
+        usage.count(read_usage.GROUPING, read_usage.INTERNALLY_PRIMED, len(reads) - len(kept))
+        reads = kept
     if trust_strand:
         by_strand = {}
         for read in reads:
@@ -822,11 +827,12 @@ def _se_read_groups(reads, se_support, trust_strand, keep_internally_primed=Fals
     return [(correct_se_strand_polyA(read_group, se_support), read_group)
             for read_group in _group_se_reads_by_overlap(reads)]
 
-def group_se_by_overlap(chrom, isoform, se_support, trust_strand, keep_internally_primed=False):
-    for new_strand, read_group in _se_read_groups(isoform.reads, se_support, trust_strand, keep_internally_primed):
+def group_se_by_overlap(chrom, isoform, se_support, trust_strand, usage, keep_internally_primed=False):
+    for new_strand, read_group in _se_read_groups(isoform.reads, se_support, trust_strand, usage,
+                                                  keep_internally_primed):
         # filter out single exon groups that fail stranding
         if new_strand is None:
-            logging.debug(f"single-exon group dropped: strand could not be determined ({len(read_group)} reads): {chrom}:{read_group[0].start}-{read_group[-1].end}")
+            usage.count(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED, len(read_group))
         else:
             new_key = (chrom, median([x.start for x in read_group]), median([x.end for x in read_group]), (), new_strand)
             yield new_key, new_strand, read_group
@@ -852,9 +858,10 @@ class IsoformOverlapGroups:
         """Add a spliced isoform, keyed by chrom, median ends, and junction chain."""
         self._groups[(chrom, median(isoform.starts), median(isoform.ends), juncs)] = isoform
 
-    def add_se_overlap_groups(self, chrom, isoform, se_support, trust_strand, keep_internally_primed=False):
+    def add_se_overlap_groups(self, chrom, isoform, se_support, trust_strand, usage, keep_internally_primed=False):
         """Split single-exon reads into overlap groups and resolve strand."""
-        for new_key, new_strand, read_group in group_se_by_overlap(chrom, isoform, se_support, trust_strand, keep_internally_primed):
+        for new_key, new_strand, read_group in group_se_by_overlap(chrom, isoform, se_support, trust_strand,
+                                                                   usage, keep_internally_primed):
             self._groups[new_key] = Isoform.regroup(isoform, newreads=read_group, newstrand=new_strand)
 
     def __iter__(self):
@@ -870,26 +877,40 @@ class IsoformOverlapGroups:
         return self._groups.items()
 
 
-def group_by_overlap(sj_to_ends, se_support, trust_strand, keep_internally_primed=False):
+def group_by_overlap(sj_to_ends, se_support, trust_strand, usage, keep_internally_primed=False):
     groups = IsoformOverlapGroups()
     for (chrom, juncs), isoform in sj_to_ends.items():
         if len(juncs) > 0:
             groups.add_spliced(chrom, juncs, isoform)
         else:
-            groups.add_se_overlap_groups(chrom, isoform, se_support, trust_strand, keep_internally_primed)
+            groups.add_se_overlap_groups(chrom, isoform, se_support, trust_strand, usage, keep_internally_primed)
     return groups
 
 
-def process_juncs_to_firstpass_isos(args, temp_prefix, sj_to_ends, annots, region_chrom):
-    sjc_with_overlap_groups = group_by_overlap(sj_to_ends, args.single_exon_support, args.trust_strand, args.keep_internally_primed)
-    # FIXME everything below here requires confidence in transcript strand
-    build_genes(sjc_with_overlap_groups, annots, region_chrom, sjc_with_overlap_groups)
+def _grouped_reads(groups):
+    "the reads of every group, which a group dropped takes with it"
+    return sum(isoform.num_reads for _, isoform in groups.items())
 
+
+def process_juncs_to_firstpass_isos(args, temp_prefix, sj_to_ends, annots, region_chrom, usage):
+    usage.entered(read_usage.GROUPING, sum(isoform.num_reads for isoform in sj_to_ends.values()))
+    sjc_with_overlap_groups = group_by_overlap(sj_to_ends, args.single_exon_support, args.trust_strand,
+                                               usage, args.keep_internally_primed)
+    # FIXME everything below here requires confidence in transcript strand
+    build_genes(sjc_with_overlap_groups, annots, region_chrom, sjc_with_overlap_groups, usage)
+    grouped_reads = _grouped_reads(sjc_with_overlap_groups)
+    usage.left(read_usage.GROUPING, grouped_reads)
+
+    # a group gives an isoform for each of its end variants, so the candidates are
+    # counted in the reads they were built from rather than in groups
+    usage.entered(read_usage.CANDIDATE_ISOFORMS, grouped_reads)
     candidates = CandidateIsoforms()
     with open(temp_prefix + '.firstpass.unfiltered.bed', 'w') as iso_fh, \
             open(temp_prefix + '.firstpass.reallyunfiltered.bed', 'w') as iso_unfilt_fh:
         for juncs, isoform in sjc_with_overlap_groups.items():
-            _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh)
+            _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, usage)
+    usage.left(read_usage.CANDIDATE_ISOFORMS,
+               sum(isoform.num_reads for isoform in candidates.isoforms.values()))
     return candidates
 
 ####
@@ -921,16 +942,18 @@ def filter_single_exon_iso(args, single_exon, curr_group, all_isoforms):
     return not is_contained and all(expression_comp_with_superset)
 
 
-def filter_single_exon_group(args, curr_group, all_isoforms, firstpass, utr_fragment):
+def filter_single_exon_group(args, curr_group, all_isoforms, firstpass, utr_fragment, usage):
     """Filter single-exon isoforms in an overlap group against spliced exons."""
     for exon in curr_group:
         if exon.name != '':  # is single exon with name
             if utr_fragment(all_isoforms[exon.name]):
-                logging.debug(f"single-exon isoform dropped: starts in a 3' terminal exon: {exon.name} ({all_isoforms[exon.name].num_reads} reads)")
+                usage.discarded(read_usage.ISOFORM_FILTERING, read_usage.IN_A_TERMINAL_EXON,
+                                all_isoforms[exon.name])
             elif filter_single_exon_iso(args, exon, curr_group, all_isoforms):
                 firstpass[exon.name] = all_isoforms[exon.name]
             else:
-                logging.debug(f"single-exon isoform dropped: contained or low expression: {exon.name} ({all_isoforms[exon.name].num_reads} reads)")
+                usage.discarded(read_usage.ISOFORM_FILTERING, read_usage.CONTAINED_OR_LOW_EXPRESSION,
+                                all_isoforms[exon.name])
     return firstpass
 
 
@@ -976,7 +999,7 @@ class _ThreePrimeFragments:
         return (len(self.terminal.overlap(five_prime, five_prime + 1, slack=BEST_END_WINDOW)) > 0
                 and not self._matches_annotated_single_exon(isoform))
 
-def filter_all_single_exon(args, sorted_exons, all_isoforms, firstpass, utr_fragment):
+def filter_all_single_exon(args, sorted_exons, all_isoforms, firstpass, utr_fragment, usage):
     """Group exons by overlap and filter single-exon isoforms."""
     last_end = 0
     curr_group = []
@@ -986,12 +1009,13 @@ def filter_all_single_exon(args, sorted_exons, all_isoforms, firstpass, utr_frag
             curr_group.append(exon)
         else:
             if len(curr_group) > 0:
-                firstpass = filter_single_exon_group(args, curr_group, all_isoforms, firstpass, utr_fragment)
+                firstpass = filter_single_exon_group(args, curr_group, all_isoforms, firstpass,
+                                                     utr_fragment, usage)
             curr_group = [exon]
         if exon.end > last_end:
             last_end = exon.end
     if len(curr_group) > 0:
-        firstpass = filter_single_exon_group(args, curr_group, all_isoforms, firstpass, utr_fragment)
+        firstpass = filter_single_exon_group(args, curr_group, all_isoforms, firstpass, utr_fragment, usage)
 
     return firstpass
 
@@ -1005,17 +1029,20 @@ def subset_check_exons(isoform):
         exons[-1] = Exon(exons[-1].start, isoform.best_ends[1])
     return exons
 
-def filter_firstpass_isos(args, candidates, annots, removed_subsets=None):
+def filter_firstpass_isos(args, candidates, annots, usage, removed_subsets=None):
     """Filter candidate isoforms by subset/support criteria.
     Returns (firstpass dict, iso_to_unique_bound dict).  Each spliced candidate removed
     as a subset is added to removed_subsets, if given, by name, with the candidates
     it is a subset of and its unique sequence boundaries (promote_backup_subsets)."""
     iso_to_unique_bound = {}
     firstpass = {}
+    usage.entered(read_usage.ISOFORM_FILTERING, len(candidates.isoforms), unit=read_usage.ISOFORM)
+    usage.entered(read_usage.ISOFORM_FILTERING,
+                  sum(isoform.num_reads for isoform in candidates.isoforms.values()))
     for iso_name, isoform in candidates.isoforms.items():
         if isoform.juncs != ():
             _filter_spliced_candidate(args, iso_name, isoform, candidates, annots,
-                                      firstpass, iso_to_unique_bound, removed_subsets)
+                                      firstpass, iso_to_unique_bound, removed_subsets, usage)
     # HANDLE SINGLE EXONS SEPARATELY - group first - one traversal of each strand's
     # exons, a single-exon isoform only compared with isoforms on its strand.  3' UTR
     # fragments are of the spliced isoforms kept above, not of candidates the
@@ -1026,8 +1053,10 @@ def filter_firstpass_isos(args, candidates, annots, removed_subsets=None):
     else:
         for strand in sorted(candidates.exons):
             firstpass = filter_all_single_exon(args, sorted(candidates.exons[strand]), candidates.isoforms, firstpass,
-                                               _ThreePrimeFragments(spliced_kept, annots, strand))
+                                               _ThreePrimeFragments(spliced_kept, annots, strand), usage)
 
+    usage.left(read_usage.ISOFORM_FILTERING, len(firstpass), unit=read_usage.ISOFORM)
+    usage.left(read_usage.ISOFORM_FILTERING, sum(isoform.num_reads for isoform in firstpass.values()))
     return firstpass, iso_to_unique_bound
 
 
@@ -1039,7 +1068,7 @@ def _keep_all_single_exon(candidates, firstpass):
 
 
 def _filter_spliced_candidate(args, iso_name, isoform, candidates, annots, firstpass,
-                              iso_to_unique_bound, removed_subsets):
+                              iso_to_unique_bound, removed_subsets, usage):
     """Keep or drop one spliced candidate and record its unique sequence boundaries.
     With --filter comprehensive or ginormous every candidate is kept, but the subset
     check still runs: the boundaries it returns are what the realignment needs to tell
@@ -1057,7 +1086,7 @@ def _filter_spliced_candidate(args, iso_name, isoform, candidates, annots, first
         if len(unique_seq) > 0:
             iso_to_unique_bound[iso_name] = unique_seq
     else:
-        logging.debug(f"isoform dropped: subset of another isoform: {iso_name} ({isoform.num_reads} reads)")
+        usage.discarded(read_usage.ISOFORM_FILTERING, read_usage.SUBSET_OF_ANOTHER_ISOFORM, isoform)
         if removed_subsets is not None:
             removed_subsets[iso_name] = (isoform, [candidates.isoforms[name] for name in supersets],
                                          unique_seq)
@@ -1712,11 +1741,13 @@ def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, 
         # redundant ends also separates single exon isoforms from spliced isoforms
         # (because they're processed differently in a future step for identifying
         # annotated gene/isoform names)
-        candidates = process_juncs_to_firstpass_isos(args, partition.file_prefix, sj_to_ends, annots, region.name)
+        candidates = process_juncs_to_firstpass_isos(args, partition.file_prefix, sj_to_ends, annots,
+                                                     region.name, usage)
 
         # filter isoforms: remove subsets, generate unique boundary sequences
         removed_subsets = {}
-        firstpass, iso_to_unique_bound = filter_firstpass_isos(args, candidates, annots, removed_subsets=removed_subsets)
+        firstpass, iso_to_unique_bound = filter_firstpass_isos(args, candidates, annots, usage,
+                                                               removed_subsets=removed_subsets)
 
         if len(firstpass) > 0:
             _count_firstpass_reads(args, partition, region, firstpass, sj_to_ends, se_reads,

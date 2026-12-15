@@ -4,7 +4,7 @@ first-pass isoforms, and the grouping of isoforms of no annotated gene into nove
 genes by shared splicing.  Used by flair transcriptome, and by flair combine and flair
 fusion to name genes as transcriptome does."""
 import hashlib
-import logging
+from flair import read_usage
 from flair.isoform_data import Exon, Gene, covered_bases
 from flair.junction_correct import UNKNOWN_STRAND
 
@@ -282,7 +282,7 @@ def add_gene_isoform(genes, gene_id, isoform, strand, is_novel):
     genes[hashed_id].add_isoform(isoform)
 
 
-def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups):
+def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups, usage):
     """Assign gene names to firstpass isoforms, building Gene objects.
 
     Returns (genes, novel_gene_isos_to_group) where:
@@ -303,7 +303,7 @@ def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups):
             gene_id, isoform_id = get_gene_name_firstpass(isoform, annots)
         # still unknown: gene identification found no gene on one strand for it
         if isoform.strand == UNKNOWN_STRAND:
-            logging.debug(f"isoform dropped: strand unknown and not resolved by gene identification: {iso_key}")
+            usage.count(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED, isoform.num_reads)
             firstpass.remove(iso_key)
         else:
             isoform.ref_transcript_id = isoform_id

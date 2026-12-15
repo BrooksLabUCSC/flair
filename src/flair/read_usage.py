@@ -63,11 +63,21 @@ NOT_FULL_LENGTH = 'not_full_length'
 FAILED_SPLICE_CHECK = 'failed_splice_check'
 NO_TRANSCRIPT_PASSED = 'no_transcript_passed'
 
-# flair transcriptome: the isoforms built from the corrected reads, and the reads they
-# were built from, which an isoform dropped here takes with it
-ISOFORM_FILTERING = 'isoform_filtering'
-SUPPORT_BELOW_THRESHOLD = 'support_below_threshold'
+# flair transcriptome: the corrected reads grouped by junction chain and by overlap,
+# and the groups given a gene.  Counted in reads, a group being dropped with them
+GROUPING = 'grouping'
 STRAND_UNRESOLVED = 'strand_unresolved'
+INTERNALLY_PRIMED = 'internally_primed'
+
+# flair transcriptome: the candidate isoforms built from the groups, each group giving
+# an isoform for each of its end variants
+CANDIDATE_ISOFORMS = 'candidate_isoforms'
+SUPPORT_BELOW_THRESHOLD = 'support_below_threshold'
+
+# flair transcriptome: the candidates compared with each other.  An isoform dropped
+# here takes its reads with it, so the reads it contained are counted as well, under
+# the same reason
+ISOFORM_FILTERING = 'isoform_filtering'
 IN_A_TERMINAL_EXON = 'in_a_terminal_exon'
 CONTAINED_OR_LOW_EXPRESSION = 'contained_or_low_expression'
 SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
@@ -75,8 +85,8 @@ SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
 
 # the stages in the order a table lists them.  A run uses the stages of its own
 # subcommand, so these are not the stages of any one run
-STAGE_ORDER = (INTAKE, CORRECTION, BATCH_INTAKE, DIRECT_ASSIGNMENT, REALIGNMENT,
-               ISOFORM_FILTERING)
+STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, BATCH_INTAKE,
+               DIRECT_ASSIGNMENT, REALIGNMENT, ISOFORM_FILTERING)
 
 
 # one row of the table, the count of a (stage, reason, unit, gene) within a sample and
@@ -132,10 +142,18 @@ class ReadUsage:
             self._counts[key] = self._counts.get(key, 0) + count
 
     def entered(self, stage, count, *, unit=READ):
+        "what a stage was given, counted in the unit the stage is about"
         self.count(stage, ENTERED, count, unit=unit)
 
     def left(self, stage, count, *, unit=READ):
+        "what a stage passed on, in the same unit as what entered it"
         self.count(stage, LEFT, count, unit=unit)
+
+    def discarded(self, stage, reason, isoform):
+        """an isoform a stage dropped, and the reads it contained, which the run
+        drops with it"""
+        self.count(stage, reason, 1, unit=ISOFORM)
+        self.count(stage, reason, isoform.num_reads, unit=READ)
 
     def rows(self):
         """the counts as rows, the stages in the order of STAGE_ORDER and each stage's
