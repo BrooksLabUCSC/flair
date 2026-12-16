@@ -6,7 +6,9 @@ from flair.bed_to_gtf import bed_to_gtf
 from flair.cli_options import option_values
 from flair.combined_map_tsv import CombinedMapWriter
 from flair.counts_matrix_tsv import CountsRow, write_counts_matrix
+from flair import read_usage
 from flair.io_utils import GenomeFasta, open_sorted_bed, read_manifest_rows
+from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_annotation, check_input_files, check_option_ranges, precheck,
                               report_result_count, count_records)
 from flair.output_compress import (compressed_path, open_fasta_output, open_output, output_paths,
@@ -26,7 +28,7 @@ PROGRAMS = ('bedToBigBed',)
 
 # what a run writes, so that an input that is one of them is rejected before the run
 # starts (precheck).  The bigBed is the one that does not take the compression suffix
-OUTPUT_TEXT_SUFFIXES = ('.combined.isoforms.bed', '.combined.isoforms.fa', '.combined.isoforms.gtf',
+OUTPUT_TEXT_SUFFIXES = (READ_USAGE_SUFFIX, '.combined.isoforms.bed', '.combined.isoforms.fa', '.combined.isoforms.gtf',
                         '.combined.isoforms.counts.tsv', '.combined.isoforms.map.tsv',
                         '.combined.genes.map.tsv', '.combined.aaseq.tsv')
 OUTPUT_BINARY_SUFFIXES = ('.combined.isoforms.bb',)
@@ -242,6 +244,35 @@ def filter_groups(ends_to_iso_groups, max_ends, frac_support, min_reads):
         if len(groups_after_end_filtering) == 0:
             groups_after_end_filtering = [ends_to_iso_groups[0], ]
     return groups_after_end_filtering
+
+def _isoform_reads(bed_lists):
+    "the reads supporting each of a junction chain's isoforms, one per sample it is in"
+    return sum(bed_list[0].read_support for bed_list in bed_lists)
+
+
+def _count_entering(usage, og_isos):
+    "the samples' isoforms of one junction chain, and the reads supporting them"
+    usage.entered(read_usage.COMBINING, len(og_isos), unit=read_usage.ISOFORM)
+    usage.entered(read_usage.COMBINING, _isoform_reads(og_isos))
+
+
+def _count_dropped(usage, og_isos, reason):
+    "a junction chain's isoforms dropped as a whole, with the reads supporting them"
+    usage.count(read_usage.COMBINING, reason, len(og_isos), unit=read_usage.ISOFORM)
+    usage.count(read_usage.COMBINING, reason, _isoform_reads(og_isos))
+
+
+def _count_kept(usage, og_isos, groups_after_end_filtering):
+    """the isoforms of a junction chain that a combined isoform represents, the rest
+    dropped by --frac_support or --min_reads, in one end group or over the chain"""
+    kept = [bed_list for group in groups_after_end_filtering for bed_list in group]
+    usage.left(read_usage.COMBINING, len(kept), unit=read_usage.ISOFORM)
+    usage.left(read_usage.COMBINING, _isoform_reads(kept))
+    usage.count(read_usage.COMBINING, read_usage.SUPPORT_BELOW_THRESHOLD,
+                len(og_isos) - len(kept), unit=read_usage.ISOFORM)
+    usage.count(read_usage.COMBINING, read_usage.SUPPORT_BELOW_THRESHOLD,
+                _isoform_reads(og_isos) - _isoform_reads(kept))
+
 
 def _is_fusion(bed_list):
     return len(bed_list) > 1 or bed_list[0].pos_in_fusion is not None
@@ -579,9 +610,11 @@ def combine(*, manifest, prefixes, isoform_beds, genome, output, end_window,
 
     genome_fa = GenomeFasta(genome)
     combined = []
+    usage = ReadUsage()
     for juncchaininfo in intronchaintoisos:
         all_juncs = [x[3] for x in juncchaininfo]
         og_isos = intronchaintoisos[juncchaininfo]
+        _count_entering(usage, og_isos)
         if not remove_single_exon or (len(all_juncs) > 1 or len(all_juncs[0]) > 0):
             ends_to_iso_groups = combineIsos(og_isos, end_window)
             max_usage, tot_counts = 0, 0
@@ -607,10 +640,13 @@ def combine(*, manifest, prefixes, isoform_beds, genome, output, end_window,
                 groups_after_end_filtering = filter_groups(ends_to_iso_groups, max_ends, frac_support, min_reads)
             else:
                 groups_after_end_filtering = []
+            _count_kept(usage, og_isos, groups_after_end_filtering)
             for bed_list_group in groups_after_end_filtering:
                 if annots_by_chrom is not None:
                     num_regened += set_genes_from_annotation(bed_list_group, annots_by_chrom, genome_fa)
                 combined.append(bed_list_group)
+        else:
+            _count_dropped(usage, og_isos, read_usage.SINGLE_EXON_NOT_KEPT)
 
     new_iso_to_og, new_gene_to_og, iso_to_samples_to_counts, iso_to_gene = write_combined(
         combined, genome_fa, output, number_aaseqs=annots_by_chrom is not None)
@@ -628,6 +664,7 @@ def combine(*, manifest, prefixes, isoform_beds, genome, output, end_window,
     make_big_bed(genome_fa, output + '.combined.isoforms')
     genome_fa.close()
 
+    usage.write(compressed_path(output + READ_USAGE_SUFFIX))
     report_result_count('combined isoform', count_records(compressed_path(output + '.combined.isoforms.bed')),
                         remedy='lower --min_reads or --frac_support, which an isoform must pass in one '
                         'sample to be kept')

@@ -8,8 +8,11 @@ the counts of ``flair quantify``.  It also writes a table of what became of the 
 that are not in that output: ``OUTPUT.read_usage.tsv``, where ``OUTPUT`` is the file
 name base given to ``-o``.
 
-``flair transcriptome``, ``flair quantify``, ``flair spliceevents`` and ``flair
-fusion`` write it.
+``flair transcriptome``, ``flair quantify``, ``flair spliceevents``, ``flair fusion``
+and ``flair combine`` write it.
+
+``flair combine`` reads the isoforms of several samples rather than reads, so its
+stage counts isoforms, and the reads supporting them, rather than reads of a BAM.
 
 .. _read-usage-label:
 
@@ -177,6 +180,25 @@ by neither stage.
      - fusion_grouping
      - The reads of the pair gave no breakpoint, such as when none of them reaches
        within ``--max_dist_to_tss`` of the 5' gene's start.
+
+flair combine
+-------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Reason
+     - Stage
+     - What it is, and what changes it
+   * - ``single_exon_not_kept``
+     - combining
+     - A single-exon isoform, where ``--remove_single_exon`` was given.
+   * - ``support_below_threshold``
+     - combining
+     - The isoform's reads are fewer than ``--min_reads``, or its share of its gene's
+       reads is below ``--frac_support``, in every sample it is in.  With
+       ``--max_ends`` above 1 the test is of each group of similar ends on its own.
 
 flair quantify
 --------------

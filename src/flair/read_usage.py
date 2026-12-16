@@ -99,6 +99,12 @@ BELOW_MIN_SUPPORT = 'below_min_support'
 TOO_MANY_PARTNERS = 'too_many_partners'
 NO_FUSION_CALLED = 'no_fusion_called'
 
+# flair combine: the samples' isoforms of one junction chain, combined into the
+# isoforms of the combined transcriptome.  Counted in the samples' isoforms, and in
+# the reads supporting them, so that what is left is how much of the input the
+# combined transcriptome represents
+COMBINING = 'combining'
+
 # flair transcriptome: the candidates compared with each other.  An isoform dropped
 # here takes its reads with it, so the reads it contained are counted as well, under
 # the same reason
@@ -115,7 +121,7 @@ READ_USAGE_SUFFIX = '.read_usage.tsv'
 # subcommand, so these are not the stages of any one run
 STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
                FUSION_GROUPING, BATCH_INTAKE, DIRECT_ASSIGNMENT, REALIGNMENT,
-               ISOFORM_FILTERING)
+               ISOFORM_FILTERING, COMBINING)
 
 
 # one row of the table, the count of a (stage, reason, unit, gene) within a sample and

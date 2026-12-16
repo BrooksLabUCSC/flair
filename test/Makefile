@@ -598,6 +598,7 @@ test-combine: mkdirs ${GENOME_FA}
 	$(combine_diff)
 	$(call cmp_expect,$@.combined.isoforms.fa)
 	$(call cmp_expect,$@.combined.isoforms.gtf)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 # the same eight BEDs test-combine-files uses, gzipped
 COMBINE_BEDS_GZ = ${TI}/test-transcriptome.isoforms.bed.gz ${TI}/test-transcriptome-mult-ends.isoforms.bed.gz \
@@ -641,6 +642,7 @@ test-combine-nose: mkdirs ${GENOME_FA}
 	$(combine_diff)
 	$(call cmp_expect,$@.combined.isoforms.fa)
 	$(call cmp_expect,$@.combined.isoforms.gtf)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 test-combine-10pct: mkdirs ${GENOME_FA}
 	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --frac_support 0.1

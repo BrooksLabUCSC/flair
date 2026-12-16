@@ -1,0 +1,7 @@
+sample	region	stage	reason	unit	count	gene
+		combining	entered	isoform	33	
+		combining	entered	read	1638	
+		combining	support_below_threshold	isoform	1	
+		combining	support_below_threshold	read	2	
+		combining	left	isoform	32	
+		combining	left	read	1636	
