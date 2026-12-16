@@ -24,7 +24,9 @@ so its set isn't known: its group is H2-S? and gets no sequence.
 import collections
 import copy
 import io
+from flair import read_usage
 from flair.count_sam_transcripts import SPLICE_SITE_FLANK
+from flair.read_usage import ReadUsage
 from flair.isoallele_sequences import (build_transcript, call_cds, exon_index, frameshift_residue, protein_change,
                                        protein_id, variant_label)
 from flair.isoallele_variants import (HOMOZYGOUS, PHASED_HET, UNTAGGED, ReadAlleles, called_variants, fetch,
@@ -69,6 +71,9 @@ class GeneOutput:
             setattr(self, table, [])
         self.fasta = []
         self.bed = []
+        # sample -> why its reads were grouped or not (read_usage), summed by the
+        # parent, since a batch of genes is processed in a worker
+        self.usages = {}
         self.proteins = {}  # protein id -> (aaseq, [isoform|group])
         self.labels = collections.defaultdict(list)  # sample -> [(read, isoform|group)]
 
@@ -246,6 +251,17 @@ def _count_read_groups(ctx, gene_id, reads_by_sample, group, out):
     return group_reads, groups_seen
 
 
+def _count_read_usage(out, coverage, missing, reads_by_sample):
+    """Each sample's reads that flair quantify assigned to this gene's isoforms, and
+    those of them the bam does not contain, which are the reads no allele group can
+    hold (read_usage)"""
+    for sample, reads in reads_by_sample.items():
+        usage = out.usages.setdefault(sample, ReadUsage(sample=sample))
+        usage.entered(read_usage.ALLELE_GROUPING, coverage[sample][2])
+        usage.count(read_usage.ALLELE_GROUPING, read_usage.NOT_IN_THE_BAM, missing[sample])
+        usage.left(read_usage.ALLELE_GROUPING, len(reads))
+
+
 def _report_variants(ctx, gene_id, isoforms, germline, somatic, set_ids, depth, out):
     "a row of each germline variant on a haplotype and of each somatic variant"
     for g in germline:
@@ -293,6 +309,7 @@ def process_gene(ctx, gene_id, isos, out):
         return f'{info.haplotype}-{set_ids[sites]}' if sites else info.haplotype
 
     group_reads, groups_seen = _count_read_groups(ctx, gene_id, reads_by_sample, group, out)
+    _count_read_usage(out, coverage, missing, reads_by_sample)
 
     low_depth = [k for k in somatic if ctx.normal is not None and depth[k] < ctx.min_normal_depth]
     reference_ids = _reference_protein_ids(ctx, isoforms)

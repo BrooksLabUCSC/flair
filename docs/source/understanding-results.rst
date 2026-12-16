@@ -8,7 +8,7 @@ the counts of ``flair quantify``.  It also writes a table of what became of the 
 that are not in that output: ``OUTPUT.read_usage.tsv``, where ``OUTPUT`` is the file
 name base given to ``-o``.
 
-Every subcommand but ``flair isoalleles`` writes it.
+Every subcommand writes it.
 
 The subcommands that read tables rather than reads count what those tables are of:
 ``flair combine`` the isoforms of each sample, and the reads supporting them, ``flair
@@ -200,6 +200,26 @@ flair combine
      - The isoform's reads are fewer than ``--min_reads``, or its share of its gene's
        reads is below ``--frac_support``, in every sample it is in.  With
        ``--max_ends`` above 1 the test is of each group of similar ends on its own.
+
+flair isoalleles
+----------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Reason
+     - Stage
+     - What it is, and what changes it
+   * - ``not_in_the_bam``
+     - allele_grouping
+     - The read map gives the read to one of the gene's isoforms and ``--bam`` does
+       not contain it.  The read map and the BAM are of different runs, or the BAM
+       was filtered after it was quantified.
+
+A gene's own counts are in ``<output>.isoalleles.genes.tsv``, and each variant left
+out for too little normal depth, with that depth, in
+``<output>.isoalleles.excluded.tsv``.  Those are not counted in this table.
 
 flair diffexp and flair diffsplice
 ----------------------------------

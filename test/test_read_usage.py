@@ -153,7 +153,8 @@ def _stage_totals(path):
                                    'test-combine.read_usage.tsv',
                                    'test-combine-nose.read_usage.tsv',
                                    'test-diffexp.read_usage.tsv',
-                                   'test-diffsplice.read_usage.tsv'))
+                                   'test-diffsplice.read_usage.tsv',
+                                   'test-isoalleles.read_usage.tsv'))
 def test_every_stage_of_a_run_closes(table):
     # beside this file, so the test passes wherever pytest is run from
     totals = _stage_totals(os.path.join(os.path.dirname(__file__), 'expected', table))

@@ -99,6 +99,12 @@ BELOW_MIN_SUPPORT = 'below_min_support'
 TOO_MANY_PARTNERS = 'too_many_partners'
 NO_FUSION_CALLED = 'no_fusion_called'
 
+# flair isoalleles: the reads flair quantify assigned to a gene's isoforms, grouped
+# by haplotype and somatic set.  Each gene's variants excluded for too little normal
+# depth are not counted here: OUTPUT.isoalleles.excluded.tsv names each of them
+ALLELE_GROUPING = 'allele_grouping'
+NOT_IN_THE_BAM = 'not_in_the_bam'
+
 # flair diffexp: the genes and isoforms of the counts matrix, those with too few
 # reads left untested rather than tested and reported as not significant
 EXPRESSION_FILTERING = 'expression_filtering'
@@ -139,7 +145,7 @@ READ_USAGE_SUFFIX = '.read_usage.tsv'
 # subcommand, so these are not the stages of any one run
 STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
                FUSION_GROUPING, BATCH_INTAKE, DIRECT_ASSIGNMENT, REALIGNMENT,
-               ISOFORM_FILTERING, COMBINING, EXPRESSION_FILTERING,
+               ISOFORM_FILTERING, COMBINING, ALLELE_GROUPING, EXPRESSION_FILTERING,
                *(f'{DRIMSEQ_FILTERING}_{event}' for event in DRIMSEQ_EVENT_TYPES))
 
 
@@ -212,6 +218,13 @@ class ReadUsage:
         drops with it"""
         self.count(stage, reason, 1, unit=ISOFORM)
         self.count(stage, reason, isoform.num_reads, unit=READ)
+
+    def add_rows(self, rows):
+        """Add counts made elsewhere, such as in a worker whose results come back as
+        objects rather than files.  The rows' own sample and region are left out: they
+        are this one's."""
+        for row in rows:
+            self._add(row.stage, row.reason, row.count, row.unit, row.gene or None)
 
     def add_usage_file(self, read_usage_tsv):
         """Add the counts of a child program, which names no sample and no region of

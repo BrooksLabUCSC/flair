@@ -19,6 +19,7 @@ from flair.aaseq_tsv import write_aaseqs
 from flair.counts_matrix_tsv import CountsRow, counts_matrix_writer
 from flair.flair_quantify import load_isoform_data, make_batches
 from flair.io_utils import GenomeFasta, index_bam, make_run_temp_dir, open_sorted_bed
+from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage, ordered_rows, write_usage_rows
 from flair.run_checks import check_option_ranges, check_sample_name, precheck, report_result_count
 from flair.isoallele_genes import GeneOutput, process_gene
 from flair.isoallele_variants import UNTAGGED, open_vcf, variant_keys
@@ -238,10 +239,13 @@ class Outputs:
         self.fasta = stack.enter_context(open_fasta_output(f'{output}.isoalleles.fa'))
         self.bed = stack.enter_context(open_sorted_bed(compressed_path(f'{output}.isoalleles.bed')))
         self.proteins = {}
+        self.usages = {}  # sample -> why its reads were grouped or not (read_usage)
         self.read_maps = ({s: stack.enter_context(ReadMapWriter(compressed_path(f'{output}.isoalleles.{s}.read.map.tsv')))
                            for s in samples} if generate_map else {})
 
     def add(self, out):
+        for sample, usage in out.usages.items():
+            self.usages.setdefault(sample, ReadUsage(sample=sample)).add_rows(usage.rows())
         for table in TABLES:
             for row in getattr(out, table):
                 self.writers[table].writeRow(row)
@@ -262,7 +266,7 @@ class Outputs:
 # what a run writes, so that an input that is one of them is rejected before the run
 # starts (precheck).  The read maps and labelled bams, one a sample, are named for
 # samples the manifest has not been read for yet, so they are not here
-OUTPUT_TEXT_SUFFIXES = ('.isoalleles.bed', '.isoalleles.fa', '.isoalleles.counts.tsv',
+OUTPUT_TEXT_SUFFIXES = (READ_USAGE_SUFFIX, '.isoalleles.bed', '.isoalleles.fa', '.isoalleles.counts.tsv',
                         '.isoalleles.aaseq.tsv', '.isoalleles.variants.tsv', '.isoalleles.genes.tsv',
                         '.isoalleles.sequences.tsv', '.isoalleles.somatic_sets.tsv',
                         '.isoalleles.terminal_sites.tsv', '.isoalleles.excluded.tsv',
@@ -368,6 +372,8 @@ def _run(settings, packed, threads, output, names, generate_map, label_bams, gen
             outputs.add(out)
             for sample, path in label_bams_of_batch.items():
                 label_parts[sample].append(path)
+    write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
+                     ordered_rows([row for usage in outputs.usages.values() for row in usage.rows()]))
     write_aaseqs(compressed_path(f'{output}.isoalleles.aaseq.tsv'), outputs.proteins)
     with GenomeFasta(genome) as genome_fa:
         make_big_bed(genome_fa, f'{output}.isoalleles')

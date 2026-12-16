@@ -1456,6 +1456,7 @@ test-isoalleles: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
 	$(call cmp_expect,$@.isoalleles.warnings.tsv)
 	$(call cmp_expect,$@.isoalleles.aaseq.tsv)
 	$(call cmp_expect,$@.isoalleles.fa)
+	$(call cmp_expect,$@.read_usage.tsv)
 	$(call cmp_expect,$@.isoalleles.somatic_sets.tsv)
 
 # a pair, of the reads as tumor and normal both, the chr17 het given as a somatic
