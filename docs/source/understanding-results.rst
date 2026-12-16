@@ -8,11 +8,12 @@ the counts of ``flair quantify``.  It also writes a table of what became of the 
 that are not in that output: ``OUTPUT.read_usage.tsv``, where ``OUTPUT`` is the file
 name base given to ``-o``.
 
-``flair transcriptome``, ``flair quantify``, ``flair spliceevents``, ``flair fusion``
-and ``flair combine`` write it.
+Every subcommand but ``flair isoalleles`` writes it.
 
-``flair combine`` reads the isoforms of several samples rather than reads, so its
-stage counts isoforms, and the reads supporting them, rather than reads of a BAM.
+The subcommands that read tables rather than reads count what those tables are of:
+``flair combine`` the isoforms of each sample, and the reads supporting them, ``flair
+diffexp`` the genes and isoforms of a counts matrix, and ``flair diffsplice`` the
+alternative splicing events of each type.
 
 .. _read-usage-label:
 
@@ -199,6 +200,30 @@ flair combine
      - The isoform's reads are fewer than ``--min_reads``, or its share of its gene's
        reads is below ``--frac_support``, in every sample it is in.  With
        ``--max_ends`` above 1 the test is of each group of similar ends on its own.
+
+flair diffexp and flair diffsplice
+----------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Reason
+     - Stage
+     - What it is, and what changes it
+   * - ``below_min_expression``
+     - expression_filtering
+     - flair diffexp: neither condition's reads for the gene or isoform, summed over
+       its samples, reach ``--min_expression``, so it is left untested rather than
+       tested and reported as not significant.
+   * - ``filtered_by_drimseq``
+     - drimseq_filtering_es, _alt5, _alt3, _ir
+     - flair diffsplice: DRIMSeq's dmFilter left the event untested, by
+       ``--min_samps_gene_expr``, ``--min_samps_feature_expr``, ``--min_gene_expr``
+       and ``--min_feature_expr`` together.  The counts are of the events given to
+       DRIMSeq against those it reported, since the filtering is its own, so the four
+       thresholds are one reason here.  A stage per event type, since the question is
+       usually about one of them.
 
 flair quantify
 --------------

@@ -5,7 +5,9 @@ import os.path as osp
 import sys
 import logging
 from flair import FlairInputDataError
+from flair import read_usage
 from flair.io_utils import keep_or_remove, make_run_temp_dir, run_program
+from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_option_ranges, count_records, precheck,
                               report_result_count)
 from flair.conditions import select_condition_pair
@@ -37,7 +39,8 @@ PROGRAMS = ('Rscript',)
 # rejected before the run starts (precheck).  The DRIMSeq tables are named for the two
 # conditions, which are selected from the counts matrix after this check, so they are
 # not here
-OUTPUT_TEXT_SUFFIXES = tuple(f'.{event}.events.quant.tsv' for event in EVENT_TYPES)
+OUTPUT_TEXT_SUFFIXES = (tuple(f'.{event}.events.quant.tsv' for event in EVENT_TYPES)
+                        + (READ_USAGE_SUFFIX,))
 
 
 def add_subparser(subparsers):
@@ -239,10 +242,12 @@ def call_and_test_events(*, isoform_bed, counts_matrix, output, workdir, threads
             ds_command.append('--compress')
         if batch:
             ds_command += ['--batch']
+        usage = ReadUsage()
         with open(workdir + '/ds.stderr.txt', 'w') as ds_stderr:
             for event in EVENT_TYPES:
                 run_drimseq_event(ds_command, event, filebase, workdir, ds_stderr,
-                                  output, condition_a, condition_b, sample_infos)
+                                  output, condition_a, condition_b, sample_infos, usage)
+        usage.write(compressed_path(output + READ_USAGE_SUFFIX))
         report_tested_events(output, condition_a, condition_b)
     else:
         logging.info('no statistical test was run: give --condition_a and --condition_b, or --test, '
@@ -271,7 +276,7 @@ def write_empty_drimseq_result(output, event, condition_a, condition_b, sample_i
         pass
 
 def run_drimseq_event(ds_command, event, filebase, workdir, ds_stderr,
-                      output, condition_a, condition_b, sample_infos):
+                      output, condition_a, condition_b, sample_infos, usage):
     matrixfile = compressed_path(f'{filebase}.{event}.events.quant.tsv')
     if empty_matrix(matrixfile):
         logging.info(f'{event} event matrix file empty, not running DRIMSeq')
@@ -281,6 +286,21 @@ def run_drimseq_event(ds_command, event, filebase, workdir, ds_stderr,
         cur_command = ds_command + ['--matrix', matrixfile, '--prefix', event]
         run_program(cur_command, stderr=ds_stderr, doing=f'on the {event} events',
                     diagnostics_file=f'{workdir}/ds.stderr.txt')
+    _count_tested_events(usage, event, matrixfile,
+                         drimseq_result_path(output, event, condition_a, condition_b))
+
+
+def _count_tested_events(usage, event, matrixfile, result_path):
+    """The events of one type that DRIMSeq tested, against those given to it: the rest
+    are what dmFilter left out, by --min_samps_gene_expr, --min_samps_feature_expr,
+    --min_gene_expr and --min_feature_expr together.  Counted from the files, since
+    the filtering is DRIMSeq's own."""
+    stage = read_usage.drimseq_stage(event)
+    called = max(count_records(matrixfile) - 1, 0)
+    tested = max(count_records(result_path) - 1, 0)
+    usage.entered(stage, called, unit=read_usage.EVENT)
+    usage.count(stage, read_usage.FILTERED_BY_DRIMSEQ, called - tested, unit=read_usage.EVENT)
+    usage.left(stage, tested, unit=read_usage.EVENT)
 
 def empty_matrix(event_quant_tsv):
     "true when an event type called no events, leaving a file of only its header"

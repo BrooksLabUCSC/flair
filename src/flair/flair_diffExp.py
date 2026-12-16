@@ -18,7 +18,9 @@ from collections import Counter
 from statistics import median, mean
 
 from flair import FlairInputDataError
+from flair import read_usage
 from flair.io_utils import keep_or_remove, make_run_temp_dir, run_program
+from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_option_ranges, count_records, precheck,
                               report_result_count)
 from flair.conditions import condition_column_indexes, select_condition_pair
@@ -210,7 +212,7 @@ def add_counts_row(genes, isoforms, row):
     gene_obj.exp += counts
     isoforms[row.isoform_id] = Isoform(row.isoform_id, gene_obj, counts)
 
-def separate_tables(counts_rows, thresh, samples, a_cols, b_cols, out_dir):
+def separate_tables(counts_rows, thresh, samples, a_cols, b_cols, out_dir, usage):
     genes, isoforms = dict(), dict()
     for row in counts_rows:
         add_counts_row(genes, isoforms, row)
@@ -234,6 +236,7 @@ def separate_tables(counts_rows, thresh, samples, a_cols, b_cols, out_dir):
     filtered_gene_ids = gene_ids[filtered_rows]
     write_deseq2_counts(out_dir + "/filtered_gene_counts_ds2.tsv", samples,
                         filtered_gene_ids, filtered_gene_vals)
+    _count_filtered(usage, read_usage.GENE, len(gene_ids), len(filtered_gene_ids))
 
     # now do isoforms
     isoform_ids = np.asarray(list(isoforms.keys()))
@@ -244,6 +247,7 @@ def separate_tables(counts_rows, thresh, samples, a_cols, b_cols, out_dir):
 
     write_deseq2_counts(out_dir + "/filtered_iso_counts_ds2.tsv", samples,
                         filtered_iso_ids, filtered_iso_vals)
+    _count_filtered(usage, read_usage.ISOFORM, len(isoform_ids), len(filtered_iso_ids))
 
     # the DRIMSeq table is every isoform, filtered or not; its serial irow column
     # keeps the index unique, which a repeated isoform id would not
@@ -251,6 +255,14 @@ def separate_tables(counts_rows, thresh, samples, a_cols, b_cols, out_dir):
         for iso, isoform in isoforms.items():
             writer.writeIsoform(isoform.parent.name, iso, isoform.exp)
     return genes, isoforms
+
+
+def _count_filtered(usage, unit, read_in, tested):
+    "what --min_expression left untested, of the genes or of the isoforms"
+    usage.entered(read_usage.EXPRESSION_FILTERING, read_in, unit=unit)
+    usage.count(read_usage.EXPRESSION_FILTERING, read_usage.BELOW_MIN_EXPRESSION,
+                read_in - tested, unit=unit)
+    usage.left(read_usage.EXPRESSION_FILTERING, tested, unit=unit)
 
 
 def gene_sample_totals(counts_rows):
@@ -412,7 +424,9 @@ def calculate_sig(*, counts_matrix, output, condition_a, condition_b, min_expres
                                   norm_rows, a_cols, b_cols, grouped.unreported, grouped.format)
 
         # Convert count tables to dataframe and update isoform objects.
-        genes, isoforms = separate_tables(counts_rows, s_filter, samples, a_cols, b_cols, workdir)
+        usage = ReadUsage()
+        genes, isoforms = separate_tables(counts_rows, s_filter, samples, a_cols, b_cols, workdir, usage)
+        usage.write(compressed_path(output + READ_USAGE_SUFFIX))
 
         formula_matrix_file = _write_formula_matrix_file(workdir, samples, groups, batches, combos)
         expression_tested = _run_r_tests(workdir=workdir, output=output, grouped=grouped,
@@ -454,7 +468,7 @@ PROGRAMS = ('Rscript',)
 # rejected before the run starts (precheck).  The DESeq2 and DRIMSeq tables and the QC
 # plots are named for the two conditions, which are selected from the counts matrix
 # after this check, so they are not here
-OUTPUT_TEXT_SUFFIXES = ('.isoforms_sig_exp_change_norm_by_gene.tsv',)
+OUTPUT_TEXT_SUFFIXES = ('.isoforms_sig_exp_change_norm_by_gene.tsv', READ_USAGE_SUFFIX)
 
 
 def add_subparser(subparsers):

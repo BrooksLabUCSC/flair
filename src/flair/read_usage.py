@@ -99,6 +99,24 @@ BELOW_MIN_SUPPORT = 'below_min_support'
 TOO_MANY_PARTNERS = 'too_many_partners'
 NO_FUSION_CALLED = 'no_fusion_called'
 
+# flair diffexp: the genes and isoforms of the counts matrix, those with too few
+# reads left untested rather than tested and reported as not significant
+EXPRESSION_FILTERING = 'expression_filtering'
+BELOW_MIN_EXPRESSION = 'below_min_expression'
+
+# flair diffsplice: the alternative splicing events of each type, those DRIMSeq's
+# dmFilter left untested.  A stage per event type, since an event of one type is not
+# of another and a reader asks about one of them
+DRIMSEQ_FILTERING = 'drimseq_filtering'
+FILTERED_BY_DRIMSEQ = 'filtered_by_drimseq'
+DRIMSEQ_EVENT_TYPES = ('es', 'alt5', 'alt3', 'ir')
+
+
+def drimseq_stage(event):
+    "the stage of one alternative splicing event type's DRIMSeq filtering"
+    return f'{DRIMSEQ_FILTERING}_{event}'
+
+
 # flair combine: the samples' isoforms of one junction chain, combined into the
 # isoforms of the combined transcriptome.  Counted in the samples' isoforms, and in
 # the reads supporting them, so that what is left is how much of the input the
@@ -121,7 +139,8 @@ READ_USAGE_SUFFIX = '.read_usage.tsv'
 # subcommand, so these are not the stages of any one run
 STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
                FUSION_GROUPING, BATCH_INTAKE, DIRECT_ASSIGNMENT, REALIGNMENT,
-               ISOFORM_FILTERING, COMBINING)
+               ISOFORM_FILTERING, COMBINING, EXPRESSION_FILTERING,
+               *(f'{DRIMSEQ_FILTERING}_{event}' for event in DRIMSEQ_EVENT_TYPES))
 
 
 # one row of the table, the count of a (stage, reason, unit, gene) within a sample and

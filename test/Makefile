@@ -809,6 +809,7 @@ test-diffexp : mkdirs
 	$(call cmp_expect,$@.isoforms_deseq2_MCF7_v_A549.tsv)
 	$(call cmp_expect,$@.isoforms_drimseq_MCF7_v_A549.tsv)
 	$(call cmp_expect,$@.isoforms_sig_exp_change_norm_by_gene.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 # same counts, columns interleaved rather than grouped by condition, compared against
 # the same expected results.  Taking the conditions from the first and last column
@@ -859,6 +860,7 @@ test-diffsplice: mkdirs
 	$(call cmp_expect,$@.drimseq_alt5_A_v_B.tsv)
 	$(call cmp_expect,$@.drimseq_es_A_v_B.tsv)
 	$(call cmp_expect,$@.drimseq_ir_A_v_B.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 test-diffsplice-compress: mkdirs ${TI}/basic.isoforms.diffsplice.bed.gz ${TI}/basic.counts_matrix.diffsplice.tsv.gz
 	flair -z diffsplice --isoform_bed ${TI}/basic.isoforms.diffsplice.bed.gz \
