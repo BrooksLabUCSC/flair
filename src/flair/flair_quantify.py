@@ -631,6 +631,11 @@ def fusion_candidate_reads(bam_file, fusions, fasta, clipping):
                             clip_fh.write(read.query_name + '\t0\t0\n')
     return len(seen)
 
+def fusions_usage_path(temp_dir):
+    "where count_fusions writes why the chimeric reads were counted or not"
+    return temp_dir + 'fusions.read_usage.tsv'
+
+
 def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_ends, generate_map, keep_intermediate):
     """Count the fusion isoforms' reads in every sample, before the genes' (count_batch),
     by realigning the chimeric reads (fusion_candidate_reads) to the fused transcripts
@@ -638,7 +643,7 @@ def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_en
     Returns a list, per sample, of isoform name -> read names with generate_map,
     otherwise -> counts, and of the sets of the reads counted, which the genes' batches
     skip, so a fusion's read isn't counted for its partners' isoforms too."""
-    results, counted = [], []
+    results, counted, usages = [], [], []
     if not fusions:
         return [{} for _ in sample_data], [frozenset() for _ in sample_data]
     temp_prefix = temp_dir + 'fusions/'
@@ -653,6 +658,11 @@ def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_en
                 num_reads = fusion_candidate_reads(bam_file, fusions, prefix + '.reads.fasta',
                                                    prefix + '.reads.genomicclipping.tsv')
             logging.info(f'{sample}: {num_reads} chimeric reads realigned to {len(fusions)} fusion isoforms')
+            # no region: these reads are counted for the fusion isoforms, which are of
+            # two loci.  The rows are the sample's, beside its batches' own
+            usage = ReadUsage(sample=sample)
+            usages.append(usage)
+            usage.entered(read_usage.REALIGNMENT, num_reads)
             if num_reads > 0:
                 run_count_sam_transcripts(
                     mm2_cmd=['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', '-t', str(threads),
@@ -666,11 +676,16 @@ def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_en
                     check_splice=True,
                     isoforms=temp_prefix + 'fusions.bed',
                     trust_ends=trust_ends,
+                    read_usage_tsv=prefix + '.realign.read_usage.tsv',
                 )
-                read_count_sam_results(prefix + '.isoforms.counts.tsv', prefix + '.isoforms.read.map.tsv', assigned)
+                usage.add_usage_file(prefix + '.realign.read_usage.tsv')
+                usage.left(read_usage.REALIGNMENT,
+                           read_count_sam_results(prefix + '.isoforms.counts.tsv',
+                                                  prefix + '.isoforms.read.map.tsv', assigned))
             counted.append(frozenset(read for reads in assigned.values() for read in reads))
             results.append(assigned if generate_map else {name: len(reads) for name, reads in assigned.items()})
     finally:
+        _write_batch_usage(fusions_usage_path(temp_dir), usages)
         if not keep_intermediate:
             shutil.rmtree(temp_prefix, ignore_errors=True)
     return results, counted
@@ -789,10 +804,9 @@ def quantify(*, manifest, genome, isoform_bed, output, threads,
                             'are of the same assembly, or raise --quality')
         report_reads_used(sum(totals), 'counted for an isoform',
                           'read over the isoforms', 'reads over the isoforms')
-        # the fusion isoforms' reads are counted by count_fusions, which does not yet
-        # count why a read of one was used or not: BrooksLabUCSC/flair#739
         write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
-                         combine_usage_files([batch_usage_path(run_temp_dir, batch) for batch in batches]))
+                         combine_usage_files([batch_usage_path(run_temp_dir, batch) for batch in batches]
+                                             + [fusions_usage_path(run_temp_dir)], missing_ok=True))
         counts_tsv = compressed_path(output + '.isoforms.counts.tsv')
         write_sample_info(sample_info_path(counts_tsv),
                           [SampleInfo(sample, condition, batch)

@@ -752,6 +752,7 @@ test-quantify-fusion: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA}
 	$(call cmp_expect_read_map,$@.isoforms.B2.read.map.tsv)
 	$(call cmp_expect_read_map,$@.isoforms.B3.read.map.tsv)
 	$(call cmp_expect,$@.isoforms.sample_info.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 # a three-piece fusion: flair fusion's counts (test-fusion-3gene)
 test-quantify-fusion-3gene: mkdirs ${GENOME_FA} ${FUSION3_TEST_BAM}

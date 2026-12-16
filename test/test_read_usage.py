@@ -46,11 +46,17 @@ def test_counting_the_same_reason_twice_adds_to_it():
     assert [row.count for row in usage.rows()] == [5]
 
 
-def test_a_count_of_zero_is_not_a_row():
+def test_a_reason_that_never_applied_is_not_a_row():
     usage = ReadUsage()
     usage.count(INTAKE, LOW_QUALITY, 0)
-    usage.entered(INTAKE, 0)
     assert usage.rows() == []
+
+
+def test_a_stage_that_ran_states_both_of_its_ends_at_zero():
+    usage = ReadUsage()
+    usage.entered(INTAKE, 0)
+    usage.left(INTAKE, 0)
+    assert [(row.reason, row.count) for row in usage.rows()] == [(ENTERED, 0), (LEFT, 0)]
 
 
 def test_one_reason_counted_for_two_units_is_two_rows():
@@ -142,7 +148,8 @@ def _stage_totals(path):
 @pytest.mark.parametrize('table', ('test-transcriptome.read_usage.tsv',
                                    'test-quantify.read_usage.tsv',
                                    'test-spliceevents.read_usage.tsv',
-                                   'test-fusion.read_usage.tsv'))
+                                   'test-fusion.read_usage.tsv',
+                                   'test-quantify-fusion.read_usage.tsv'))
 def test_every_stage_of_a_run_closes(table):
     # beside this file, so the test passes wherever pytest is run from
     totals = _stage_totals(os.path.join(os.path.dirname(__file__), 'expected', table))

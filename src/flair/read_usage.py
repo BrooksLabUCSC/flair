@@ -165,18 +165,22 @@ class ReadUsage:
         self._counts = {}
 
     def count(self, stage, reason, count=1, *, unit=READ, gene=None):
-        "add to the count of one reason, or of ENTERED or LEFT, in one stage"
+        "add to the count of one reason in one stage; a reason that never applied is no row"
         if count:
-            key = (stage, reason, unit, gene if gene is not None else '')
-            self._counts[key] = self._counts.get(key, 0) + count
+            self._add(stage, reason, count, unit, gene)
+
+    def _add(self, stage, reason, count, unit, gene):
+        key = (stage, reason, unit, gene if gene is not None else '')
+        self._counts[key] = self._counts.get(key, 0) + count
 
     def entered(self, stage, count, *, unit=READ):
-        "what a stage was given, counted in the unit the stage is about"
-        self.count(stage, ENTERED, count, unit=unit)
+        """what a stage was given, counted in the unit the stage is about.  A row even
+        at zero, so that a stage which ran states both of its ends"""
+        self._add(stage, ENTERED, count, unit, None)
 
     def left(self, stage, count, *, unit=READ):
-        "what a stage passed on, in the same unit as what entered it"
-        self.count(stage, LEFT, count, unit=unit)
+        "what a stage passed on, in the same unit as what entered it, a row even at zero"
+        self._add(stage, LEFT, count, unit, None)
 
     def discarded(self, stage, reason, isoform):
         """an isoform a stage dropped, and the reads it contained, which the run
