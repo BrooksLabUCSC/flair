@@ -83,10 +83,11 @@ counted for an isoform``, and is not a fraction of the input either.
 Naming the reads
 ================
 
-The counts say how many and why.  ``flair transcriptome --read_discards`` also writes
-``<output>.read_discards.tsv``, a row per read it did not use: the read's name first,
-then the sample, the region, the stage, the reason, and a detail such as the mapping
-quality it was rejected for.
+The counts say how many and why.  ``--read_discards`` also writes
+``<output>.read_discards.tsv``, a row per read the run did not use: the read's name
+first, then the sample, the region, the stage, the reason, and a detail such as the
+mapping quality it was rejected for.  ``flair transcriptome``, ``flair quantify`` and
+``flair spliceevents`` take the option.
 
 To find one read::
 
@@ -94,7 +95,12 @@ To find one read::
 
 A read is named once, for the reason it ended at, so the rows of a stage and reason
 count the same as that stage and reason in ``<output>.read_usage.tsv``.  A read of two
-regions is read in each of them, so a name can appear once per region.
+samples or two regions is read in each of them, so a name can appear once per sample
+and region.
+
+The reasons that pass a read to the next stage rather than dropping it, ``realigned``,
+``in_an_earlier_batch`` and ``counted_for_a_fusion``, name no reads: the read is
+counted further on.
 
 The counts are written whatever the options are.  This file is not: a row per
 discarded read of a whole library is a large file, where the counts are a few hundred

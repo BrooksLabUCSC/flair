@@ -292,7 +292,7 @@ def add_subparser(subparsers):
                         help='write the reads this run does not use, <output>.read_discards.tsv: a row '
                              'of a read, the stage that went no further with it and why.  The counts '
                              'of <output>.read_usage.tsv are written whatever this is; this names the '
-                             'reads behind them, which for a large library is a large file')
+                             'reads those counts are of, which for a large library is a large file')
     parser.set_defaults(entry=transcriptome_cmd)
 
 

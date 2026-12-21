@@ -6,8 +6,9 @@
 
    usage: flair quantify [-h] --manifest MANIFEST -g GENOME
                          --isoform_bed ISOFORM_BED [-o OUTPUT] [-t THREADS]
-                         [--trust_ends] [--generate_map] [--normalize_ends]
-                         [--temp_dir TEMP_DIR] [--keep_intermediate]
+                         [--trust_ends] [--read_discards] [--generate_map]
+                         [--normalize_ends] [--temp_dir TEMP_DIR]
+                         [--keep_intermediate]
 
 .. rubric:: options
 
@@ -22,6 +23,10 @@
 .. option:: --trust_ends
 
    count a read for a spliced isoform only if its ends are within 50 bp of the isoform's, for reads of full-length molecules, as from a protocol with little fragmentation
+
+.. option:: --read_discards
+
+   write the reads this run does not count, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of, which for a large library is a large file
 
 .. option:: --generate_map
 

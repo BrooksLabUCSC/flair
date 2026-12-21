@@ -8,7 +8,8 @@ from flair.junction_correct import junction_corrector_factory
 from collections import namedtuple
 from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir, read_manifest_rows
 from flair.output_compress import compressed_path, output_paths
-from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage, combine_usage_files, write_usage_rows
+from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
+                              combine_discard_files, combine_usage_files, write_usage_rows)
 from flair.reuse import provenance, record_provenance, reuse_file
 from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
 from flair.run_logging import plural
@@ -20,8 +21,8 @@ from flair.annotation_data import annot_data_from_gtf
 from flair.spliceevents_events import Thresholds
 from flair.spliceevents_genes import AnnotatedSplicing, gene_junctions, novel_genes_of_chains, process_region_events
 from flair.spliceevents_reads import (annotated_terminal_exons, annotated_terminal_splice_sites,
-                                      read_chains_path, read_read_chains, read_usage_path,
-                                      sample_read_chains, write_read_chains)
+                                      read_chains_path, read_discards_path, read_read_chains,
+                                      read_usage_path, sample_read_chains, write_read_chains)
 from flair.spliceevents_regions import read_windows, region_key
 from flair.region_spec import REGION_FORMAT_HELP, parse_regions, write_regions_bed
 from flair.spliceevents_tables import EventTables, combine_region_tables
@@ -142,6 +143,11 @@ def add_subparser(subparsers):
                         help='keep intermediate and temporary files for debugging, in <output>.intermediate.  '
                              'A rerun with --keep_intermediate reads the corrected reads that directory contains '
                              'rather than correcting those samples again')
+    parser.add_argument('--read_discards', action='store_true',
+                        help='write the reads this run does not use, <output>.read_discards.tsv: a row '
+                             'of a read, the stage that went no further with it and why.  The counts '
+                             'of <output>.read_usage.tsv are written whatever this is; this names the '
+                             'reads those counts are of, which for a large library is a large file')
     parser.set_defaults(entry=spliceevents_cmd)
 
 
@@ -149,7 +155,7 @@ def add_subparser(subparsers):
 # starts (precheck)
 OUTPUT_TEXT_SUFFIXES = ('.spliceevents.bed', '.spliceevents.counts.tsv', '.spliceevents.psi_junc.tsv',
                         '.spliceevents.psi_tot.tsv', '.spliceevents.totals.tsv',
-                        '.spliceevents.regions.bed', READ_USAGE_SUFFIX)
+                        '.spliceevents.regions.bed', READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
 
 
 def spliceevents_cmd(args):
@@ -221,7 +227,7 @@ def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, ite
         return
     reports = region_reports[region_key(region)]
     chains = []
-    usage = ReadUsage(sample=sample, region=region)
+    usage = ReadUsage(sample=sample, region=region, name_reads=args.read_discards)
     with GenomeFasta(args.genome) as genome:
         for num, cluster in enumerate(region_clusters[region_key(region)]):
             chains += _correct_cluster_sample(args, cluster, f'{path}.{num}.correction', bamfile, genome,
@@ -230,6 +236,8 @@ def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, ite
     # beside the corrected reads, so a rerun that reuses those keeps the counts of
     # the run that produced them
     usage.write(read_usage_path(partition, sample))
+    if args.read_discards:
+        usage.write_discards(read_discards_path(partition, sample))
     record_provenance(path, prov)
 
 
@@ -429,6 +437,13 @@ def run_spliceevents(args, temp_dir):
                      combine_usage_files([read_usage_path(partition, sample)
                                           for partition in runner for sample, _ in allsamples],
                                          missing_ok=True))
+    if args.read_discards:
+        # joined rather than summed: a row is one read, and the workers' rows are of
+        # different reads
+        combine_discard_files(compressed_path(args.output + READ_DISCARDS_SUFFIX),
+                              [read_discards_path(partition, sample)
+                               for partition in runner for sample, _ in allsamples],
+                              missing_ok=True)
     write_counts_sample_info(args.output, sample_infos)
     # written with the other outputs rather than before the run, so a stopped run
     # leaves no part of the set

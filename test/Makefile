@@ -698,7 +698,7 @@ quantify-tests: test-quantify test-quantify-normends test-quantify-onethread-kee
 	test-quantify-bgzip-genome test-quantify-fusion test-quantify-fusion-3gene test-quantify-help
 
 test-quantify: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUANTIFY_MANIFEST}
-	flair quantify --manifest $(QUANTIFY_MANIFEST) --genome ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) --generate_map -o $O/$@
+	flair quantify --manifest $(QUANTIFY_MANIFEST) --genome ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) --generate_map --read_discards -o $O/$@
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 	$(call cmp_expect,$@.isoforms.sample_info.tsv)
 	$(call cmp_expect,$@.isoforms.cpm.tsv)
@@ -709,6 +709,7 @@ test-quantify: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUAN
 	$(call cmp_expect_read_map,$@.isoforms.B1.read.map.tsv)
 	$(call cmp_expect_read_map,$@.isoforms.B2.read.map.tsv)
 	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect,$@.read_discards.tsv)
 
 test-quantify-normends: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUANTIFY_MANIFEST}
 	flair quantify --manifest $(QUANTIFY_MANIFEST) --genome ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) --generate_map -o $O/$@ --normalize_ends
@@ -1826,9 +1827,10 @@ define spliceevents_diff
 endef
 
 test-spliceevents: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --read_discards
 	$(call spliceevents_diff,$@)
 	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect,$@.read_discards.tsv)
 
 test-spliceevents-extraannot: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --annot_basic $(BASIC_ANNOTATION) -o $O/$@

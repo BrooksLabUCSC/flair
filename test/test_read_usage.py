@@ -9,7 +9,7 @@ from flair.read_usage import (ReadUsage, UsageRow, combine_usage_files, region_n
                               write_usage_rows, ENTERED, LEFT, INTAKE, CORRECTION,
                               ISOFORM_FILTERING, LOW_QUALITY, OUTSIDE_REGION,
                               JUNCTION_CORRECTION_FAILED, SUPPORT_BELOW_THRESHOLD,
-                              READ, ISOFORM)
+                              HANDOFF_REASONS, READ, ISOFORM)
 from flair.read_discards_tsv import ReadDiscardsReader
 from flair.read_usage_tsv import COLUMNS, ReadUsageReader
 from flair.region_spec import SeqRange
@@ -168,29 +168,31 @@ def test_every_stage_of_a_run_closes(table):
 # for the reason it ended at, so its rows of a stage and reason count the same
 
 def _discard_counts(path):
-    "(stage, reason) -> rows, and the names, to check that a read is named once"
-    counts, names = {}, []
+    "(stage, reason) -> rows, and each row's read in the place it was discarded"
+    counts, named = {}, []
     for row in ReadDiscardsReader(path):
         counts[(row.stage, row.reason)] = counts.get((row.stage, row.reason), 0) + 1
-        names.append(row.read)
-    return counts, names
+        named.append((row.read, row.sample, row.region))
+    return counts, named
 
 
 def _read_unit_counts(path):
-    "(stage, reason) -> the reads counted, of the reasons rather than the stage ends"
+    """(stage, reason) -> the reads counted, of the reasons rather than the stage ends,
+    and not of a reason that hands the read to the next stage rather than dropping it"""
     counts = {}
     for row in ReadUsageReader(path):
-        if row.unit == READ and row.reason not in (ENTERED, LEFT):
+        if row.unit == READ and row.reason not in (ENTERED, LEFT) + HANDOFF_REASONS:
             key = (row.stage, row.reason)
             counts[key] = counts.get(key, 0) + row.count
     return counts
 
 
-def test_the_named_reads_count_the_same_as_the_counts():
+@pytest.mark.parametrize('run', ('test-transcriptome', 'test-spliceevents', 'test-quantify'))
+def test_the_named_reads_count_the_same_as_the_counts(run):
     here = os.path.dirname(__file__)
-    discards, names = _discard_counts(os.path.join(here, 'expected/test-transcriptome.read_discards.tsv'))
-    counted = _read_unit_counts(os.path.join(here, 'expected/test-transcriptome.read_usage.tsv'))
+    discards, named = _discard_counts(os.path.join(here, f'expected/{run}.read_discards.tsv'))
+    counted = _read_unit_counts(os.path.join(here, f'expected/{run}.read_usage.tsv'))
     assert discards == counted
-    # a read of two regions is dropped in each, so a name can repeat; a read dropped
-    # twice in one region would be counted twice and is what this rules out
-    assert len(set(names)) == len(names)
+    # a read of two samples or two regions is discarded in each, so a name can repeat;
+    # a read named twice in one of them would be a read counted twice
+    assert len(set(named)) == len(named)

@@ -11,7 +11,7 @@ design is dev/design/read-usage-accounting.md.
 """
 import os
 from collections import namedtuple
-from flair.read_discards_tsv import ReadDiscardsWriter
+from flair.read_discards_tsv import ReadDiscardsReader, ReadDiscardsWriter
 from flair.read_usage_tsv import ReadUsageReader, ReadUsageWriter
 
 # what is counted.  An intake stage counts alignments, since a read has several and
@@ -138,6 +138,10 @@ IN_A_TERMINAL_EXON = 'in_a_terminal_exon'
 CONTAINED_OR_LOW_EXPRESSION = 'contained_or_low_expression'
 SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
 
+
+# the reasons that are not a read dropped: the read is counted by the stage or the
+# program these pass it to, so no discards file names it
+HANDOFF_REASONS = (REALIGNED, IN_AN_EARLIER_BATCH, COUNTED_FOR_A_FUSION)
 
 # what a run's table is named, after its output file name base
 READ_USAGE_SUFFIX = '.read_usage.tsv'
@@ -315,6 +319,18 @@ def combine_usage_files(read_usage_tsvs, missing_ok=False):
                              row.unit, row.count, row.gene)
                     for row in ReadUsageReader(read_usage_tsv))
     return ordered_rows(_summed_rows(rows))
+
+
+def combine_discard_files(read_discards_tsv, read_discards_tsvs, missing_ok=False):
+    """The workers' named discards as one file, joined rather than summed: a row is
+    one read, and the workers' rows are of different reads.  With missing_ok, a file
+    that is absent counts as no rows, as in combine_usage_files."""
+    present = [path for path in read_discards_tsvs if os.path.exists(path)] if missing_ok else read_discards_tsvs
+    with ReadDiscardsWriter(read_discards_tsv) as writer:
+        for path in present:
+            for row in ReadDiscardsReader(path):
+                writer.writeRow(DiscardRow(row.read, row.sample, row.region, row.stage,
+                                           row.reason, row.detail))
 
 
 def write_usage_rows(read_usage_tsv, rows):

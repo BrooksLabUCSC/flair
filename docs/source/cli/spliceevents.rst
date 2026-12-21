@@ -20,7 +20,7 @@
                              [--quality QUALITY] [--trust_strand]
                              [--trust_junctions] [--keep_supplementary]
                              [--no_align_to_annot] [--temp_dir TEMP_DIR]
-                             [--keep_intermediate]
+                             [--keep_intermediate] [--read_discards]
 
 .. rubric:: options
 
@@ -111,6 +111,10 @@
 .. option:: --keep_intermediate
 
    keep intermediate and temporary files for debugging, in <output>.intermediate. A rerun with --keep_intermediate reads the corrected reads that directory contains rather than correcting those samples again
+
+.. option:: --read_discards
+
+   write the reads this run does not use, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of, which for a large library is a large file
 
 .. rubric:: required named arguments
 

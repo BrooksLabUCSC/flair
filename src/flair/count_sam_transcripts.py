@@ -72,6 +72,9 @@ def parse_args():
                         help='write why a read was counted for no transcript to this file, as the '
                              'stages and reasons of BrooksLabUCSC/flair#739.  The rows name no sample '
                              'or region: the program that runs this names them when it combines the files')
+    parser.add_argument('--read_discards',
+                        help='write a row per read counted for no transcript to this file, naming it.  '
+                             'As with --read_usage, the rows name no sample or region')
     parser.add_argument('--output_endpos',
                         help='if desired, specify path to which to output the genomic position of all read ends after transcriptomic alignment')
     parser.add_argument('--no_extra_clipping', action='store_true',
@@ -726,7 +729,7 @@ def _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_r
     clipping = readstoclipping.get(rname)
     assignedts, reason = get_best_transcript(curr_transcripts, info, clipping, rname=rname, **assign_options)
     if not assignedts:
-        usage.count(read_usage.REALIGNMENT, reason)
+        usage.discard(read_usage.REALIGNMENT, reason, rname)
     else:
         for assignedt, gtstart, gtend in assignedts:
             transcript_to_reads.setdefault(assignedt, []).append((rname, gtstart, gtend))
@@ -761,7 +764,7 @@ def parse_sam(sam, info, readstoclipping, usage,
 
     for read in samfile:
         if not read.is_mapped:
-            usage.count(read_usage.REALIGNMENT, read_usage.UNMAPPED)
+            usage.discard(read_usage.REALIGNMENT, read_usage.UNMAPPED, read.query_name)
         elif stranded and read.is_reverse:
             logging.debug(f"alignment dropped: antisense to {read.reference_name}: {read.query_name}")
         else:
@@ -810,7 +813,7 @@ def build_count_sam_transcripts_cmd(*, output, sam='-', threads=4,
                                     fusion_breakpoints=None,
                                     allow_UTR_indels=False, trimmedreads=None,
                                     output_endpos=None, stranded=False, no_extra_clipping=False,
-                                    transcript_fasta=None, read_usage_tsv=None):
+                                    transcript_fasta=None, read_usage_tsv=None, read_discards_tsv=None):
     """Build count_sam_transcripts.py argv.  The interpreter is this one, not a
     python3 from PATH: a child started by name fails with ModuleNotFoundError when
     the ambient python3 is not the one flair is installed in, which an unactivated
@@ -836,6 +839,7 @@ def build_count_sam_transcripts_cmd(*, output, sam='-', threads=4,
                           ('--trimmedreads', trimmedreads or None),
                           ('--output_endpos', output_endpos or None),
                           ('--read_usage', read_usage_tsv or None),
+                          ('--read_discards', read_discards_tsv or None),
                           ('--stranded', stranded or None),
                           ('--no_extra_clipping', no_extra_clipping or None)):
         if value is True:
@@ -853,7 +857,7 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
                               fusion_breakpoints=None,
                               allow_UTR_indels=False, trimmedreads=None,
                               output_endpos=None, stranded=False, no_extra_clipping=False,
-                              transcript_fasta=None, read_usage_tsv=None):
+                              transcript_fasta=None, read_usage_tsv=None, read_discards_tsv=None):
     """Run count_sam_transcripts.py; if mm2_cmd given, pipe its stdout in as SAM."""
     cmd = build_count_sam_transcripts_cmd(
         output=output, sam=sam, threads=threads,
@@ -864,7 +868,8 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
         fusion_breakpoints=fusion_breakpoints,
         allow_UTR_indels=allow_UTR_indels, trimmedreads=trimmedreads,
         output_endpos=output_endpos, stranded=stranded, no_extra_clipping=no_extra_clipping,
-        transcript_fasta=transcript_fasta, read_usage_tsv=read_usage_tsv)
+        transcript_fasta=transcript_fasta, read_usage_tsv=read_usage_tsv,
+        read_discards_tsv=read_discards_tsv)
     pipeline = [mm2_cmd, cmd] if mm2_cmd else [cmd]
     run_program(pipeline)
 
@@ -879,7 +884,7 @@ def main():
         info = read_isoforms_bed(isoforms=args.isoforms, fusion_breakpoints=args.fusion_breakpoints,
                                  unique_bound=args.unique_bound, transcript_fasta=args.transcript_fasta)
         readstoclipping = read_clipping(args.trimmedreads) if args.trimmedreads else {}
-        usage = ReadUsage()
+        usage = ReadUsage(name_reads=args.read_discards is not None)
         transcript_to_reads = parse_sam(args.sam, info, readstoclipping, usage,
                                         stringent=args.stringent, check_splice=args.check_splice,
                                         fusion_breakpoints=args.fusion_breakpoints,
@@ -892,6 +897,8 @@ def main():
         write_output(args, transcript_to_reads)
         if args.read_usage:
             usage.write(args.read_usage)
+        if args.read_discards:
+            usage.write_discards(args.read_discards)
 
 
 if __name__ == '__main__':

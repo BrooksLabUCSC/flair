@@ -12,7 +12,9 @@ from flair import FlairInputDataError
 from flair.counts_matrix_tsv import CountsRow, write_counts_matrix
 from flair import read_usage
 from flair.read_map_tsv import ReadMapReader, ReadMapWriter, check_read_ids_unique
-from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage, combine_usage_files, write_usage_rows
+from flair.read_discards_tsv import ReadDiscardsReader, ReadDiscardsWriter
+from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
+                              combine_discard_files, combine_usage_files, write_usage_rows)
 from flair.read_usage_tsv import ReadUsageWriter
 from flair.transcript_counts_tsv import TranscriptCountsReader
 from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
@@ -82,6 +84,11 @@ def add_subparser(subparsers):
     parser.add_argument('--trust_ends', action='store_true',
                         help="count a read for a spliced isoform only if its ends are within 50 bp of the isoform's, "
                              'for reads of full-length molecules, as from a protocol with little fragmentation')
+    parser.add_argument('--read_discards', action='store_true',
+                        help='write the reads this run does not count, <output>.read_discards.tsv: a '
+                             'row of a read, the stage that went no further with it and why.  The '
+                             'counts of <output>.read_usage.tsv are written whatever this is; this '
+                             'names the reads those counts are of, which for a large library is a large file')
     parser.add_argument('--generate_map', action='store_true',
                         help="write each sample's reads by isoform, <output>.isoforms.<sample id>.read.map.tsv: a row of "
                              'an isoform and its reads, comma-separated, under a header')
@@ -104,7 +111,7 @@ def add_subparser(subparsers):
 # starts (precheck).  The read maps, one a sample, are named for samples the manifest
 # has not been read for yet, so they are not here
 OUTPUT_TEXT_SUFFIXES = ('.isoforms.counts.tsv', '.isoforms.cpm.tsv', '.isoforms.sample_info.tsv',
-                        READ_USAGE_SUFFIX)
+                        READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
 
 
 def quantify_cmd(args):
@@ -121,6 +128,7 @@ def quantify_cmd(args):
     quantify(manifest=args.manifest, genome=args.genome, isoform_bed=args.isoform_bed,
              output=args.output, threads=args.threads,
              trust_ends=args.trust_ends, generate_map=args.generate_map,
+             read_discards=args.read_discards,
              normalize_ends=args.normalize_ends,
              temp_dir=args.temp_dir, keep_intermediate=args.keep_intermediate)
 
@@ -444,7 +452,8 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
             fetched += 1
             reason = _batch_intake_reason(read, loci, prev_end, fusion_reads)
             if reason is not None:
-                usage.count(read_usage.BATCH_INTAKE, reason, unit=read_usage.ALIGNMENT)
+                usage.discard(read_usage.BATCH_INTAKE, reason, read.query_name,
+                              unit=read_usage.ALIGNMENT)
             else:
                 num_intake += 1
                 if not read_introns(read):
@@ -452,7 +461,8 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
                     if iso is not None:
                         direct.setdefault(iso[2], []).append(read.query_name)
                     else:
-                        usage.count(read_usage.DIRECT_ASSIGNMENT, read_usage.NO_SINGLE_EXON_ISOFORM)
+                        usage.discard(read_usage.DIRECT_ASSIGNMENT, read_usage.NO_SINGLE_EXON_ISOFORM,
+                                      read.query_name)
                 else:
                     bed = direct_isoform(read, chains, genome, trust_ends)
                     if bed is not None:
@@ -467,7 +477,7 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
     usage.entered(read_usage.DIRECT_ASSIGNMENT, num_intake)
     # a read passed to the realignment goes no further in this stage, and is what
     # enters the next one
-    usage.count(read_usage.DIRECT_ASSIGNMENT, read_usage.REALIGNED, num_realign)
+    usage.count(read_usage.DIRECT_ASSIGNMENT, read_usage.REALIGNED, num_realign)  # a handoff, not a discard
     usage.left(read_usage.DIRECT_ASSIGNMENT, sum(len(reads) for reads in direct.values()))
     return direct, num_realign, num_intake
 
@@ -500,6 +510,11 @@ def write_batch_reference(batch_beds, genome, temp_prefix):
                 fh_fa.write('>' + bed.name + '\n' + seq + '\n')
     return any_reference
 
+def batch_discards_path(temp_dir, batch):
+    "and where it names the reads those counts are of, with --read_discards"
+    return temp_dir + f"{batch['chrom']}_{batch['start']}.read_discards.tsv"
+
+
 def batch_usage_path(temp_dir, batch):
     """Where a batch writes why its reads were used or not, in the run's directory
     rather than the batch's, which is removed when the batch is done.  Named from the
@@ -507,7 +522,8 @@ def batch_usage_path(temp_dir, batch):
     return temp_dir + f"{batch['chrom']}_{batch['start']}.read_usage.tsv"
 
 
-def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_ends, generate_map, keep_intermediate):
+def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_ends, generate_map,
+                keep_intermediate, read_discards=False):
     """Count the reads of one batch of genes in every sample.  Returns a list, per
     sample, of isoform name -> read names with generate_map, otherwise -> counts.
     Only minimap2's input and count_sam_transcripts' output are written, in the
@@ -523,7 +539,7 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
             has_reference = write_batch_reference(batch_beds, genome, temp_prefix)
             for i, (sample, group, sample_batch, bamfile) in enumerate(sample_data):
                 prefix = temp_prefix + sample
-                usage = ReadUsage(sample=sample, region=region)
+                usage = ReadUsage(sample=sample, region=region, name_reads=read_discards)
                 usages.append(usage)
                 with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
                     direct, num_realign, num_intake = batch_reads(
@@ -546,6 +562,7 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
                     # fitting isoforms of two overlapping genes is ranked against both, once.
                     read_map_file = prefix + '.isoforms.read.map.tsv' if generate_map else None
                     realign_usage = prefix + '.realign.read_usage.tsv'
+                    realign_discards = prefix + '.realign.read_discards.tsv' if read_discards else None
                     mm2_cmd = ['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', temp_prefix + 'isoforms.fa',
                                prefix + '.reads.fasta']
                     # minimap2 borrows threads left idle in the thread budget while it runs
@@ -562,14 +579,19 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
                             isoforms=temp_prefix + 'isoforms.bed',
                             trust_ends=trust_ends,
                             read_usage_tsv=realign_usage,
+                            read_discards_tsv=realign_discards,
                         )
                     usage.entered(read_usage.REALIGNMENT, num_realign)
                     usage.add_usage_file(realign_usage)
+                    if read_discards:
+                        usage.add_discards(ReadDiscardsReader(realign_discards))
                     usage.left(read_usage.REALIGNMENT,
                                read_count_sam_results(prefix + '.isoforms.counts.tsv', read_map_file, assigned))
                 results.append(assigned)
     finally:
         _write_batch_usage(batch_usage_path(temp_dir, batch), usages)
+        if read_discards:
+            _write_batch_discards(batch_discards_path(temp_dir, batch), usages)
         if not keep_intermediate:
             shutil.rmtree(temp_prefix, ignore_errors=True)
     return results
@@ -580,6 +602,14 @@ def _write_batch_usage(path, usages):
     with ReadUsageWriter(path) as writer:
         for usage in usages:
             for row in usage.rows():
+                writer.writeRow(row)
+
+
+def _write_batch_discards(path, usages):
+    "and one naming the reads, a sample's after the one before it"
+    with ReadDiscardsWriter(path) as writer:
+        for usage in usages:
+            for row in usage.discards():
                 writer.writeRow(row)
 
 def fused_transcript(pieces, genome):
@@ -631,12 +661,18 @@ def fusion_candidate_reads(bam_file, fusions, fasta, clipping):
                             clip_fh.write(read.query_name + '\t0\t0\n')
     return len(seen)
 
+def fusions_discards_path(temp_dir):
+    "and where it names the reads those counts are of, with --read_discards"
+    return temp_dir + 'fusions.read_discards.tsv'
+
+
 def fusions_usage_path(temp_dir):
     "where count_fusions writes why the chimeric reads were counted or not"
     return temp_dir + 'fusions.read_usage.tsv'
 
 
-def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_ends, generate_map, keep_intermediate):
+def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_ends, generate_map,
+                  keep_intermediate, read_discards=False):
     """Count the fusion isoforms' reads in every sample, before the genes' (count_batch),
     by realigning the chimeric reads (fusion_candidate_reads) to the fused transcripts
     (write_fusion_reference) with count_sam_transcripts, as the genes' reads are.
@@ -660,7 +696,7 @@ def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_en
             logging.info(f'{sample}: {num_reads} chimeric reads realigned to {len(fusions)} fusion isoforms')
             # no region: these reads are counted for the fusion isoforms, which are of
             # two loci.  The rows are the sample's, beside its batches' own
-            usage = ReadUsage(sample=sample)
+            usage = ReadUsage(sample=sample, name_reads=read_discards)
             usages.append(usage)
             usage.entered(read_usage.REALIGNMENT, num_reads)
             if num_reads > 0:
@@ -686,6 +722,8 @@ def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_en
             results.append(assigned if generate_map else {name: len(reads) for name, reads in assigned.items()})
     finally:
         _write_batch_usage(fusions_usage_path(temp_dir), usages)
+        if read_discards:
+            _write_batch_discards(fusions_discards_path(temp_dir), usages)
         if not keep_intermediate:
             shutil.rmtree(temp_prefix, ignore_errors=True)
     return results, counted
@@ -759,7 +797,8 @@ def write_outputs(results_iter, batch_isoforms, sample_data, gene_data, fusions,
     return totals
 
 def quantify(*, manifest, genome, isoform_bed, output, threads,
-             trust_ends, generate_map, normalize_ends, temp_dir=None, keep_intermediate=False):
+             trust_ends, generate_map, normalize_ends, read_discards=False,
+             temp_dir=None, keep_intermediate=False):
     logging.info('loading isoforms')
     sample_data = load_manifest(manifest)
     gene_data, fusions = load_isoform_data(isoform_bed)
@@ -778,10 +817,11 @@ def quantify(*, manifest, genome, isoform_bed, output, threads,
                  f"{plural(len(batches), 'batch', 'batches')} of genes{more}")
     try:
         fusion_results, fusion_reads = count_fusions(fusions, sample_data, run_temp_dir, genome, threads, trust_ends,
-                                                     generate_map, keep_intermediate)
+                                                     generate_map, keep_intermediate, read_discards)
         lookups = (chains, se_index, fusion_reads)
         packed = [(batch, [bed for gene_id in batch['gene_ids'] for bed in gene_data[gene_id].isoform_beds],
-                   sample_data, run_temp_dir, genome, trust_ends, generate_map, keep_intermediate)
+                   sample_data, run_temp_dir, genome, trust_ends, generate_map, keep_intermediate,
+                   read_discards)
                   for batch in batches]
         # the isoforms of the fusions' results, then of each batch's
         batch_isoforms = [set(fusions)] + [{bed.name for bed in batch_beds} for _, batch_beds, *_ in packed]
@@ -807,6 +847,10 @@ def quantify(*, manifest, genome, isoform_bed, output, threads,
         write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
                          combine_usage_files([batch_usage_path(run_temp_dir, batch) for batch in batches]
                                              + [fusions_usage_path(run_temp_dir)], missing_ok=True))
+        if read_discards:
+            combine_discard_files(compressed_path(output + READ_DISCARDS_SUFFIX),
+                                  [batch_discards_path(run_temp_dir, batch) for batch in batches]
+                                  + [fusions_discards_path(run_temp_dir)], missing_ok=True)
         counts_tsv = compressed_path(output + '.isoforms.counts.tsv')
         write_sample_info(sample_info_path(counts_tsv),
                           [SampleInfo(sample, condition, batch)

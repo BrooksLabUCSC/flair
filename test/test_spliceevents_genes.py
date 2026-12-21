@@ -259,6 +259,8 @@ def test_a_fragments_trusted_strand_must_be_its_genes(tmp_path):
 
 class _Read:
     def __init__(self, start, end, strand='+'):
+        # named, as a read of no terminal exon is named in the discards file (read_usage)
+        self.name = f'read{start}_{end}'
         self.start, self.end, self.strand = start, end, strand
 
 

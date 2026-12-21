@@ -66,6 +66,11 @@ def read_usage_path(partition, sample):
     return f'{partition.file_prefix}_{sample}.read_usage.tsv'
 
 
+def read_discards_path(partition, sample):
+    "the file naming a sample's reads in a partition that went no further, #739"
+    return f'{partition.file_prefix}_{sample}.read_discards.tsv'
+
+
 def read_chains_path(partition, sample):
     "the file of a sample's corrected reads in a partition, passed from its correction to the region's event calling"
     return f'{partition.file_prefix}_{sample}.read_chains.tsv'
@@ -133,13 +138,14 @@ def annotated_genes(isoform, annots):
 def fragment_chains(reads, fragment_exons, trust_strand, usage):
     """the unspliced reads that are fragments of one gene (AnnotatedFragmentExons), as a ReadChain
     per gene and kind, counting into usage the reads that are a fragment of none"""
-    by_fragment = {}
+    by_fragment, of_no_exon = {}, []
     for read in reads:
         found = fragment_exons.fragment(read.start, read.end, read.strand if trust_strand else None)
-        if found is not None:
+        if found is None:
+            of_no_exon.append(read.name)
+        else:
             by_fragment.setdefault(found, []).append(ReadEnds(read.start, read.end))
-    usage.count(read_usage.GROUPING, read_usage.NOT_A_TERMINAL_EXON_FRAGMENT,
-                len(reads) - sum(len(ends) for ends in by_fragment.values()))
+    usage.discard_reads(read_usage.GROUPING, read_usage.NOT_A_TERMINAL_EXON_FRAGMENT, of_no_exon)
     return [ReadChain((gene,), (), strand, ends, kind) for (kind, gene, strand), ends in sorted(by_fragment.items())]
 
 
@@ -163,7 +169,9 @@ def sample_read_chains(region, work_dir, bamfile_name, genome, junction_correcto
         if len(juncs) > 0:
             genes, strand = annotated_genes(isoform, annots)
             if strand is None:
-                usage.count(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED, isoform.num_reads)
+                usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
+                                    (read.name for read in isoform.reads),
+                                    detail=f'{len(juncs)} junctions at {isoform.chrom}:{isoform.start}')
             else:
                 chains.append(ReadChain(genes, tuple((j.start, j.end) for j in juncs), strand, isoform.reads))
         else:
