@@ -842,7 +842,8 @@ def group_se_by_overlap(chrom, isoform, se_support, trust_strand, usage, keep_in
         if new_strand is None:
             usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
                                 (read.name for read in read_group),
-                                detail=f'{chrom}:{read_group[0].start}-{read_group[-1].end}')
+                                detail=f'single-exon reads at {chrom}:{read_group[0].start}-'
+                                       f'{read_group[-1].end}')
         else:
             new_key = (chrom, median([x.start for x in read_group]), median([x.end for x in read_group]), (), new_strand)
             yield new_key, new_strand, read_group

@@ -10,8 +10,9 @@ Columns, in order:
   region  the region it was read in, chrom:start-end, empty where the stage has none
   stage   the point in the run that discarded it, named in read_usage.py
   reason  why it went no further, from the same vocabulary as the counts
-  detail  the value the reason rests on, such as the mapping quality, empty where
-          the reason is the whole of it
+  detail  what the reason rests on, named rather than given as an internal value:
+          the mapping quality it was below, or the place and junction count of the
+          isoform it was dropped with.  Empty where the reason is the whole of it
 
 One row per read, the reason it ended at, so the rows of a stage and reason count the
 same as that stage and reason in the counts table.  A read that several transcript

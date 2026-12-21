@@ -304,7 +304,8 @@ def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups, usage)
         # still unknown: gene identification found no gene on one strand for it
         if isoform.strand == UNKNOWN_STRAND:
             usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
-                                (read.name for read in isoform.reads), detail=iso_key)
+                                (read.name for read in isoform.reads),
+                                detail=read_usage.isoform_label(isoform))
             firstpass.remove(iso_key)
         else:
             isoform.ref_transcript_id = isoform_id

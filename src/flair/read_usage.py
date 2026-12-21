@@ -190,6 +190,19 @@ def ordered_rows(rows):
     return sorted(rows, key=row_key)
 
 
+def isoform_label(isoform):
+    """An isoform named for a person, for the detail of a discard: its place and how
+    many junctions it has.  Its name is a hash of its structure, and an isoform
+    dropped never reaches the ids a run reports, so neither names it to a reader."""
+    juncs = len(isoform.juncs)
+    return (f'{isoform.chrom}:{isoform.start}-{isoform.end}, '
+            + ('single exon' if juncs == 0 else plural_junctions(juncs)))
+
+
+def plural_junctions(juncs):
+    return f'{juncs} junction' + ('' if juncs == 1 else 's')
+
+
 def region_name(region):
     "a region as the table names it, and an empty name for a stage that has none"
     return '' if region is None else f'{region.name}:{region.start}-{region.end}'
@@ -266,7 +279,8 @@ class ReadUsage:
         """an isoform a stage dropped, and the reads it contained, which the run
         drops with it and which are named under the isoform"""
         self.count(stage, reason, 1, unit=ISOFORM)
-        self.discard_reads(stage, reason, (read.name for read in isoform.reads), detail=isoform.name)
+        self.discard_reads(stage, reason, (read.name for read in isoform.reads),
+                           detail=isoform_label(isoform))
 
     def add_rows(self, rows):
         """Add counts made elsewhere, such as in a worker whose results come back as

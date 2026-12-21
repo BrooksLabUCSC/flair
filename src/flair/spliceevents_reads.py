@@ -171,7 +171,7 @@ def sample_read_chains(region, work_dir, bamfile_name, genome, junction_correcto
             if strand is None:
                 usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
                                     (read.name for read in isoform.reads),
-                                    detail=f'{len(juncs)} junctions at {isoform.chrom}:{isoform.start}')
+                                    detail=read_usage.isoform_label(isoform))
             else:
                 chains.append(ReadChain(genes, tuple((j.start, j.end) for j in juncs), strand, isoform.reads))
         else:

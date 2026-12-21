@@ -51,11 +51,11 @@ def should_process_read(read, region, min_quality, keep_sup, usage, allow_outsid
         _not_taken_in(usage, read, read_usage.SUPPLEMENTARY_ALIGNMENT)
         return False
     if read.reference_name != region.name:
-        _not_taken_in(usage, read, read_usage.WRONG_REFERENCE, read.reference_name)
+        _not_taken_in(usage, read, read_usage.WRONG_REFERENCE, f'aligned to {read.reference_name}')
         return False
     if not (region.start <= read.reference_start and read.reference_end <= region.end) and not allow_outside_range:
         _not_taken_in(usage, read, read_usage.OUTSIDE_REGION,
-                      f'{read.reference_start}-{read.reference_end}')
+                      f'aligned at {read.reference_name}:{read.reference_start}-{read.reference_end}')
         return False
     return True
 

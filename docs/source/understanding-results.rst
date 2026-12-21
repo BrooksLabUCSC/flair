@@ -85,8 +85,10 @@ Naming the reads
 
 The counts say how many and why.  ``--read_discards`` also writes
 ``<output>.read_discards.tsv``, a row per read the run did not use: the read's name
-first, then the sample, the region, the stage, the reason, and a detail such as the
-mapping quality it was rejected for.  The four subcommands that read reads take the
+first, then the sample, the region, the stage, the reason, and a detail naming what
+the reason rests on: the mapping quality it was below, or the place and junction
+count of the isoform it was dropped with.  An isoform dropped never reaches the ids a
+run reports, so the detail names its place rather than an id that nothing else has.  The four subcommands that read reads take the
 option: ``flair transcriptome``, ``flair quantify``, ``flair spliceevents`` and
 ``flair fusion``.
 

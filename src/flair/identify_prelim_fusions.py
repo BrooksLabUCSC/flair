@@ -722,9 +722,10 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
                 called += len(genes_to_reads[fusion_genes])
             else:
                 usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.NO_FUSION_CALLED,
-                                    genes_to_reads[fusion_genes], detail=fusion_name)
+                                    genes_to_reads[fusion_genes],
+                                    detail=f'no breakpoint called for {fusion_name}')
         else:
             usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.TOO_MANY_PARTNERS,
-                                genes_to_reads[fusion_genes], detail=fusion_name)
+                                genes_to_reads[fusion_genes], detail=f'of {fusion_name}')
     usage.left(read_usage.FUSION_GROUPING, called)
     return fusion_to_info
