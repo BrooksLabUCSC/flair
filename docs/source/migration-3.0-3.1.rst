@@ -76,7 +76,7 @@ the genome:
 
 .. code:: text
 
-   minimap2 -ax splice --MD --secondary=no -t 4 genome.fa reads.fq | samtools sort -o sample.bam -
+   minimap2 -ax splice --MD --secondary=no -Y -t 4 genome.fa reads.fq | samtools sort -o sample.bam -
    samtools index sample.bam
 
 :ref:`alignment-label` states what each option does and when to change it.

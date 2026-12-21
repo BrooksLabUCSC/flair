@@ -562,7 +562,7 @@
 * `flair align` is removed.  It ran minimap2 and filtered its output, which no
   other module uses: flair transcriptome and flair fusion take a bam of all reads
   aligned to the genome.  Align with minimap2 as the docs show,
-  `minimap2 -ax splice -s 40 -G 350k --MD --secondary=no`, with the options
+  `minimap2 -ax splice -s 40 -G 350k --MD --secondary=no -Y`, with the options
   explained in the new docs section on aligning reads.  The tests align their
   reads with minimap2 directly, and
   `make test-alignments` checks their alignments, so a minimap2 that aligns them

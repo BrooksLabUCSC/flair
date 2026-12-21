@@ -35,7 +35,7 @@ The simplest alignment is minimap2 followed by ``samtools sort``, in one line:
 
 .. code:: sh
 
-   minimap2 -ax splice -s 40 -G 350k -t 25 --MD --secondary=no genome.fa sample.fastq | samtools sort -o sample.genome_aligned.bam - && samtools index sample.genome_aligned.bam
+   minimap2 -ax splice -s 40 -G 350k -t 25 --MD --secondary=no -Y genome.fa sample.fastq | samtools sort -o sample.genome_aligned.bam - && samtools index sample.genome_aligned.bam
 
 The reads can be FASTA or FASTQ, gzipped or not.  Stranded reads with their poly(A)
 tails still on give the most: the strand of a single exon isoform comes from the
@@ -61,6 +61,10 @@ Options to consider:
 ``--secondary=no``
     Leaves out secondary alignments.  FLAIR uses each read's primary alignment, and
     ``flair fusion`` its supplementary ones.
+``-Y``
+    Soft clips supplementary alignments, so that each has the whole read's sequence in
+    the BAM.  Without it minimap2 hard clips them, leaving out the bases that are not
+    part of that alignment.
 ``-t 25``
     Threads.
 ``-uf``
