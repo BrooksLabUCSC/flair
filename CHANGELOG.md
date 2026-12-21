@@ -547,6 +547,31 @@
     list sorted by start, so an annotation containing the isoform, with others
     starting between the two, was not seen and the isoform was put in a novel gene.
     The single-exon annotations are now indexed by range, as the spliced ones are.
+  * Every subcommand writes `OUT.read_usage.tsv`, why it used what it was given or
+    did not (BrooksLabUCSC/flair#739).  A row is a stage, a reason and a count: what
+    entered each stage, what left it, and a reason for each item in between, per
+    sample and region.  The unit is reads where a subcommand reads reads, and the
+    isoforms, genes or events of the table it reads where it does not.  Nothing
+    counts the input, so the table does not balance against it: what it gives is a
+    chain, and what left one stage against what entered the next shows where reads
+    are accounted for by nothing.  `flair transcriptome`, `flair quantify`,
+    `flair spliceevents` and `flair fusion` also take `--read_discards`, which names
+    every read they did not use in `OUT.read_discards.tsv`, one row each, for
+    `grep`.  docs/source/understanding-results.rst is the manual page, with every
+    reason and the option that changes it.
+
+    Writing it found four discards that no output and no log line reported:
+    internally primed reads in `flair transcriptome`, unspliced reads over no
+    single-exon isoform in `flair quantify`, unspliced reads that are a fragment of
+    no terminal exon in `flair spliceevents`, and chimeric reads that are no fusion
+    candidate in `flair fusion`.  The summary line of a run now names what its count
+    was of, since `of N reads read` counted neither the input nor, in
+    `flair quantify`, the reads it had already dropped.
+  * The 25 `logging.debug` calls that stated why a read was dropped are replaced by
+    that table.  They were produced only by repeating a whole run at
+    `--log-level DEBUG`, one line per read, and cost a formatted string per read at
+    every log level.  The per-alignment reasons of `count_sam_transcripts` remain
+    debug lines: a read has several alignments and one row each would not count.
   * `bed_to_gtf` writes the CDS of a transcript whose coding region covers all of its
     exons.  A thick range equal to the transcript's bounds was taken for an absent
     CDS, which dropped the CDS, start codon and UTR records of a transcript with no
