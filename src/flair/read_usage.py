@@ -11,6 +11,7 @@ design is dev/design/read-usage-accounting.md.
 """
 import os
 from collections import namedtuple
+from flair.read_discards_tsv import ReadDiscardsWriter
 from flair.read_usage_tsv import ReadUsageReader, ReadUsageWriter
 
 # what is counted.  An intake stage counts alignments, since a read has several and
@@ -29,7 +30,7 @@ LEFT = 'left'
 # flair transcriptome and flair spliceevents: the alignments a region was read from
 # (read_processing.should_process_read).  An alignment fails at the first of these, so
 # the reason recorded is the first that applies, not every one that would.  A secondary
-# or supplementary alignment dropped here is not a read lost: the read is counted
+# or supplementary alignment dropped here is not a read dropped: the read is counted
 # through its primary alignment
 INTAKE = 'intake'
 LOW_QUALITY = 'low_quality'
@@ -45,8 +46,8 @@ JUNCTION_CORRECTION_FAILED = 'junction_correction_failed'
 SINGLE_EXON_NOT_KEPT = 'single_exon_not_kept'
 
 # flair quantify: the alignments a batch of genes was read from (flair_quantify).
-# in_an_earlier_batch and counted_for_a_fusion are not reads lost: another batch, or
-# count_fusions, counts them
+# in_an_earlier_batch and counted_for_a_fusion are not reads dropped: another batch,
+# or count_fusions, counts them
 BATCH_INTAKE = 'batch_intake'
 NO_SEQUENCE = 'no_sequence'
 OVER_NO_ISOFORM = 'over_no_isoform'
@@ -141,6 +142,9 @@ SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
 # what a run's table is named, after its output file name base
 READ_USAGE_SUFFIX = '.read_usage.tsv'
 
+# and the file naming each read it did not use, written only when requested
+READ_DISCARDS_SUFFIX = '.read_discards.tsv'
+
 # the stages in the order a table lists them.  A run uses the stages of its own
 # subcommand, so these are not the stages of any one run
 STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
@@ -152,6 +156,9 @@ STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
 # one row of the table, the count of a (stage, reason, unit, gene) within a sample and
 # a region
 UsageRow = namedtuple('UsageRow', ('sample', 'region', 'stage', 'reason', 'unit', 'count', 'gene'))
+
+# one row of the file naming the reads, the read and why it went no further
+DiscardRow = namedtuple('DiscardRow', ('read', 'sample', 'region', 'stage', 'reason', 'detail'))
 
 
 def _stage_index(stage):
@@ -188,12 +195,15 @@ class ReadUsage:
     """The counts of one worker, or of a whole run with no workers.  Counted under one
     sample and one region, which the rows this writes name."""
 
-    def __init__(self, sample=None, region=None):
+    def __init__(self, sample=None, region=None, name_reads=False):
         self.sample = sample if sample is not None else ''
         self.region = region if isinstance(region, str) else region_name(region)
         # (stage, reason, unit, gene) -> count, in the order the run met them, which
         # is the order the rows are written in
         self._counts = {}
+        # with name_reads, a row per discarded read as well as its count, kept until
+        # the counts are written: a worker's discards are of one region's reads
+        self._discards = [] if name_reads else None
 
     def count(self, stage, reason, count=1, *, unit=READ, gene=None):
         "add to the count of one reason in one stage; a reason that never applied is no row"
@@ -203,6 +213,39 @@ class ReadUsage:
     def _add(self, stage, reason, count, unit, gene):
         key = (stage, reason, unit, gene if gene is not None else '')
         self._counts[key] = self._counts.get(key, 0) + count
+
+    def discard(self, stage, reason, read, detail='', *, unit=READ):
+        """One read a stage went no further with: counted, and named in the discards
+        file where the run requested one.  The read is named once, for the reason it
+        ended at.  An intake stage counts the alignment rather than the read, since
+        the read may be counted through another of its alignments."""
+        self._add(stage, reason, 1, unit, None)
+        if self._discards is not None:
+            self._discards.append(DiscardRow(read, self.sample, self.region, stage, reason, str(detail)))
+
+    def discard_reads(self, stage, reason, read_names, detail=''):
+        """Several reads a stage went no further with at once, such as the reads of a
+        group dropped as a whole: counted together and named one by one"""
+        read_names = list(read_names)
+        self._add(stage, reason, len(read_names), READ, None)
+        if self._discards is not None:
+            self._discards.extend(DiscardRow(name, self.sample, self.region, stage, reason, str(detail))
+                                  for name in read_names)
+
+    def discards(self):
+        "the discarded reads named, in the order they were discarded"
+        return list(self._discards) if self._discards is not None else []
+
+    def add_discards(self, rows):
+        "discards named elsewhere, such as by a child program, kept with this one's"
+        if self._discards is not None:
+            self._discards.extend(DiscardRow(row.read, self.sample, self.region,
+                                             row.stage, row.reason, row.detail)
+                                  for row in rows)
+
+    def names_reads(self):
+        "whether this one names the reads it discards as well as counting them"
+        return self._discards is not None
 
     def entered(self, stage, count, *, unit=READ):
         """what a stage was given, counted in the unit the stage is about.  A row even
@@ -215,9 +258,9 @@ class ReadUsage:
 
     def discarded(self, stage, reason, isoform):
         """an isoform a stage dropped, and the reads it contained, which the run
-        drops with it"""
+        drops with it and which are named under the isoform"""
         self.count(stage, reason, 1, unit=ISOFORM)
-        self.count(stage, reason, isoform.num_reads, unit=READ)
+        self.discard_reads(stage, reason, (read.name for read in isoform.reads), detail=isoform.name)
 
     def add_rows(self, rows):
         """Add counts made elsewhere, such as in a worker whose results come back as
@@ -241,6 +284,12 @@ class ReadUsage:
     def write(self, read_usage_tsv, *, write_header=True):
         with ReadUsageWriter(read_usage_tsv, writeHeader=write_header) as writer:
             for row in self.rows():
+                writer.writeRow(row)
+
+    def write_discards(self, read_discards_tsv, *, write_header=True):
+        "the discarded reads named, for a run that requested them"
+        with ReadDiscardsWriter(read_discards_tsv, writeHeader=write_header) as writer:
+            for row in self.discards():
                 writer.writeRow(row)
 
 

@@ -25,6 +25,7 @@
                               [--fusion_breakpoints FUSION_BREAKPOINTS]
                               [--temp_dir TEMP_DIR] [--keep_intermediate]
                               [--normalize_ends] [--generate_map]
+                              [--read_discards]
 
 .. rubric:: options
 
@@ -155,6 +156,10 @@
 .. option:: --generate_map
 
    write the reads by isoform, <output>.isoforms.read.map.tsv: a row of an isoform and its reads, comma-separated, under a header
+
+.. option:: --read_discards
+
+   write the reads this run does not use, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads behind them, which for a large library is a large file
 
 .. rubric:: required named arguments
 

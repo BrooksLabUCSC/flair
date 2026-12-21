@@ -78,6 +78,29 @@ is visible as a gap rather than absorbed into a percentage.  The summary line a 
 prints names what its own count was of, such as ``of 449 reads over the isoforms, 312
 counted for an isoform``, and is not a fraction of the input either.
 
+.. _read-discards-label:
+
+Naming the reads
+================
+
+The counts say how many and why.  ``flair transcriptome --read_discards`` also writes
+``<output>.read_discards.tsv``, a row per read it did not use: the read's name first,
+then the sample, the region, the stage, the reason, and a detail such as the mapping
+quality it was rejected for.
+
+To find one read::
+
+   grep m54284U_201123_202240/28902124/ccs output.read_discards.tsv
+
+A read is named once, for the reason it ended at, so the rows of a stage and reason
+count the same as that stage and reason in ``<output>.read_usage.tsv``.  A read of two
+regions is read in each of them, so a name can appear once per region.
+
+The counts are written whatever the options are.  This file is not: a row per
+discarded read of a whole library is a large file, where the counts are a few hundred
+rows whatever the run.  :ref:`read-usage-region-label` is the way to look at one
+locus.
+
 .. _read-usage-reasons-label:
 
 The reasons

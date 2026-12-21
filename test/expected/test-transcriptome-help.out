@@ -19,6 +19,7 @@ usage: flair transcriptome [-h] -b GENOME_ALIGNED_BAM -g GENOME
                            [--fusion_breakpoints FUSION_BREAKPOINTS]
                            [--temp_dir TEMP_DIR] [--keep_intermediate]
                            [--normalize_ends] [--generate_map]
+                           [--read_discards]
 
 generates confident transcript models directly from a bam file of aligned long
 rna-seq reads
@@ -165,6 +166,12 @@ options:
   --generate_map        write the reads by isoform,
                         <output>.isoforms.read.map.tsv: a row of an isoform
                         and its reads, comma-separated, under a header
+  --read_discards       write the reads this run does not use,
+                        <output>.read_discards.tsv: a row of a read, the stage
+                        that went no further with it and why. The counts of
+                        <output>.read_usage.tsv are written whatever this is;
+                        this names the reads behind them, which for a large
+                        library is a large file
 
 required named arguments:
   -b, --genome_aligned_bam GENOME_ALIGNED_BAM

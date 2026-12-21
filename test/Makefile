@@ -1004,7 +1004,7 @@ update-transcriptome-tests:
 
 test-transcriptome: mkdirs ${BASIC_ALIGN_BAM}
 	rm -rf $O/$@.tmp
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_intermediate --temp_dir $O/$@.tmp --generate_map
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_intermediate --temp_dir $O/$@.tmp --generate_map --read_discards
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.fa)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
@@ -1015,6 +1015,7 @@ test-transcriptome: mkdirs ${BASIC_ALIGN_BAM}
 	$(call cmp_expect,$@.firstpass.reallyunfiltered.bed)
 	$(call cmp_expect,$@.firstpass.unfiltered.bed)
 	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect,$@.read_discards.tsv)
 
 # --directRNA: trusts read strand and does not tolerate large indels in terminal exons
 test-transcriptome-directrna: mkdirs ${BASIC_ALIGN_BAM}

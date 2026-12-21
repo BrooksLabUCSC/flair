@@ -83,14 +83,14 @@ def _correct_and_group_read(read, *, read_to_annot_transcript, annots,
             _add_corrected_spliced_read(read, readrec, aligned_juncs, genome, sj_to_ends,
                                         junction_corrector.flank_window, from_annotation=False)
             return True
-        usage.count(read_usage.CORRECTION, read_usage.JUNCTION_CORRECTION_FAILED)
+        usage.discard(read_usage.CORRECTION, read_usage.JUNCTION_CORRECTION_FAILED, readrec.name)
         return False
 
     # single-exon: no correction, strand resolved later in group_se_by_overlap
     if keep_single_exon:
         add_corrected_read_to_groups(readrec, sj_to_ends)
         return True
-    usage.count(read_usage.CORRECTION, read_usage.SINGLE_EXON_NOT_KEPT)
+    usage.discard(read_usage.CORRECTION, read_usage.SINGLE_EXON_NOT_KEPT, readrec.name)
     return False
 
 

@@ -6,7 +6,9 @@ from flair.flair_transcriptome import (CandidateIsoforms, _longest_supported_rea
 
 
 def _read(start, end, strand, polyA=(0, 0), intprim=(False, False)):
-    return SimpleNamespace(start=start, end=end, strand=strand, polyA=polyA, intprim=intprim)
+    # named, as a read dropped is named in the discards file (read_usage)
+    return SimpleNamespace(name=f'read{start}_{end}', start=start, end=end, strand=strand,
+                           polyA=polyA, intprim=intprim)
 
 
 def _groups(reads, trust_strand, se_support=2):
@@ -40,14 +42,14 @@ def _candidates(isoforms):
 
 
 def _se(name, start, end, strand, nreads, cluster=None):
-    iso = Isoform('chr1', strand, (), start, end, reads=[SimpleNamespace(start=start, end=end)] * nreads)
+    iso = Isoform('chr1', strand, (), start, end, reads=[SimpleNamespace(name=f'{strand}{start}_{end}', start=start, end=end)] * nreads)
     iso.name = name
     iso.end_variant_cluster = cluster
     return iso
 
 
 def test_single_exon_filter_only_compares_isoforms_on_its_strand():
-    spliced = Isoform('chr1', '+', (Junc(2000, 3000),), 1000, 4000, reads=[SimpleNamespace(start=1000, end=4000)] * 5)
+    spliced = Isoform('chr1', '+', (Junc(2000, 3000),), 1000, 4000, reads=[SimpleNamespace(name='r1000_4000', start=1000, end=4000)] * 5)
     spliced.name = 'spliced'
     # each inside the spliced isoform's first exon, and inside the other's span
     sense, antisense = _se('sense', 1100, 1900, '+', 5), _se('antisense', 1100, 1900, '-', 5)
@@ -74,7 +76,7 @@ SEG1_READS = [(32186476, 32189820), (32186476, 32189823), (32186479, 32188247), 
 
 
 def _ends(read_ends):
-    return _longest_supported_read_ends([SimpleNamespace(start=s, end=e) for s, e in read_ends])
+    return _longest_supported_read_ends([SimpleNamespace(name=f'r{s}_{e}', start=s, end=e) for s, e in read_ends])
 
 
 def test_single_exon_ends_are_the_longest_read_whose_both_ends_have_support():
@@ -97,7 +99,7 @@ def test_the_fallback_skips_reads_more_than_twice_as_long_as_the_next():
 
 def _spliced(name, strand, exons, read_ends=None):
     "a spliced candidate, its ends set from its reads' as the first pass sets them"
-    reads = [SimpleNamespace(start=s, end=e) for s, e in (read_ends or [(exons[0][0], exons[-1][1])] * 5)]
+    reads = [SimpleNamespace(name=f'r{s}_{e}', start=s, end=e) for s, e in (read_ends or [(exons[0][0], exons[-1][1])] * 5)]
     iso = Isoform('chr1', strand, tuple(Junc(exons[i][1], exons[i + 1][0]) for i in range(len(exons) - 1)), reads=reads)
     iso.name = name
     return normalize_chain_ends(iso)
@@ -187,7 +189,7 @@ def test_keep_internally_primed_keeps_internally_primed_reads():
 
 
 def _variants(read_ends, support=3, min_frac=0.05):
-    reads = [SimpleNamespace(start=s, end=e) for s, e in read_ends]
+    reads = [SimpleNamespace(name=f'r{s}_{e}', start=s, end=e) for s, e in read_ends]
     variants = _single_exon_end_variants(Isoform('chr1', '+', ()), reads, support=support, min_frac=min_frac)
     return sorted((iso.start, iso.end, len(iso_reads)) for iso, iso_reads in variants)
 
@@ -218,13 +220,13 @@ def test_longest_supported_ends_beside_fragment_clusters():
     # 5' and 3' fragments cluster; the 3 full-length reads are too few for 5% of 63
     reads = [(1000, 1500)] * 30 + [(2500, 3000)] * 30 + [(1000, 3000)] * 2 + [(1005, 2995)]
     assert _variants(reads) == [(1000, 1500, 30), (1000, 3000, 3), (2500, 3000, 30)]
-    variants = _single_exon_end_variants(Isoform('chr1', '+', ()), [SimpleNamespace(start=s, end=e) for s, e in reads],
+    variants = _single_exon_end_variants(Isoform('chr1', '+', ()), [SimpleNamespace(name=f'r{s}_{e}', start=s, end=e) for s, e in reads],
                                          support=3, min_frac=0.05)
     assert [(iso.start, iso.longest_supported) for iso, _ in variants] == [(1000, False), (1000, True), (2500, False)]
 
 
 def _longest_flags(read_ends, support=3):
-    reads = [SimpleNamespace(start=s, end=e) for s, e in read_ends]
+    reads = [SimpleNamespace(name=f'r{s}_{e}', start=s, end=e) for s, e in read_ends]
     variants = _single_exon_end_variants(Isoform('chr1', '+', ()), reads, support=support, min_frac=0.05)
     return [(iso.start, iso.end, iso.longest_supported) for iso, _ in variants]
 

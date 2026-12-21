@@ -42,21 +42,27 @@ def should_process_read(read, region, min_quality, keep_sup, usage, allow_outsid
     reason into usage, a ReadUsage, where it is not.  A read is counted for the first
     reason that applies, the tests after it never reached."""
     if read.mapping_quality < min_quality:
-        usage.count(read_usage.INTAKE, read_usage.LOW_QUALITY, unit=read_usage.ALIGNMENT)
+        _not_taken_in(usage, read, read_usage.LOW_QUALITY, f'MAPQ {read.mapping_quality} below {min_quality}')
         return False
     if read.is_secondary:
-        usage.count(read_usage.INTAKE, read_usage.SECONDARY_ALIGNMENT, unit=read_usage.ALIGNMENT)
+        _not_taken_in(usage, read, read_usage.SECONDARY_ALIGNMENT)
         return False
     if read.is_supplementary and not keep_sup:
-        usage.count(read_usage.INTAKE, read_usage.SUPPLEMENTARY_ALIGNMENT, unit=read_usage.ALIGNMENT)
+        _not_taken_in(usage, read, read_usage.SUPPLEMENTARY_ALIGNMENT)
         return False
     if read.reference_name != region.name:
-        usage.count(read_usage.INTAKE, read_usage.WRONG_REFERENCE, unit=read_usage.ALIGNMENT)
+        _not_taken_in(usage, read, read_usage.WRONG_REFERENCE, read.reference_name)
         return False
     if not (region.start <= read.reference_start and read.reference_end <= region.end) and not allow_outside_range:
-        usage.count(read_usage.INTAKE, read_usage.OUTSIDE_REGION, unit=read_usage.ALIGNMENT)
+        _not_taken_in(usage, read, read_usage.OUTSIDE_REGION,
+                      f'{read.reference_start}-{read.reference_end}')
         return False
     return True
+
+
+def _not_taken_in(usage, read, reason, detail=''):
+    "an alignment the region's reads are not corrected from, counted and named"
+    usage.discard(read_usage.INTAKE, reason, read.query_name, detail, unit=read_usage.ALIGNMENT)
 
 
 def get_sequence_from_bed(genome, input_bed, output_fa):

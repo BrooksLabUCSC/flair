@@ -28,7 +28,8 @@ from flair.gene_identification import build_genes, _gene_span
 from flair.read_processing import generate_genomic_alignment_read_to_clipping_file
 from flair.read_correction import filter_correct_group_reads
 from flair import read_usage
-from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage, combine_usage_files, write_usage_rows
+from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
+                              combine_usage_files, write_usage_rows)
 from flair.annotation_data import annot_data_from_gtf
 from flair.pycbio.hgdata.bed import BedReader
 from flair.predictProductivity import predict_productivity
@@ -140,6 +141,7 @@ class TranscriptomeOpts:
     temp_dir: str
     normalize_ends: bool
     generate_map: bool
+    read_discards: bool
 
 
 # shared by the --region_bed and --region help: what restricting the run does to the
@@ -286,6 +288,11 @@ def add_subparser(subparsers):
     parser.add_argument('--generate_map', action='store_true',
                         help='write the reads by isoform, <output>.isoforms.read.map.tsv: a row of '
                              'an isoform and its reads, comma-separated, under a header')
+    parser.add_argument('--read_discards', action='store_true',
+                        help='write the reads this run does not use, <output>.read_discards.tsv: a row '
+                             'of a read, the stage that went no further with it and why.  The counts '
+                             'of <output>.read_usage.tsv are written whatever this is; this names the '
+                             'reads behind them, which for a large library is a large file')
     parser.set_defaults(entry=transcriptome_cmd)
 
 
@@ -294,7 +301,7 @@ def add_subparser(subparsers):
 OUTPUT_TEXT_SUFFIXES = ('.isoforms.bed', '.isoforms.gtf', '.isoforms.fa', '.isoforms.counts.tsv',
                         '.isoforms.read.map.tsv', '.aaseq.tsv', '.regions.bed', '.firstpass.bed',
                         '.firstpass.unfiltered.bed', '.firstpass.reallyunfiltered.bed',
-                        READ_USAGE_SUFFIX)
+                        READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
 OUTPUT_BINARY_SUFFIXES = ('.isoforms.bb',)
 
 
@@ -328,7 +335,8 @@ def transcriptome_cmd(args):
                         regions=parse_regions(args.regions, args.region_bed),
                         fusion_breakpoints=args.fusion_breakpoints,
                         keep_intermediate=args.keep_intermediate, temp_dir=args.temp_dir,
-                        normalize_ends=args.normalize_ends, generate_map=args.generate_map)
+                        normalize_ends=args.normalize_ends, generate_map=args.generate_map,
+                        read_discards=args.read_discards)
 
 
 ####
@@ -740,7 +748,9 @@ def _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, u
     if num_reads < support:
         usage.count(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD,
                     len(these_firstpass), unit=read_usage.ISOFORM)
-        usage.count(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD, num_reads)
+        usage.discard_reads(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD,
+                            (read.name for variant in these_firstpass for read in variant.reads),
+                            detail=f'{num_reads} reads of the chain, below {support}')
         return
     for variant in these_firstpass:
         candidates.add(variant)
@@ -812,7 +822,9 @@ def _se_read_groups(reads, se_support, trust_strand, usage, keep_internally_prim
     on poly(A), where the check only drops real ends in A-rich sequence."""
     if not keep_internally_primed:
         kept = [read for read in reads if not _internally_primed(read, trust_strand)]
-        usage.count(read_usage.GROUPING, read_usage.INTERNALLY_PRIMED, len(reads) - len(kept))
+        primed = set(id(read) for read in kept)
+        usage.discard_reads(read_usage.GROUPING, read_usage.INTERNALLY_PRIMED,
+                            (read.name for read in reads if id(read) not in primed))
         reads = kept
     if trust_strand:
         by_strand = {}
@@ -828,7 +840,9 @@ def group_se_by_overlap(chrom, isoform, se_support, trust_strand, usage, keep_in
                                                   keep_internally_primed):
         # filter out single exon groups that fail stranding
         if new_strand is None:
-            usage.count(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED, len(read_group))
+            usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
+                                (read.name for read in read_group),
+                                detail=f'{chrom}:{read_group[0].start}-{read_group[-1].end}')
         else:
             new_key = (chrom, median([x.start for x in read_group]), median([x.end for x in read_group]), (), new_strand)
             yield new_key, new_strand, read_group
@@ -1583,7 +1597,7 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
 
 def _run_region(*, partition, gtf_data, junction_corrector, args):
     region = partition.region
-    usage = ReadUsage(sample=args.sample_name, region=region)
+    usage = ReadUsage(sample=args.sample_name, region=region, name_reads=args.read_discards)
     # junction chains are interned in class-level caches; with one thread every region
     # runs in this process, so they have to be dropped between regions
     ReadRec.clear_juncs_cache()
@@ -1600,6 +1614,8 @@ def _run_region(*, partition, gtf_data, junction_corrector, args):
         generate_empty_intermediate_files(partition.file_prefix, ['.firstpass.bed', '.isoforms.counts.tsv', '.isoforms.read.map.tsv', '.isoforms.bed', '.isoforms.fa', '.firstpass.reallyunfiltered.bed', '.firstpass.unfiltered.bed'])
     # written by every partition, so that combine_chunks has one file from each
     usage.write(partition.file_prefix + READ_USAGE_SUFFIX)
+    if args.read_discards:
+        usage.write_discards(partition.file_prefix + READ_DISCARDS_SUFFIX)
 
 
 def _annot_matches(partition, region, annots, genome, bam_file, args):
@@ -1769,6 +1785,11 @@ def combine_chunks(args, output, partitions):
     # row per region rather than one per partition file
     write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
                      combine_usage_files([p.file_prefix + READ_USAGE_SUFFIX for p in partitions]))
+    if args.read_discards:
+        # joined rather than summed: a row is one read, and the partitions' rows are
+        # of different reads
+        combine_temp_files_by_suffix(output, [p.file_prefix for p in partitions], [READ_DISCARDS_SUFFIX],
+                                     headers=(READ_DISCARDS_SUFFIX,), compress=True)
 
 def get_new_ids(output):
     iso_hash_to_id, gene_hash_to_id, aaseq_to_id = {}, {}, {}
@@ -1907,7 +1928,7 @@ def flair_transcriptome(*, genome_aligned_bam, genome, sample_name, output, anno
                         trust_junctions, no_align_to_annot,
                         max_ends, filter, keep_supplementary, quality, threads,
                         fusion_breakpoints, keep_intermediate, temp_dir, normalize_ends, generate_map,
-                        regions=None, subset_backup_support=10):
+                        read_discards=False, regions=None, subset_backup_support=10):
     args = TranscriptomeOpts(genome_aligned_bam=genome_aligned_bam, genome=genome,
                              sample_name=sample_name, output=output, annot_gtf=annot_gtf,
                              junction_star=junction_star, junction_bed=junction_bed,
@@ -1922,7 +1943,7 @@ def flair_transcriptome(*, genome_aligned_bam, genome, sample_name, output, anno
                              quality=quality, threads=threads,
                              regions=regions, fusion_breakpoints=fusion_breakpoints,
                              keep_intermediate=keep_intermediate, temp_dir=temp_dir, normalize_ends=normalize_ends,
-                             generate_map=generate_map)
+                             generate_map=generate_map, read_discards=read_discards)
 
     logging.info('loading genome')
     genome_fa = GenomeFasta(args.genome)
