@@ -8,7 +8,7 @@ usage: flair fusion [-h] -g GENOME -f GTF -b GENOME_ALIGNED_BAM
                     [--frac_support FRAC_SUPPORT]
                     [--filter {nosubset,comprehensive,ginormous,<N>X}]
                     [--no_transcriptome_alignment] [--temp_dir TEMP_DIR]
-                    [--keep_intermediate]
+                    [--keep_intermediate] [--read_discards]
 
 Identify gene fusions and generate a fusion transcriptome. Reads must be
 stranded, each oriented 5' to 3' as its RNA: the 5' and 3' genes of a fusion
@@ -108,6 +108,12 @@ options:
                         on the synthetic fusion genome it contains. The
                         chimeric reads bams and OUTPUT.fusions.prelim.bed are
                         beside the output and always kept
+  --read_discards       write the chimeric reads this run does not use,
+                        <output>.read_discards.tsv: a row of a read, the stage
+                        that went no further with it and why. The counts of
+                        <output>.read_usage.tsv are written whatever this is;
+                        this names the reads those counts are of, which for a
+                        large library is a large file
 
 required named arguments:
   -g, --genome GENOME   FASTA of reference genome

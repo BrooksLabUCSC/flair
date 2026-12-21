@@ -22,7 +22,7 @@ from flair.io_utils import (GenomeFasta, index_bam, index_fasta, keep_or_remove,
                             make_run_temp_dir, run_program)
 from flair.pycbio.sys import fileOps
 from flair.reuse import provenance, record_provenance, reuse_file
-from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
+from flair.read_usage import READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_annotation, check_option_ranges, check_sample_name, precheck,
                               report_result_count,
                               count_records)
@@ -121,6 +121,12 @@ def add_subparser(subparsers):
                              'otherwise.  The fusion isoforms can be viewed on the synthetic fusion genome it '
                              'contains.  The chimeric reads bams and OUTPUT.fusions.prelim.bed are beside the '
                              'output and always kept')
+    parser.add_argument('--read_discards', action='store_true',
+                        help='write the chimeric reads this run does not use, '
+                             '<output>.read_discards.tsv: a row of a read, the stage that went no '
+                             'further with it and why.  The counts of <output>.read_usage.tsv are '
+                             'written whatever this is; this names the reads those counts are of, '
+                             'which for a large library is a large file')
     parser.set_defaults(entry=fusion_cmd)
 
 
@@ -130,7 +136,7 @@ def add_subparser(subparsers):
 OUTPUT_TEXT_SUFFIXES = ('.fusions.isoforms.bed', '.fusions.isoforms.gtf', '.fusions.isoforms.fa',
                         '.fusions.isoforms.counts.tsv', '.fusions.isoforms.read.map.tsv',
                         '.fusions.aaseq.tsv', '.fusions.tsv', '.fusions.prelim.bed',
-                        READ_USAGE_SUFFIX)
+                        READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
 OUTPUT_BINARY_SUFFIXES = ('.fusions.isoforms.bb', '.genome_aligned.chim.bam',
                           '.transcriptome_aligned.chim.bam')
 
@@ -159,7 +165,8 @@ def fusion_cmd(args):
                   min_dist_between_breakpoints=args.min_dist_between_breakpoints,
                   frac_support=args.frac_support, subset_filter=args.filter, quality=args.quality,
                   max_partners=args.max_partners, transcriptome_alignment=not args.no_transcriptome_alignment,
-                  keep_intermediate=args.keep_intermediate, temp_dir=args.temp_dir)
+                  keep_intermediate=args.keep_intermediate, temp_dir=args.temp_dir,
+                  read_discards=args.read_discards)
 
 def report_nofusions(outputprefix):
     # the empty outputs; the run goes on to report the fusion count, which states
@@ -591,7 +598,8 @@ def write_final_fusions(output, work, genome, min_dist_between_breakpoints, gene
 def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output, threads,
                   min_fragment_size, min_support, max_loci, max_dist_to_tss,
                   min_dist_between_breakpoints, keep_intermediate, temp_dir=None, frac_support=0.05,
-                  subset_filter=DEFAULT_FILTER, quality=10, transcriptome_alignment=True, max_partners=1000):
+                  subset_filter=DEFAULT_FILTER, quality=10, transcriptome_alignment=True, max_partners=1000,
+                  read_discards=False):
     # fusion detection relies on stranded reads, as the help and docs state: a read's pieces
     # are ordered 5' to 3' by their position in the read
     # parsed once for everything that needs the annotation.  Without CDS records,
@@ -614,7 +622,7 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
         # run may contain others.  A read aligned to the genome in one piece is left out, and
         # with it a fusion from a deletion between genes closer than the genome aligner's
         # maximum intron length, which aligns to the genome as one spliced read
-        usage = ReadUsage(sample=sample_name)
+        usage = ReadUsage(sample=sample_name, name_reads=read_discards)
         prelim_fusions = id_chimeras(output + '.genome_aligned.chim.bam', annot, min_support, usage,
                                      max_loci=max_loci,
                                      max_dist_to_tss=max_dist_to_tss, max_partners=max_partners,
@@ -629,6 +637,8 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
         else:
             report_nofusions(output)
         usage.write(compressed_path(output + READ_USAGE_SUFFIX))
+        if read_discards:
+            usage.write_discards(compressed_path(output + READ_DISCARDS_SUFFIX))
         report_result_count('fusion', count_records(compressed_path(output + '.fusions.tsv')) - 1,
                             remedy='check that the reads are stranded and aligned with minimap2 -ax splice, or '
                             'lower --min_support')

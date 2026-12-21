@@ -164,7 +164,7 @@ def test_every_stage_of_a_run_closes(table):
             if total[0] - total[1] != total[2]} == {}
 
 
-# the file naming the discarded reads agrees with the counts: a read is named once,
+# the file naming the discarded reads matches the counts: a read is named once,
 # for the reason it ended at, so its rows of a stage and reason count the same
 
 def _discard_counts(path):
@@ -178,7 +178,7 @@ def _discard_counts(path):
 
 def _read_unit_counts(path):
     """(stage, reason) -> the reads counted, of the reasons rather than the stage ends,
-    and not of a reason that hands the read to the next stage rather than dropping it"""
+    and not of a reason that passes the read to the next stage rather than dropping it"""
     counts = {}
     for row in ReadUsageReader(path):
         if row.unit == READ and row.reason not in (ENTERED, LEFT) + HANDOFF_REASONS:
@@ -187,7 +187,8 @@ def _read_unit_counts(path):
     return counts
 
 
-@pytest.mark.parametrize('run', ('test-transcriptome', 'test-spliceevents', 'test-quantify'))
+@pytest.mark.parametrize('run', ('test-transcriptome', 'test-spliceevents', 'test-quantify',
+                                 'test-fusion'))
 def test_the_named_reads_count_the_same_as_the_counts(run):
     here = os.path.dirname(__file__)
     discards, named = _discard_counts(os.path.join(here, f'expected/{run}.read_discards.tsv'))
@@ -196,3 +197,25 @@ def test_the_named_reads_count_the_same_as_the_counts(run):
     # a read of two samples or two regions is discarded in each, so a name can repeat;
     # a read named twice in one of them would be a read counted twice
     assert len(set(named)) == len(named)
+
+
+def test_discarding_no_reads_is_not_a_row():
+    usage = ReadUsage(name_reads=True)
+    usage.discard_reads(INTAKE, LOW_QUALITY, [])
+    assert (usage.rows(), usage.discards()) == ([], [])
+
+
+def test_discarded_reads_are_counted_together_and_named_one_by_one():
+    usage = ReadUsage(sample='s1', name_reads=True)
+    usage.discard_reads(CORRECTION, JUNCTION_CORRECTION_FAILED, ['readA', 'readB'], detail='why')
+    assert [(row.reason, row.unit, row.count) for row in usage.rows()] == [
+        (JUNCTION_CORRECTION_FAILED, READ, 2)]
+    assert [(row.read, row.detail) for row in usage.discards()] == [('readA', 'why'), ('readB', 'why')]
+
+
+def test_a_run_that_does_not_name_reads_still_counts_them():
+    usage = ReadUsage()
+    usage.discard(CORRECTION, JUNCTION_CORRECTION_FAILED, 'readA')
+    usage.discard_reads(CORRECTION, JUNCTION_CORRECTION_FAILED, ['readB'])
+    assert [row.count for row in usage.rows()] == [2]
+    assert usage.discards() == []

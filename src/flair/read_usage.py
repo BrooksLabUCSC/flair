@@ -231,6 +231,8 @@ class ReadUsage:
         """Several reads a stage went no further with at once, such as the reads of a
         group dropped as a whole: counted together and named one by one"""
         read_names = list(read_names)
+        if not read_names:  # a reason that never applied is no row, as in count
+            return
         self._add(stage, reason, len(read_names), READ, None)
         if self._discards is not None:
             self._discards.extend(DiscardRow(name, self.sample, self.region, stage, reason, str(detail))

@@ -14,7 +14,7 @@
                        [--frac_support FRAC_SUPPORT]
                        [--filter {nosubset,comprehensive,ginormous,<N>X}]
                        [--no_transcriptome_alignment] [--temp_dir TEMP_DIR]
-                       [--keep_intermediate]
+                       [--keep_intermediate] [--read_discards]
 
 .. rubric:: options
 
@@ -73,6 +73,10 @@
 .. option:: --keep_intermediate
 
    keep intermediate and temporary files for debugging, in the run's own directory, whose path the run reports: it is in --temp_dir when that is given and in $TMPDIR otherwise. The fusion isoforms can be viewed on the synthetic fusion genome it contains. The chimeric reads bams and OUTPUT.fusions.prelim.bed are beside the output and always kept
+
+.. option:: --read_discards
+
+   write the chimeric reads this run does not use, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of, which for a large library is a large file
 
 .. rubric:: required named arguments
 

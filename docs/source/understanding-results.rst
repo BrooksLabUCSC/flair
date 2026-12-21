@@ -86,8 +86,13 @@ Naming the reads
 The counts say how many and why.  ``--read_discards`` also writes
 ``<output>.read_discards.tsv``, a row per read the run did not use: the read's name
 first, then the sample, the region, the stage, the reason, and a detail such as the
-mapping quality it was rejected for.  ``flair transcriptome``, ``flair quantify`` and
-``flair spliceevents`` take the option.
+mapping quality it was rejected for.  The four subcommands that read reads take the
+option: ``flair transcriptome``, ``flair quantify``, ``flair spliceevents`` and
+``flair fusion``.
+
+The subcommands that read tables rather than reads do not: what they drop is named
+in their own outputs, such as the variants of
+``<output>.isoalleles.excluded.tsv``.
 
 To find one read::
 

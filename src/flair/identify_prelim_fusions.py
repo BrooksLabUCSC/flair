@@ -687,38 +687,44 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
     logging.info(f'chimeric reads: {num_from_genome} with pieces from the genome alignment, '
                  f'{len(read_to_pieces) - num_from_genome} from the alignment to transcripts')
 
-    # a read left out of one alignment's pieces and kept from the other's is not lost
+    # a read left out of one alignment's pieces and kept from the other's is not dropped
     kept = set(read_to_pieces)
     usage.entered(read_usage.CHIMERA_INTAKE, len(kept | low_quality | foldbacks))
-    usage.count(read_usage.CHIMERA_INTAKE, read_usage.LOW_QUALITY, len(low_quality - kept))
-    usage.count(read_usage.CHIMERA_INTAKE, read_usage.FOLDBACK, len(foldbacks - kept))
+    usage.discard_reads(read_usage.CHIMERA_INTAKE, read_usage.LOW_QUALITY,
+                        sorted(low_quality - kept), detail=f'below MAPQ {min_mapq}')
+    usage.discard_reads(read_usage.CHIMERA_INTAKE, read_usage.FOLDBACK, sorted(foldbacks - kept))
     usage.left(read_usage.CHIMERA_INTAKE, len(kept))
 
     # reads grouped into fusions by their genes, each fusion then filtered as a whole
     genes_to_reads = reads_by_genes(read_to_pieces, annot.gene_to_all_exons, max_loci)
     usage.entered(read_usage.FUSION_GROUPING, len(kept))
-    usage.count(read_usage.FUSION_GROUPING, read_usage.NOT_A_FUSION_CANDIDATE,
-                len(kept) - sum(len(reads) for reads in genes_to_reads.values()))
-    supported = [genes for genes, reads in genes_to_reads.items() if len(reads) >= min_support]
-    usage.count(read_usage.FUSION_GROUPING, read_usage.BELOW_MIN_SUPPORT,
-                sum(len(reads) for genes, reads in genes_to_reads.items() if genes not in set(supported)))
+    grouped = {read for reads in genes_to_reads.values() for read in reads}
+    usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.NOT_A_FUSION_CANDIDATE,
+                        sorted(kept - grouped))
+    supported = set(genes for genes, reads in genes_to_reads.items() if len(reads) >= min_support)
+    for genes, reads in genes_to_reads.items():
+        if genes not in supported:
+            usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.BELOW_MIN_SUPPORT, reads,
+                                detail=f"{len(reads)} reads of {'__'.join(str(g) for g in genes)}, "
+                                       f'below {min_support}')
     gene_to_partners = fusion_partners(supported, annot.gene_to_paralogs)
     fusion_to_info = {}
     called = 0
     for fusion_genes in supported:
+        fusion_name = '__'.join(str(g) for g in fusion_genes)
         chroms = [annot.genetoinfo[g][0] if g in annot.genetoinfo else g.split(':')[0] for g in fusion_genes]
         if identify_fusion_problems(fusion_genes, gene_to_partners, max_partners, annot.genetoname,
                                     annot.gene_to_paralogs, chroms):
             info = call_fusion(fusion_genes, genes_to_reads[fusion_genes], read_to_pieces, annot.genetoinfo,
                                chroms, max_dist_to_tss)
             if info is not None:
-                fusion_to_info['__'.join(fusion_genes)] = info
+                fusion_to_info[fusion_name] = info
                 called += len(genes_to_reads[fusion_genes])
             else:
-                usage.count(read_usage.FUSION_GROUPING, read_usage.NO_FUSION_CALLED,
-                            len(genes_to_reads[fusion_genes]))
+                usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.NO_FUSION_CALLED,
+                                    genes_to_reads[fusion_genes], detail=fusion_name)
         else:
-            usage.count(read_usage.FUSION_GROUPING, read_usage.TOO_MANY_PARTNERS,
-                        len(genes_to_reads[fusion_genes]))
+            usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.TOO_MANY_PARTNERS,
+                                genes_to_reads[fusion_genes], detail=fusion_name)
     usage.left(read_usage.FUSION_GROUPING, called)
     return fusion_to_info
