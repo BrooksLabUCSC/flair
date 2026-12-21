@@ -34,7 +34,7 @@ about 1M reads.
     alignments as tags
   - From a BAM of raw reads:
 
-    - ``samtools fastq -T '*' SAMPLE.reads.bam | minimap2 -ax splice -s 40 -G 350k -t 25 --MD --secondary=no -y GENOME.fa - | samtools sort -o SAMPLE.genome_aligned.bam - && samtools index SAMPLE.genome_aligned.bam``
+    - ``samtools fastq -T '*' SAMPLE.reads.bam | minimap2 -ax splice -s 40 -G 350k -t 25 --MD --secondary=no -Y -y GENOME.fa - | samtools sort -o SAMPLE.genome_aligned.bam - && samtools index SAMPLE.genome_aligned.bam``
     - From a FASTA or FASTQ of reads, give it to minimap2 in place of ``-``,
       without ``samtools fastq`` and ``-y``
     - For a stranded library, add ``-uf``, which takes a read's splice junctions on
