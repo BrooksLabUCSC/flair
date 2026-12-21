@@ -85,9 +85,10 @@ Naming the reads
 
 The counts say how many and why.  ``--read_discards`` also writes
 ``<output>.read_discards.tsv``, a row per read the run did not use: the read's name
-first, then the sample, the region, the stage, the reason, and a detail naming what
-the reason rests on: the mapping quality it was below, or the place and junction
-count of the isoform it was dropped with.  An isoform dropped never reaches the ids a
+first, then which alignment of the read the row is of, the sample, the region, the
+stage, the reason, and a detail naming what the reason rests on: the mapping quality
+it was below, the place and junction count of the isoform it was dropped with, or
+what became of each of its alignments to a transcript.  An isoform dropped never reaches the ids a
 run reports, so the detail names its place rather than an id that nothing else has.  The four subcommands that read reads take the
 option: ``flair transcriptome``, ``flair quantify``, ``flair spliceevents`` and
 ``flair fusion``.
@@ -100,14 +101,20 @@ To find one read::
 
    grep m54284U_201123_202240/28902124/ccs output.read_discards.tsv
 
-A read is named once, for the reason it ended at, so the rows of a stage and reason
-count the same as that stage and reason in ``<output>.read_usage.tsv``.  A read of two
-samples or two regions is read in each of them, so a name can appear once per sample
-and region.
+A read is named once per stage, for the reason it ended at there, so the rows of a
+stage and reason count the same as that stage and reason in
+``<output>.read_usage.tsv``.  A name repeats across samples and regions, which read
+it in each, and across stages: a read whose junction correction failed is still
+given to the realignment as well, so both can discard it.
 
-The reasons that pass a read to the next stage rather than dropping it, ``realigned``,
-``in_an_earlier_batch`` and ``counted_for_a_fusion``, name no reads: the read is
-counted further on.
+The ``aln`` column is ``p``, ``s`` or ``S`` where the stage counts alignments, which
+an intake stage does.  A read whose primary alignment is used still has a row there
+for each secondary alignment left out, so those rows are not reads dropped.
+
+Two kinds of reason name no read.  ``realigned``, ``in_an_earlier_batch``,
+``counted_for_a_fusion`` and ``restored`` pass the read to another stage or program,
+which counts it.  ``superset_reported`` restates a loss the isoform filtering counted
+and named already.
 
 The counts are written whatever the options are.  This file is not: a row per
 discarded read of a whole library is a large file, where the counts are a few hundred
@@ -169,7 +176,25 @@ flair transcriptome and flair spliceevents
    * - ``subset_of_another_isoform``
      - isoform_filtering
      - The isoform's junctions are a run of a longer isoform's.  ``--filter``
-       comprehensive or ginormous keeps these.
+       comprehensive or ginormous keeps these.  An isoform dropped here can be put
+       back by ``--subset_backup_support``, which the backup_subsets stage states.
+   * - ``restored``, ``superset_reported``
+     - backup_subsets
+     - Of the isoforms the subset filter removed, those put back once the isoforms
+       containing them turned out to fail support, and those left dropped because one
+       of those isoforms is reported.  ``--subset_backup_support 0`` turns the
+       reconsideration off.
+   * - ``no_transcript_passed``, ``clipping_beyond_genomic``, ``excess_clipping``,
+       ``unmapped``
+     - realignment
+     - The read was realigned to the isoforms built from the reads and counted for
+       none of them.  Its detail states what became of each of its alignments.
+   * - ``support_below_threshold``
+     - final_support
+     - The isoform's reads, as the realignment counted them, are fewer than
+       ``--sjc_support`` or ``--single_exon_support``, or its share of its gene's
+       reads is below ``--frac_support``.  This is the last filter of a run, and what
+       it drops is in no other output.
    * - ``in_a_terminal_exon``
      - isoform_filtering
      - A single-exon isoform starting inside the 3' terminal exon of a spliced

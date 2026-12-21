@@ -1,2 +1,2 @@
-read	sample	region	stage	reason	detail
-4af2ab97-c9e0-fa4b-19b5-aa2f2993f504	test-fusion		chimera_intake	low_quality	below MAPQ 10
+read	aln	sample	region	stage	reason	detail
+4af2ab97-c9e0-fa4b-19b5-aa2f2993f504		test-fusion		chimera_intake	low_quality	below MAPQ 10

@@ -243,8 +243,10 @@ The isoform FASTA contains one record per isoform, named by its FLT id, or
 The read usage table
 --------------------
 
-``<output>.read_usage.tsv``, written by ``flair transcriptome``, ``flair quantify``
-and ``flair spliceevents``, records what became of the reads a run was given.
+``<output>.read_usage.tsv``, which every subcommand writes, records what became of
+what a run was given; ``flair diffsplice`` writes it only when it tests.  The file
+naming each read, ``<output>.read_discards.tsv``, is written by the four subcommands
+that read reads, with ``--read_discards``.
 :ref:`read-usage-label` covers how to read it.
 
 .. list-table::
@@ -265,7 +267,9 @@ and ``flair spliceevents``, records what became of the reads a run was given.
        the stage was given and what it passed on
    * - ``unit``
      - what is counted: ``alignment`` at an intake stage, ``read`` after it,
-       ``isoform`` where a stage discards isoforms
+       ``isoform`` where a stage discards isoforms.  With ``--keep_supplementary``
+       every stage counts alignments, since each alignment of a split read goes
+       through the run on its own
    * - ``count``
      - how many
    * - ``gene``

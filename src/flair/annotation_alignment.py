@@ -128,6 +128,7 @@ def identify_good_match_to_annot(temp_prefix, region, annots, genome, bam_file, 
 
 def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_name, map_file, is_annot, clipping_file,
                                   *, unique_bound=None, directRNA, trust_strand, fusion_breakpoints,
+                                  read_usage_tsv=None, read_discards_tsv=None,
                                   secondary_alignments=MINIMAP2_SECONDARY_ALIGNMENTS):
     """Align reads to transcripts with minimap2 and assign each to its best
     transcript with count_sam_transcripts: to the annotated transcripts (is_annot),
@@ -135,7 +136,9 @@ def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_
     secondary_alignments other alignments of each read, which must reach the
     transcript it fits among many alike, as a truncated read among the isoforms
     containing its own.  unique_bound, the file of unique sequence boundaries, is
-    used only with stringent, so the annotation pass passes none."""
+    used only with stringent, so the annotation pass passes none.  read_usage_tsv and
+    read_discards_tsv name the files count_sam_transcripts records why a read was
+    counted for no transcript in, for the caller to merge (read_usage)."""
     # minimap (results are piped into count_sam_transcripts.py)
     # '--split-prefix', 'minimap2transcriptomeindex', doesn't work with MD tag
     if isinstance(input_reads, str):
@@ -171,6 +174,8 @@ def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_
             # reads come from samtools fasta in their sequenced orientation, and
             # transcript sequences are sense, so an antisense read aligns reversed
             stranded=trust_strand,
+            read_usage_tsv=read_usage_tsv,
+            read_discards_tsv=read_discards_tsv,
             # in the annotation pass, an alignment clipped where the read runs past the
             # transcript's end would cut the read's corrected ends short; without its
             # match the read keeps its own ends through junction correction.  The final

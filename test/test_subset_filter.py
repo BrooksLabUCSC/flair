@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from flair.isoform_data import Exon, Gene, Isoform, Junc
 from flair.flair_transcriptome import filter_spliced_iso, promote_backup_subsets
+from flair.read_usage import ReadUsage
 from flair.annotation_data import AnnotData, _save_transcript_ends
 from flair.read_ends_tsv import ReadEndsWriter
 
@@ -158,7 +159,7 @@ def _promote(tmp_path, final, counts, gene_to_tot, removed, assigned=()):
     with ReadEndsWriter(str(ends)) as writer:
         for name in assigned:
             writer.writeRow((name, 'sup', None, None, None, None, None, None))
-    promote_backup_subsets(BACKUP_ARGS, removed, final, counts, gene_to_tot, str(ends))
+    promote_backup_subsets(BACKUP_ARGS, removed, final, counts, gene_to_tot, str(ends), ReadUsage())
     return [iso for iso in final.values() if iso.backup_subset]
 
 

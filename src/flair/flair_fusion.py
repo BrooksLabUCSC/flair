@@ -22,6 +22,8 @@ from flair.io_utils import (GenomeFasta, index_bam, index_fasta, keep_or_remove,
                             make_run_temp_dir, run_program)
 from flair.pycbio.sys import fileOps
 from flair.reuse import provenance, record_provenance, reuse_file
+from contextlib import ExitStack
+from flair.read_discards_tsv import ReadDiscardsWriter
 from flair.read_usage import READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_annotation, check_option_ranges, check_sample_name, precheck,
                               report_result_count,
@@ -125,8 +127,10 @@ def add_subparser(subparsers):
                         help='write the chimeric reads this run does not use, '
                              '<output>.read_discards.tsv: a row of a read, the stage that went no '
                              'further with it and why.  The counts of <output>.read_usage.tsv are '
-                             'written whatever this is; this names the reads those counts are of, '
-                             'which for a large library is a large file')
+                             'written whatever this is; this names the reads those counts are of.  '
+                             'It is a row per discarded read, which for a large library is a large '
+                             'file: run a region while investigating '
+                             '(docs/source/understanding-results.rst)')
     parser.set_defaults(entry=fusion_cmd)
 
 
@@ -612,7 +616,7 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
     # are beside the output, where a later run finds them
     run_dir = make_run_temp_dir(output, temp_dir)
     logging.info(f'temporary files in {run_dir}')
-    with keep_or_remove(run_dir, keep_intermediate):
+    with keep_or_remove(run_dir, keep_intermediate), ExitStack() as stack:
         work = run_dir + os.path.basename(output)
         transcriptome_reads = make_chimeric_bams(genome, gtf_data, annot_gtf, genome_aligned_bam, output, work,
                                                  threads, min_fragment_size, transcriptome_alignment)
@@ -622,7 +626,9 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
         # run may contain others.  A read aligned to the genome in one piece is left out, and
         # with it a fusion from a deletion between genes closer than the genome aligner's
         # maximum intron length, which aligns to the genome as one spliced read
-        usage = ReadUsage(sample=sample_name, name_reads=read_discards)
+        discards = (stack.enter_context(ReadDiscardsWriter(compressed_path(output + READ_DISCARDS_SUFFIX)))
+                    if read_discards else None)
+        usage = ReadUsage(sample=sample_name, discards=discards)
         prelim_fusions = id_chimeras(output + '.genome_aligned.chim.bam', annot, min_support, usage,
                                      max_loci=max_loci,
                                      max_dist_to_tss=max_dist_to_tss, max_partners=max_partners,
@@ -637,8 +643,6 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
         else:
             report_nofusions(output)
         usage.write(compressed_path(output + READ_USAGE_SUFFIX))
-        if read_discards:
-            usage.write_discards(compressed_path(output + READ_DISCARDS_SUFFIX))
         report_result_count('fusion', count_records(compressed_path(output + '.fusions.tsv')) - 1,
                             remedy='check that the reads are stranded and aligned with minimap2 -ax splice, or '
                             'lower --min_support')

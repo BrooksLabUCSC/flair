@@ -67,10 +67,28 @@ UNMAPPED = 'unmapped'
 ANTISENSE = 'antisense'
 CLIPPING_BEYOND_GENOMIC = 'clipping_beyond_genomic'
 EXCESS_CLIPPING = 'excess_clipping'
+NO_TRANSCRIPT_PASSED = 'no_transcript_passed'
+
+# why each of a read's alignments to a transcript was left out, which is a finer
+# granularity than the reason the read ended at: a read has one row, and these are
+# counted into its detail, since one row per alignment would not count as reads
 LARGE_INDEL = 'large_indel'
 NOT_FULL_LENGTH = 'not_full_length'
 FAILED_SPLICE_CHECK = 'failed_splice_check'
-NO_TRANSCRIPT_PASSED = 'no_transcript_passed'
+ALIGNMENT_OUTCOMES = (LARGE_INDEL, NOT_FULL_LENGTH, FAILED_SPLICE_CHECK,
+                      EXCESS_CLIPPING, ANTISENSE)
+
+
+def alignments_label(outcomes):
+    """what became of a read's alignments to transcripts, for the detail of the read's
+    own row: the outcomes counted, most of them first"""
+    if not outcomes:
+        return ''
+    total = sum(outcomes.values())
+    named = ', '.join(f'{count} {outcome}' for outcome, count in
+                      sorted(outcomes.items(), key=lambda kv: (-kv[1], kv[0])))
+    return f'{total} transcript alignment' + ('' if total == 1 else 's') + ': ' + named
+
 
 # flair transcriptome: the corrected reads grouped by junction chain and by overlap,
 # and the groups given a gene.  Counted in reads, a group being dropped with them
@@ -85,6 +103,18 @@ NOT_A_TERMINAL_EXON_FRAGMENT = 'not_a_terminal_exon_fragment'
 # an isoform for each of its end variants
 CANDIDATE_ISOFORMS = 'candidate_isoforms'
 SUPPORT_BELOW_THRESHOLD = 'support_below_threshold'
+
+# flair transcriptome: the subsets the isoform filtering removed, reconsidered once
+# the isoforms that contain them have their final support (promote_backup_subsets).
+# A subset put back was counted and named as dropped by the isoform filtering, and
+# restored states so
+BACKUP_SUBSETS = 'backup_subsets'
+RESTORED = 'restored'
+SUPERSET_REPORTED = 'superset_reported'
+
+# flair transcriptome: the reported isoforms, filtered on the support the realignment
+# counted for each of them, which is the last of the run's filters
+FINAL_SUPPORT = 'final_support'
 
 # flair fusion: the chimeric reads, those whose alignment is in pieces in more than
 # one place.  The stage counts those reads rather than every read of the input: a read
@@ -139,9 +169,12 @@ CONTAINED_OR_LOW_EXPRESSION = 'contained_or_low_expression'
 SUBSET_OF_ANOTHER_ISOFORM = 'subset_of_another_isoform'
 
 
-# the reasons that are not a read dropped: the read is counted by the stage or the
-# program these pass it to, so no discards file names it
-HANDOFF_REASONS = (REALIGNED, IN_AN_EARLIER_BATCH, COUNTED_FOR_A_FUSION)
+# the reasons that name no read.  A handoff is not a read dropped: the read is
+# counted by the stage or the program these pass it to.  superset_reported restates a
+# loss the isoform filtering counted and named already, so naming it again would name
+# one read twice
+HANDOFF_REASONS = (REALIGNED, IN_AN_EARLIER_BATCH, COUNTED_FOR_A_FUSION, RESTORED)
+UNNAMED_REASONS = HANDOFF_REASONS + (SUPERSET_REPORTED,)
 
 # what a run's table is named, after its output file name base
 READ_USAGE_SUFFIX = '.read_usage.tsv'
@@ -151,9 +184,13 @@ READ_DISCARDS_SUFFIX = '.read_discards.tsv'
 
 # the stages in the order a table lists them.  A run uses the stages of its own
 # subcommand, so these are not the stages of any one run
+# flair transcriptome filters its candidates before counting reads for what is left,
+# and flair quantify realigns the reads it could not assign from their genome
+# alignment; a run uses its own stages, so one order covers both
 STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
-               FUSION_GROUPING, BATCH_INTAKE, DIRECT_ASSIGNMENT, REALIGNMENT,
-               ISOFORM_FILTERING, COMBINING, ALLELE_GROUPING, EXPRESSION_FILTERING,
+               FUSION_GROUPING, BATCH_INTAKE, DIRECT_ASSIGNMENT, ISOFORM_FILTERING,
+               REALIGNMENT, BACKUP_SUBSETS, FINAL_SUPPORT, COMBINING,
+               ALLELE_GROUPING, EXPRESSION_FILTERING,
                *(f'{DRIMSEQ_FILTERING}_{event}' for event in DRIMSEQ_EVENT_TYPES))
 
 
@@ -161,8 +198,9 @@ STAGE_ORDER = (INTAKE, CORRECTION, GROUPING, CANDIDATE_ISOFORMS, CHIMERA_INTAKE,
 # a region
 UsageRow = namedtuple('UsageRow', ('sample', 'region', 'stage', 'reason', 'unit', 'count', 'gene'))
 
-# one row of the file naming the reads, the read and why it went no further
-DiscardRow = namedtuple('DiscardRow', ('read', 'sample', 'region', 'stage', 'reason', 'detail'))
+# one row of the file naming the reads, the read and why it went no further.  aln is
+# which alignment of the read it is, where the stage counts alignments
+DiscardRow = namedtuple('DiscardRow', ('read', 'aln', 'sample', 'region', 'stage', 'reason', 'detail'))
 
 
 def _stage_index(stage):
@@ -193,10 +231,16 @@ def ordered_rows(rows):
 def isoform_label(isoform):
     """An isoform named for a person, for the detail of a discard: its place and how
     many junctions it has.  Its name is a hash of its structure, and an isoform
-    dropped never reaches the ids a run reports, so neither names it to a reader."""
+    dropped never reaches the ids a run reports, so neither names it to a reader.
+
+    An isoform grouped by junction chain alone has no ends until they are clustered,
+    and is named by its chromosome and its junctions."""
     juncs = len(isoform.juncs)
-    return (f'{isoform.chrom}:{isoform.start}-{isoform.end}, '
-            + ('single exon' if juncs == 0 else plural_junctions(juncs)))
+    count = 'single exon' if juncs == 0 else plural_junctions(juncs)
+    if isoform.start is None or isoform.end is None:
+        where = f'{isoform.chrom}:{isoform.juncs[0].start}' if juncs else isoform.chrom
+        return f'{where}, ends not yet clustered, {count}'
+    return f'{isoform.chrom}:{isoform.start}-{isoform.end}, {count}'
 
 
 def plural_junctions(juncs):
@@ -212,33 +256,44 @@ class ReadUsage:
     """The counts of one worker, or of a whole run with no workers.  Counted under one
     sample and one region, which the rows this writes name."""
 
-    def __init__(self, sample=None, region=None, name_reads=False):
+    def __init__(self, sample=None, region=None, discards=None, item_unit=READ):
+        """discards is a ReadDiscardsWriter to name each discarded read in, or None to
+        count without naming, which keeps nothing per read.  item_unit is what the
+        stages after an intake count: reads, or alignments where a run keeps the
+        supplementary alignments and takes each of them through on its own."""
         self.sample = sample if sample is not None else ''
         self.region = region if isinstance(region, str) else region_name(region)
+        self.item_unit = item_unit
         # (stage, reason, unit, gene) -> count, in the order the run met them, which
         # is the order the rows are written in
         self._counts = {}
-        # with name_reads, a row per discarded read as well as its count, kept until
-        # the counts are written: a worker's discards are of one region's reads
-        self._discards = [] if name_reads else None
+        self._discards = discards
 
-    def count(self, stage, reason, count=1, *, unit=READ, gene=None):
+    def count(self, stage, reason, count=1, *, unit=None, gene=None):
         "add to the count of one reason in one stage; a reason that never applied is no row"
         if count:
-            self._add(stage, reason, count, unit, gene)
+            self._add(stage, reason, count, unit or self.item_unit, gene)
 
     def _add(self, stage, reason, count, unit, gene):
         key = (stage, reason, unit, gene if gene is not None else '')
         self._counts[key] = self._counts.get(key, 0) + count
 
-    def discard(self, stage, reason, read, detail='', *, unit=READ):
+    def _name(self, stage, reason, read, detail, aln):
+        """name one discarded read, where the run requested the names.  A reason that
+        passes the read on rather than dropping it names nothing: the read is counted
+        by the stage or the program it goes to."""
+        if self._discards is not None and reason not in UNNAMED_REASONS:
+            self._discards.writeRow(DiscardRow(read, aln, self.sample, self.region,
+                                               stage, reason, str(detail)))
+
+    def discard(self, stage, reason, read, detail='', *, unit=None, aln=''):
         """One read a stage went no further with: counted, and named in the discards
         file where the run requested one.  The read is named once, for the reason it
         ended at.  An intake stage counts the alignment rather than the read, since
-        the read may be counted through another of its alignments."""
-        self._add(stage, reason, 1, unit, None)
-        if self._discards is not None:
-            self._discards.append(DiscardRow(read, self.sample, self.region, stage, reason, str(detail)))
+        the read may be counted through another of its alignments, and aln states which
+        alignment the row is of."""
+        self._add(stage, reason, 1, unit or self.item_unit, None)
+        self._name(stage, reason, read, detail, aln)
 
     def discard_reads(self, stage, reason, read_names, detail=''):
         """Several reads a stage went no further with at once, such as the reads of a
@@ -246,34 +301,40 @@ class ReadUsage:
         read_names = list(read_names)
         if not read_names:  # a reason that never applied is no row, as in count
             return
-        self._add(stage, reason, len(read_names), READ, None)
-        if self._discards is not None:
-            self._discards.extend(DiscardRow(name, self.sample, self.region, stage, reason, str(detail))
-                                  for name in read_names)
+        self._add(stage, reason, len(read_names), self.item_unit, None)
+        for name in read_names:
+            self._name(stage, reason, name, detail, '')
 
-    def discards(self):
-        "the discarded reads named, in the order they were discarded"
-        return list(self._discards) if self._discards is not None else []
+    def discard_count(self, stage, reason, count, names=None, detail=''):
+        """Several a stage went no further with, counted together, and named one by one
+        where the run requested the names.  names is called only then, for a caller
+        whose names cost something to collect."""
+        if not count:
+            return
+        self._add(stage, reason, count, self.item_unit, None)
+        if self._discards is not None and names is not None:
+            for name in names():
+                self._name(stage, reason, name, detail, '')
 
     def add_discards(self, rows):
-        "discards named elsewhere, such as by a child program, kept with this one's"
+        "discards named by a child program, written with this one's sample and region"
         if self._discards is not None:
-            self._discards.extend(DiscardRow(row.read, self.sample, self.region,
-                                             row.stage, row.reason, row.detail)
-                                  for row in rows)
+            for row in rows:
+                self._discards.writeRow(DiscardRow(row.read, row.aln, self.sample, self.region,
+                                                   row.stage, row.reason, row.detail))
 
     def names_reads(self):
         "whether this one names the reads it discards as well as counting them"
         return self._discards is not None
 
-    def entered(self, stage, count, *, unit=READ):
+    def entered(self, stage, count, *, unit=None):
         """what a stage was given, counted in the unit the stage is about.  A row even
         at zero, so that a stage which ran states both of its ends"""
-        self._add(stage, ENTERED, count, unit, None)
+        self._add(stage, ENTERED, count, unit or self.item_unit, None)
 
-    def left(self, stage, count, *, unit=READ):
+    def left(self, stage, count, *, unit=None):
         "what a stage passed on, in the same unit as what entered it, a row even at zero"
-        self._add(stage, LEFT, count, unit, None)
+        self._add(stage, LEFT, count, unit or self.item_unit, None)
 
     def discarded(self, stage, reason, isoform):
         """an isoform a stage dropped, and the reads it contained, which the run
@@ -295,6 +356,12 @@ class ReadUsage:
         for row in ReadUsageReader(read_usage_tsv):
             self.count(row.stage, row.reason, row.count, unit=row.unit, gene=row.gene or None)
 
+    def reasons_counted(self, stage, unit=None):
+        "how many a stage counted under its reasons, apart from its entered and left"
+        unit = unit or self.item_unit
+        return sum(count for (a_stage, reason, a_unit, _), count in self._counts.items()
+                   if a_stage == stage and a_unit == unit and reason not in (ENTERED, LEFT))
+
     def rows(self):
         """the counts as rows, the stages in the order of STAGE_ORDER and each stage's
         rows from what entered it, through its reasons, to what left it"""
@@ -304,12 +371,6 @@ class ReadUsage:
     def write(self, read_usage_tsv, *, write_header=True):
         with ReadUsageWriter(read_usage_tsv, writeHeader=write_header) as writer:
             for row in self.rows():
-                writer.writeRow(row)
-
-    def write_discards(self, read_discards_tsv, *, write_header=True):
-        "the discarded reads named, for a run that requested them"
-        with ReadDiscardsWriter(read_discards_tsv, writeHeader=write_header) as writer:
-            for row in self.discards():
                 writer.writeRow(row)
 
 
@@ -345,8 +406,8 @@ def combine_discard_files(read_discards_tsv, read_discards_tsvs, missing_ok=Fals
     with ReadDiscardsWriter(read_discards_tsv) as writer:
         for path in present:
             for row in ReadDiscardsReader(path):
-                writer.writeRow(DiscardRow(row.read, row.sample, row.region, row.stage,
-                                           row.reason, row.detail))
+                writer.writeRow(DiscardRow(row.read, row.aln, row.sample, row.region,
+                                           row.stage, row.reason, row.detail))
 
 
 def write_usage_rows(read_usage_tsv, rows):

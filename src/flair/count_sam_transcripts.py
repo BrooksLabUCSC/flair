@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import collections
 import logging
 import re
 import sys
@@ -15,6 +16,7 @@ import pysam
 from flair import FlairError, FlairInputDataError
 from flair.isoform_data import cigar_clipping
 from flair import read_usage
+from flair.read_discards_tsv import ReadDiscardsWriter
 from flair.read_ends_tsv import ReadEndsWriter
 from flair.read_usage import ReadUsage
 from flair.read_map_tsv import ReadMapWriter
@@ -534,7 +536,7 @@ def _end_dist(end_info):
     return inf if end_info[2] is None else end_info[2]
 
 
-def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, rname,
+def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, outcomes,
                                      no_extra_clipping=False):
     """The transcripts the read is counted for, or None and the reason it is counted
     for none (read_usage)"""
@@ -564,7 +566,7 @@ def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_
             if (t[-2][3] <= clipping_min[0] + 5 or _end_dist(t[-2]) <= 5) and (t[-1][3] <= clipping_min[1] + 5 or _end_dist(t[-1]) <= 5):
                 passes_end_qual.append(t)
             else:
-                logging.debug(f"{rname} transcript alignment dropped: excess soft-clipping: {t[-3]}")
+                outcomes[read_usage.EXCESS_CLIPPING] += 1
         # sort by end distance, for each end is distance to transcript end plus soft
         # clipping, then by transcript name, so of tied transcripts, such as paralogs,
         # the same one is selected for every read, whatever order minimap2 reported them in
@@ -574,12 +576,16 @@ def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_
     else:
         return None, read_usage.EXCESS_CLIPPING
 
-def filter_transcript_by_align_issue(passing_transcripts, rname, tname, indel_detected, exoninfo, thist,
+def filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel_detected, exoninfo, thist,
                                      coveredpos, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
                                      fusion_breakpoints, trust_ends, genomicclipping, soft_clipping_buffer,
                                      query_clipping, matchvals, gtstrand, output_endpos, no_extra_clipping=False):
+    """One alignment of a read to one transcript, added to passing_transcripts where
+    it qualifies.  Where it does not, what left it out is counted into outcomes, the
+    read's own: a read has one row of the discards file, and what became of each of
+    its alignments is the detail of that row (read_usage.alignments_label)."""
     if indel_detected:
-        logging.debug(f"{rname} transcript alignment dropped: indel detected: {tname}")
+        outcomes[read_usage.LARGE_INDEL] += 1
     else:
         splice_divergence = check_stringent_and_splice(exoninfo, thist.name, coveredpos, thist.tlen, blockstarts, blocksizes,
                                                        thist.startpos, tendpos, info.transcript_to_bp_ss_index,
@@ -606,19 +612,19 @@ def filter_transcript_by_align_issue(passing_transcripts, rname, tname, indel_de
                 # junctions, which calc_final_iso_support relies on.  The end checks
                 # should ensure it; this keeps a gap in them from reaching there
                 if stringent and len(exoninfo) > 1 and covered_sj != len(exoninfo) - 1:
-                    logging.debug(f"{rname} transcript alignment dropped: not full length: {tname}")
+                    outcomes[read_usage.NOT_FULL_LENGTH] += 1
                     return
                 passing_transcripts.append([splice_divergence, -1 * thist.alignscore, -1 * sum(matchvals), -1 * covered_sj, sum(query_clipping), thist.tlen, tname, left_end_info, right_end_info])
             else:
-                logging.debug(f"{rname} transcript alignment dropped: excess soft clipping ({query_clipping}): {tname}")
+                outcomes[read_usage.EXCESS_CLIPPING] += 1
         else:
-            logging.debug(f"{rname} transcript alignment dropped: failed stringent/splice check: {tname}")
+            outcomes[read_usage.FAILED_SPLICE_CHECK] += 1
 
 
 def get_best_transcript(tinfo, info, genomicclipping,
                         *, stringent, check_splice, fusion_breakpoints, allow_UTR_indels,
                         trimmedreads, soft_clipping_buffer, output_endpos,
-                        trust_ends, rname, no_extra_clipping=False):
+                        trust_ends, outcomes, no_extra_clipping=False):
     """Given all transcript alignments for a single read, apply the filtering checks
     and return the single best assignment, with None as the reason, or None and the
     reason the read is counted for no transcript (read_usage).  Of
@@ -652,7 +658,7 @@ def get_best_transcript(tinfo, info, genomicclipping,
         if genomicclipping:
             query_clipping = [query_clipping[x] - genomicclipping[x] for x in range(2)]
 
-        filter_transcript_by_align_issue(passing_transcripts, rname, tname, indel_detected, exoninfo, thist,
+        filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel_detected, exoninfo, thist,
                                          coveredpos, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
                                          fusion_breakpoints, trust_ends, genomicclipping, soft_clipping_buffer,
                                          query_clipping, matchvals, gtstrand, output_endpos, no_extra_clipping)
@@ -674,8 +680,8 @@ def get_best_transcript(tinfo, info, genomicclipping,
                 passing_transcripts.sort(key=lambda x: (x[1], x[2], x[3], x[4], x[5], x[6]))
             return [passing_transcripts[0][-3:], ], None
         else:
-            return return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, rname,
-                                                    no_extra_clipping=no_extra_clipping)
+            return return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer,
+                                                    outcomes, no_extra_clipping=no_extra_clipping)
     else:
         return None, read_usage.NO_TRANSCRIPT_PASSED
 
@@ -723,13 +729,15 @@ def _read_alignment(read, samfile):
                   samfile.get_reference_length(read.reference_name), alignscore, mdtag)
 
 
-def _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options, usage):
+def _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options,
+                 usage, outcomes):
     """the transcripts a finished read is counted for, added to transcript_to_reads,
     counting into usage, a ReadUsage, the reason for a read counted for none"""
     clipping = readstoclipping.get(rname)
-    assignedts, reason = get_best_transcript(curr_transcripts, info, clipping, rname=rname, **assign_options)
+    assignedts, reason = get_best_transcript(curr_transcripts, info, clipping, outcomes=outcomes, **assign_options)
     if not assignedts:
-        usage.discard(read_usage.REALIGNMENT, reason, rname)
+        usage.discard(read_usage.REALIGNMENT, reason, rname,
+                      detail=read_usage.alignments_label(outcomes))
     else:
         for assignedt, gtstart, gtend in assignedts:
             transcript_to_reads.setdefault(assignedt, []).append((rname, gtstart, gtend))
@@ -760,26 +768,33 @@ def parse_sam(sam, info, readstoclipping, usage,
     finished = set()
     curr_transcripts = {}
     transcript_to_reads = {}
+    # what became of this read's alignments, counted for its own row and cleared with
+    # it, so nothing is held beyond the read in hand
+    outcomes = collections.Counter()
     samfile = pysam.AlignmentFile(sam, 'r')
 
     for read in samfile:
         if not read.is_mapped:
             usage.discard(read_usage.REALIGNMENT, read_usage.UNMAPPED, read.query_name)
-        elif stranded and read.is_reverse:
-            logging.debug(f"alignment dropped: antisense to {read.reference_name}: {read.query_name}")
+            continue
+        readname = read.query_name
+        if lastread and readname != lastread:
+            _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads,
+                         assign_options, usage, outcomes)
+            curr_transcripts, outcomes = {}, collections.Counter()
+            finished.add(lastread)
+            if readname in finished:
+                raise repeated_read_id_error(readname)
+        lastread = readname
+        if stranded and read.is_reverse:
+            # an alignment to the reverse complement of the transcript, counted into
+            # the read's own row rather than reported per alignment
+            outcomes[read_usage.ANTISENSE] += 1
         else:
-            readname = read.query_name
-            if lastread and readname != lastread:
-                _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads,
-                             assign_options, usage)
-                curr_transcripts = {}
-                finished.add(lastread)
-                if readname in finished:
-                    raise repeated_read_id_error(readname)
             curr_transcripts[read.reference_name] = _read_alignment(read, samfile)
-            lastread = readname
     if lastread:
-        _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options, usage)
+        _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads,
+                     assign_options, usage, outcomes)
 
     return transcript_to_reads
 
@@ -877,14 +892,16 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
 def main():
     args = parse_args()
     configure_logging()
-    with cli.ErrorHandler():
+    with cli.ErrorHandler(), ExitStack() as stack:
         # inside the handler, so an input error is reported as one line rather than
         # as a traceback inside the diagnostics of the pipeline that runs this
         check_args(args)
         info = read_isoforms_bed(isoforms=args.isoforms, fusion_breakpoints=args.fusion_breakpoints,
                                  unique_bound=args.unique_bound, transcript_fasta=args.transcript_fasta)
         readstoclipping = read_clipping(args.trimmedreads) if args.trimmedreads else {}
-        usage = ReadUsage(name_reads=args.read_discards is not None)
+        # written as each read is finished, so a run holds no row
+        discards = stack.enter_context(ReadDiscardsWriter(args.read_discards)) if args.read_discards else None
+        usage = ReadUsage(discards=discards)
         transcript_to_reads = parse_sam(args.sam, info, readstoclipping, usage,
                                         stringent=args.stringent, check_splice=args.check_splice,
                                         fusion_breakpoints=args.fusion_breakpoints,
@@ -897,8 +914,6 @@ def main():
         write_output(args, transcript_to_reads)
         if args.read_usage:
             usage.write(args.read_usage)
-        if args.read_discards:
-            usage.write_discards(args.read_discards)
 
 
 if __name__ == '__main__':

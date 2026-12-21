@@ -12,7 +12,7 @@ from flair import FlairInputDataError
 from flair.counts_matrix_tsv import CountsRow, write_counts_matrix
 from flair import read_usage
 from flair.read_map_tsv import ReadMapReader, ReadMapWriter, check_read_ids_unique
-from flair.read_discards_tsv import ReadDiscardsReader, ReadDiscardsWriter
+from flair.read_discards_tsv import ReadDiscardsReader, ReadDiscardsWriter, alignment_kind
 from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
                               combine_discard_files, combine_usage_files, write_usage_rows)
 from flair.read_usage_tsv import ReadUsageWriter
@@ -88,7 +88,9 @@ def add_subparser(subparsers):
                         help='write the reads this run does not count, <output>.read_discards.tsv: a '
                              'row of a read, the stage that went no further with it and why.  The '
                              'counts of <output>.read_usage.tsv are written whatever this is; this '
-                             'names the reads those counts are of, which for a large library is a large file')
+                             'names the reads those counts are of.  It is a row per discarded read, which for a '
+                             'large library is a large file: run a region while investigating '
+                             '(docs/source/understanding-results.rst)')
     parser.add_argument('--generate_map', action='store_true',
                         help="write each sample's reads by isoform, <output>.isoforms.<sample id>.read.map.tsv: a row of "
                              'an isoform and its reads, comma-separated, under a header')
@@ -398,17 +400,20 @@ def _batch_intake_reason(read, loci, prev_end, fusion_reads):
     counts a primary alignment with a sequence, over the batch's loci, past the
     previous batch's end so that a read in both is counted once, and not one already
     counted for a fusion.  The first reason that applies is the one returned, the
-    tests after it never reached."""
-    if prev_end is not None and read.reference_start < prev_end:
-        return read_usage.IN_AN_EARLIER_BATCH
-    if not _overlaps_loci(loci, read.reference_start, read.reference_end):
-        return read_usage.OVER_NO_ISOFORM
+    tests after it never reached, so the reasons that are a real loss are tested
+    before the two that pass the alignment to another batch or to the fusions."""
     if read.is_secondary:
         return read_usage.SECONDARY_ALIGNMENT
     if read.is_supplementary:
         return read_usage.SUPPLEMENTARY_ALIGNMENT
     if read.query_sequence is None:
         return read_usage.NO_SEQUENCE
+    if not _overlaps_loci(loci, read.reference_start, read.reference_end):
+        return read_usage.OVER_NO_ISOFORM
+    # the handoffs last: an alignment another batch or the fusion counting takes is
+    # not counted here, and one that is no use to either is the real loss
+    if prev_end is not None and read.reference_start < prev_end:
+        return read_usage.IN_AN_EARLIER_BATCH
     if read.query_name in fusion_reads:
         return read_usage.COUNTED_FOR_A_FUSION
     return None
@@ -453,7 +458,7 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
             reason = _batch_intake_reason(read, loci, prev_end, fusion_reads)
             if reason is not None:
                 usage.discard(read_usage.BATCH_INTAKE, reason, read.query_name,
-                              unit=read_usage.ALIGNMENT)
+                              unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
             else:
                 num_intake += 1
                 if not read_introns(read):
@@ -535,11 +540,15 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
     region = f"{batch['chrom']}:{batch['start']}-{batch['end']}"
     usages = []
     try:
-        with GenomeFasta(genome_file) as genome:
+        with ExitStack() as files:
+            # one file for the batch, written as the reads are read rather than kept
+            discards = (files.enter_context(ReadDiscardsWriter(batch_discards_path(temp_dir, batch)))
+                        if read_discards else None)
+            genome = files.enter_context(GenomeFasta(genome_file))
             has_reference = write_batch_reference(batch_beds, genome, temp_prefix)
             for i, (sample, group, sample_batch, bamfile) in enumerate(sample_data):
                 prefix = temp_prefix + sample
-                usage = ReadUsage(sample=sample, region=region, name_reads=read_discards)
+                usage = ReadUsage(sample=sample, region=region, discards=discards)
                 usages.append(usage)
                 with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
                     direct, num_realign, num_intake = batch_reads(
@@ -553,6 +562,12 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
                 logging.debug(f"{batch['chrom']}:{batch['start']} {sample}: "
                               f"{sum(len(r) for r in direct.values())} reads assigned without realignment, "
                               f"{num_realign} realigned")
+                usage.entered(read_usage.REALIGNMENT, num_realign)
+                if num_realign > 0 and not has_reference:
+                    # nothing to realign to: the reads passed on are counted for no
+                    # isoform rather than leaving the table with no stage
+                    usage.count(read_usage.REALIGNMENT, read_usage.NO_TRANSCRIPT_PASSED, num_realign)
+                    usage.left(read_usage.REALIGNMENT, 0)
                 if num_realign > 0 and has_reference:
                     # a read counts for an isoform it is full-length for, covering all its junctions
                     # and into its first and last exons.  Without unique sequence bounds, a read
@@ -581,7 +596,6 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
                             read_usage_tsv=realign_usage,
                             read_discards_tsv=realign_discards,
                         )
-                    usage.entered(read_usage.REALIGNMENT, num_realign)
                     usage.add_usage_file(realign_usage)
                     if read_discards:
                         usage.add_discards(ReadDiscardsReader(realign_discards))
@@ -590,8 +604,6 @@ def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_end
                 results.append(assigned)
     finally:
         _write_batch_usage(batch_usage_path(temp_dir, batch), usages)
-        if read_discards:
-            _write_batch_discards(batch_discards_path(temp_dir, batch), usages)
         if not keep_intermediate:
             shutil.rmtree(temp_prefix, ignore_errors=True)
     return results
@@ -604,13 +616,6 @@ def _write_batch_usage(path, usages):
             for row in usage.rows():
                 writer.writeRow(row)
 
-
-def _write_batch_discards(path, usages):
-    "and one naming the reads, a sample's after the one before it"
-    with ReadDiscardsWriter(path) as writer:
-        for usage in usages:
-            for row in usage.discards():
-                writer.writeRow(row)
 
 def fused_transcript(pieces, genome):
     """A fusion isoform's transcript, its pieces' exons in pos_in_fusion order, each
@@ -685,45 +690,56 @@ def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_en
     temp_prefix = temp_dir + 'fusions/'
     os.makedirs(temp_prefix)
     try:
-        with GenomeFasta(genome_file) as genome:
-            write_fusion_reference(fusions, genome, temp_prefix)
-        for sample, group, sample_batch, bamfile in sample_data:
-            prefix = temp_prefix + sample
-            assigned = {}
-            with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
-                num_reads = fusion_candidate_reads(bam_file, fusions, prefix + '.reads.fasta',
-                                                   prefix + '.reads.genomicclipping.tsv')
-            logging.info(f'{sample}: {num_reads} chimeric reads realigned to {len(fusions)} fusion isoforms')
-            # no region: these reads are counted for the fusion isoforms, which are of
-            # two loci.  The rows are the sample's, beside its batches' own
-            usage = ReadUsage(sample=sample, name_reads=read_discards)
-            usages.append(usage)
-            usage.entered(read_usage.REALIGNMENT, num_reads)
-            if num_reads > 0:
-                run_count_sam_transcripts(
-                    mm2_cmd=['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', '-t', str(threads),
-                             temp_prefix + 'fusions.fa', prefix + '.reads.fasta'],
-                    output=prefix + '.isoforms.counts.tsv',
-                    trimmedreads=prefix + '.reads.genomicclipping.tsv',
-                    generate_map=prefix + '.isoforms.read.map.tsv',
-                    stringent=True,
-                    allow_UTR_indels=True,
-                    transcript_fasta=temp_prefix + 'fusions.fa',
-                    check_splice=True,
-                    isoforms=temp_prefix + 'fusions.bed',
-                    trust_ends=trust_ends,
-                    read_usage_tsv=prefix + '.realign.read_usage.tsv',
-                )
-                usage.add_usage_file(prefix + '.realign.read_usage.tsv')
-                usage.left(read_usage.REALIGNMENT,
-                           read_count_sam_results(prefix + '.isoforms.counts.tsv',
-                                                  prefix + '.isoforms.read.map.tsv', assigned))
-            counted.append(frozenset(read for reads in assigned.values() for read in reads))
-            results.append(assigned if generate_map else {name: len(reads) for name, reads in assigned.items()})
+        with ExitStack() as files:
+            discards = (files.enter_context(ReadDiscardsWriter(fusions_discards_path(temp_dir)))
+                        if read_discards else None)
+            with GenomeFasta(genome_file) as genome:
+                write_fusion_reference(fusions, genome, temp_prefix)
+            for sample, group, sample_batch, bamfile in sample_data:
+                prefix = temp_prefix + sample
+                assigned = {}
+                with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
+                    num_reads = fusion_candidate_reads(bam_file, fusions, prefix + '.reads.fasta',
+                                                       prefix + '.reads.genomicclipping.tsv')
+                logging.info(f'{sample}: {num_reads} chimeric reads realigned to {len(fusions)} fusion isoforms')
+                # no region: these reads are counted for the fusion isoforms, which are of
+                # two loci.  The rows are the sample's, beside its batches' own
+                usage = ReadUsage(sample=sample, discards=discards)
+                usages.append(usage)
+                # the chimeric reads are this run's reads too: without them the
+                # summary line divides by fewer reads than it counted
+                count_reads_read(num_reads)
+                usage.entered(read_usage.REALIGNMENT, num_reads)
+                counted_reads = 0
+                if num_reads > 0:
+                    realign_discards = prefix + '.realign.read_discards.tsv' if read_discards else None
+                    run_count_sam_transcripts(
+                        mm2_cmd=['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', '-t', str(threads),
+                                 temp_prefix + 'fusions.fa', prefix + '.reads.fasta'],
+                        output=prefix + '.isoforms.counts.tsv',
+                        trimmedreads=prefix + '.reads.genomicclipping.tsv',
+                        generate_map=prefix + '.isoforms.read.map.tsv',
+                        stringent=True,
+                        allow_UTR_indels=True,
+                        transcript_fasta=temp_prefix + 'fusions.fa',
+                        check_splice=True,
+                        isoforms=temp_prefix + 'fusions.bed',
+                        trust_ends=trust_ends,
+                        read_usage_tsv=prefix + '.realign.read_usage.tsv',
+                        read_discards_tsv=realign_discards,
+                    )
+                    usage.add_usage_file(prefix + '.realign.read_usage.tsv')
+                    if realign_discards is not None:
+                        usage.add_discards(ReadDiscardsReader(realign_discards))
+                    counted_reads = read_count_sam_results(prefix + '.isoforms.counts.tsv',
+                                                           prefix + '.isoforms.read.map.tsv', assigned)
+                # both ends whether or not the sample had a chimeric read, as every
+                # stage that ran states both
+                usage.left(read_usage.REALIGNMENT, counted_reads)
+                counted.append(frozenset(read for reads in assigned.values() for read in reads))
+                results.append(assigned if generate_map else {name: len(reads) for name, reads in assigned.items()})
     finally:
         _write_batch_usage(fusions_usage_path(temp_dir), usages)
-        if read_discards:
-            _write_batch_discards(fusions_discards_path(temp_dir), usages)
         if not keep_intermediate:
             shutil.rmtree(temp_prefix, ignore_errors=True)
     return results, counted

@@ -121,5 +121,7 @@ def filter_correct_group_reads(*, bam_file, region, read_to_annot_transcript,
                                                usage=usage)
     usage.entered(read_usage.INTAKE, fetched, unit=read_usage.ALIGNMENT)
     usage.left(read_usage.INTAKE, corrected, unit=read_usage.ALIGNMENT)
+    # item_unit, since with --keep_supplementary each alignment of a split read is
+    # corrected and grouped on its own and the stages after this count alignments
     usage.entered(read_usage.CORRECTION, corrected)
     usage.left(read_usage.CORRECTION, grouped)

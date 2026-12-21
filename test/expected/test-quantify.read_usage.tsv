@@ -138,6 +138,7 @@ B1	chr20:35542063-35557634	batch_intake	entered	alignment	6
 B1	chr20:35542063-35557634	batch_intake	left	alignment	6	
 B1	chr20:35542063-35557634	direct_assignment	entered	read	6	
 B1	chr20:35542063-35557634	direct_assignment	left	read	6	
+B1	chr20:35542063-35557634	realignment	entered	read	0	
 B2	chr20:35542063-35557634	batch_intake	entered	alignment	3	
 B2	chr20:35542063-35557634	batch_intake	left	alignment	3	
 B2	chr20:35542063-35557634	direct_assignment	entered	read	3	

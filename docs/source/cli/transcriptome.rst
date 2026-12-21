@@ -159,7 +159,7 @@
 
 .. option:: --read_discards
 
-   write the reads this run does not use, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of, which for a large library is a large file
+   write the reads this run does not use, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of. It is a row per discarded read, which for a large library is a large file: run a region while investigating (docs/source/understanding-results.rst)
 
 .. rubric:: required named arguments
 

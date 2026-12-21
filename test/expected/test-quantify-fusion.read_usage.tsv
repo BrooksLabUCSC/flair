@@ -121,34 +121,42 @@ fusion	chr17:32186476-64506289	batch_intake	entered	alignment	0
 fusion	chr17:32186476-64506289	batch_intake	left	alignment	0	
 fusion	chr17:32186476-64506289	direct_assignment	entered	read	0	
 fusion	chr17:32186476-64506289	direct_assignment	left	read	0	
+fusion	chr17:32186476-64506289	realignment	entered	read	0	
 A1	chr20:32186476-32189823	batch_intake	entered	alignment	0	
 A1	chr20:32186476-32189823	batch_intake	left	alignment	0	
 A1	chr20:32186476-32189823	direct_assignment	entered	read	0	
 A1	chr20:32186476-32189823	direct_assignment	left	read	0	
+A1	chr20:32186476-32189823	realignment	entered	read	0	
 A2	chr20:32186476-32189823	batch_intake	entered	alignment	0	
 A2	chr20:32186476-32189823	batch_intake	left	alignment	0	
 A2	chr20:32186476-32189823	direct_assignment	entered	read	0	
 A2	chr20:32186476-32189823	direct_assignment	left	read	0	
+A2	chr20:32186476-32189823	realignment	entered	read	0	
 A3	chr20:32186476-32189823	batch_intake	entered	alignment	0	
 A3	chr20:32186476-32189823	batch_intake	left	alignment	0	
 A3	chr20:32186476-32189823	direct_assignment	entered	read	0	
 A3	chr20:32186476-32189823	direct_assignment	left	read	0	
+A3	chr20:32186476-32189823	realignment	entered	read	0	
 B1	chr20:32186476-32189823	batch_intake	entered	alignment	0	
 B1	chr20:32186476-32189823	batch_intake	left	alignment	0	
 B1	chr20:32186476-32189823	direct_assignment	entered	read	0	
 B1	chr20:32186476-32189823	direct_assignment	left	read	0	
+B1	chr20:32186476-32189823	realignment	entered	read	0	
 B2	chr20:32186476-32189823	batch_intake	entered	alignment	0	
 B2	chr20:32186476-32189823	batch_intake	left	alignment	0	
 B2	chr20:32186476-32189823	direct_assignment	entered	read	0	
 B2	chr20:32186476-32189823	direct_assignment	left	read	0	
+B2	chr20:32186476-32189823	realignment	entered	read	0	
 B3	chr20:32186476-32189823	batch_intake	entered	alignment	0	
 B3	chr20:32186476-32189823	batch_intake	left	alignment	0	
 B3	chr20:32186476-32189823	direct_assignment	entered	read	0	
 B3	chr20:32186476-32189823	direct_assignment	left	read	0	
+B3	chr20:32186476-32189823	realignment	entered	read	0	
 fusion	chr20:32186476-32189823	batch_intake	entered	alignment	0	
 fusion	chr20:32186476-32189823	batch_intake	left	alignment	0	
 fusion	chr20:32186476-32189823	direct_assignment	entered	read	0	
 fusion	chr20:32186476-32189823	direct_assignment	left	read	0	
+fusion	chr20:32186476-32189823	realignment	entered	read	0	
 A1	chr20:35542063-35557634	batch_intake	entered	alignment	14	
 A1	chr20:35542063-35557634	batch_intake	left	alignment	14	
 A1	chr20:35542063-35557634	direct_assignment	entered	read	14	
@@ -177,6 +185,7 @@ B1	chr20:35542063-35557634	batch_intake	entered	alignment	6
 B1	chr20:35542063-35557634	batch_intake	left	alignment	6	
 B1	chr20:35542063-35557634	direct_assignment	entered	read	6	
 B1	chr20:35542063-35557634	direct_assignment	left	read	6	
+B1	chr20:35542063-35557634	realignment	entered	read	0	
 B2	chr20:35542063-35557634	batch_intake	entered	alignment	3	
 B2	chr20:35542063-35557634	batch_intake	left	alignment	3	
 B2	chr20:35542063-35557634	direct_assignment	entered	read	3	
@@ -216,6 +225,7 @@ B1		realignment	entered	read	3
 B1		realignment	no_transcript_passed	read	3	
 B1		realignment	left	read	0	
 B2		realignment	entered	read	0	
+B2		realignment	left	read	0	
 B3		realignment	entered	read	1	
 B3		realignment	no_transcript_passed	read	1	
 B3		realignment	left	read	0	

@@ -9,7 +9,8 @@ from flair.read_usage import (ReadUsage, UsageRow, combine_usage_files, region_n
                               write_usage_rows, ENTERED, LEFT, INTAKE, CORRECTION,
                               ISOFORM_FILTERING, LOW_QUALITY, OUTSIDE_REGION,
                               JUNCTION_CORRECTION_FAILED, SUPPORT_BELOW_THRESHOLD,
-                              HANDOFF_REASONS, READ, ISOFORM)
+                              UNNAMED_REASONS, READ, ISOFORM, ALIGNMENT,
+                              DIRECT_ASSIGNMENT, REALIGNED, NO_SINGLE_EXON_ISOFORM)
 from flair.read_discards_tsv import ReadDiscardsReader
 from flair.read_usage_tsv import COLUMNS, ReadUsageReader
 from flair.region_spec import SeqRange
@@ -168,20 +169,21 @@ def test_every_stage_of_a_run_closes(table):
 # for the reason it ended at, so its rows of a stage and reason count the same
 
 def _discard_counts(path):
-    "(stage, reason) -> rows, and each row's read in the place it was discarded"
+    "(stage, reason) -> rows, and each row's read in the stage that discarded it"
     counts, named = {}, []
     for row in ReadDiscardsReader(path):
         counts[(row.stage, row.reason)] = counts.get((row.stage, row.reason), 0) + 1
-        named.append((row.read, row.sample, row.region))
+        named.append((row.read, row.sample, row.region, row.stage))
     return counts, named
 
 
 def _read_unit_counts(path):
     """(stage, reason) -> the reads counted, of the reasons rather than the stage ends,
-    and not of a reason that passes the read to the next stage rather than dropping it"""
+    and not of a reason that names no read: one that passes the read to the next
+    stage, or that restates a loss an earlier stage named"""
     counts = {}
     for row in ReadUsageReader(path):
-        if row.unit == READ and row.reason not in (ENTERED, LEFT) + HANDOFF_REASONS:
+        if row.unit == READ and row.reason not in (ENTERED, LEFT) + UNNAMED_REASONS:
             key = (row.stage, row.reason)
             counts[key] = counts.get(key, 0) + row.count
     return counts
@@ -194,23 +196,37 @@ def test_the_named_reads_count_the_same_as_the_counts(run):
     discards, named = _discard_counts(os.path.join(here, f'expected/{run}.read_discards.tsv'))
     counted = _read_unit_counts(os.path.join(here, f'expected/{run}.read_usage.tsv'))
     assert discards == counted
-    # a read of two samples or two regions is discarded in each, so a name can repeat;
-    # a read named twice in one of them would be a read counted twice
+    # one row per read per stage.  A name repeats across samples and regions, and
+    # across stages: a read whose junction correction failed is still given to the
+    # realignment, so it can be discarded by both.  Twice in one stage would be a
+    # read counted twice
     assert len(set(named)) == len(named)
 
 
+class _Rows:
+    "a discards writer that keeps the rows, for the tests"
+
+    def __init__(self):
+        self.rows = []
+
+    def writeRow(self, row):  # noqa: N802  the writer interface
+        self.rows.append(row)
+
+
 def test_discarding_no_reads_is_not_a_row():
-    usage = ReadUsage(name_reads=True)
+    named = _Rows()
+    usage = ReadUsage(discards=named)
     usage.discard_reads(INTAKE, LOW_QUALITY, [])
-    assert (usage.rows(), usage.discards()) == ([], [])
+    assert (usage.rows(), named.rows) == ([], [])
 
 
 def test_discarded_reads_are_counted_together_and_named_one_by_one():
-    usage = ReadUsage(sample='s1', name_reads=True)
+    named = _Rows()
+    usage = ReadUsage(sample='s1', discards=named)
     usage.discard_reads(CORRECTION, JUNCTION_CORRECTION_FAILED, ['readA', 'readB'], detail='why')
     assert [(row.reason, row.unit, row.count) for row in usage.rows()] == [
         (JUNCTION_CORRECTION_FAILED, READ, 2)]
-    assert [(row.read, row.detail) for row in usage.discards()] == [('readA', 'why'), ('readB', 'why')]
+    assert [(row.read, row.detail) for row in named.rows] == [('readA', 'why'), ('readB', 'why')]
 
 
 def test_a_run_that_does_not_name_reads_still_counts_them():
@@ -218,4 +234,23 @@ def test_a_run_that_does_not_name_reads_still_counts_them():
     usage.discard(CORRECTION, JUNCTION_CORRECTION_FAILED, 'readA')
     usage.discard_reads(CORRECTION, JUNCTION_CORRECTION_FAILED, ['readB'])
     assert [row.count for row in usage.rows()] == [2]
-    assert usage.discards() == []
+    assert usage.names_reads() is False
+
+
+def test_a_reason_that_passes_the_read_on_names_no_read():
+    named = _Rows()
+    usage = ReadUsage(discards=named)
+    usage.discard(DIRECT_ASSIGNMENT, REALIGNED, 'readA')
+    usage.discard(DIRECT_ASSIGNMENT, NO_SINGLE_EXON_ISOFORM, 'readB')
+    assert [(row.reason, row.count) for row in usage.rows()] == [
+        (REALIGNED, 1), (NO_SINGLE_EXON_ISOFORM, 1)]
+    assert [row.read for row in named.rows] == ['readB']
+
+
+def test_an_intake_row_says_which_alignment_it_is():
+    named = _Rows()
+    usage = ReadUsage(discards=named)
+    usage.discard(INTAKE, LOW_QUALITY, 'readA', 'MAPQ 0 below 1', unit=ALIGNMENT, aln='s')
+    assert [(row.read, row.aln, row.detail) for row in named.rows] == [
+        ('readA', 's', 'MAPQ 0 below 1')]
+    assert [row.unit for row in usage.rows()] == [ALIGNMENT]

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import re
+from contextlib import ExitStack
 import shutil
 import pysam
 import logging
@@ -28,8 +29,9 @@ from flair.gene_identification import build_genes, _gene_span
 from flair.read_processing import generate_genomic_alignment_read_to_clipping_file
 from flair.read_correction import filter_correct_group_reads
 from flair import read_usage
-from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
-                              combine_usage_files, write_usage_rows)
+from flair.read_discards_tsv import ReadDiscardsReader, ReadDiscardsWriter
+from flair.read_usage import (ALIGNMENT, READ, READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX,
+                              ReadUsage, combine_usage_files, write_usage_rows)
 from flair.annotation_data import annot_data_from_gtf
 from flair.pycbio.hgdata.bed import BedReader
 from flair.predictProductivity import predict_productivity
@@ -42,7 +44,7 @@ from flair.output_compress import compressed_path, open_fasta_output, open_outpu
 from flair.pycbio.sys import fileOps
 from flair.terminal_exon_ends import TerminalExonEnds
 from flair.interval_index import IntervalIndex
-from flair.run_logging import count_reads_read, report_reads_used
+from flair.run_logging import count_reads_read, plural, report_reads_used
 from flair.run_checks import (check_annotation, check_option_ranges, check_sample_name, precheck, report_result_count,
                               count_records)
 
@@ -292,7 +294,9 @@ def add_subparser(subparsers):
                         help='write the reads this run does not use, <output>.read_discards.tsv: a row '
                              'of a read, the stage that went no further with it and why.  The counts '
                              'of <output>.read_usage.tsv are written whatever this is; this names the '
-                             'reads those counts are of, which for a large library is a large file')
+                             'reads those counts are of.  It is a row per discarded read, which for a large '
+                             'library is a large file: run a region while investigating '
+                             '(docs/source/understanding-results.rst)')
     parser.set_defaults(entry=transcriptome_cmd)
 
 
@@ -727,6 +731,7 @@ class CandidateIsoforms:
 
 
 def _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, usage):
+    "the end variants of one junction chain, as candidates; returns how many it built"
     if isoform.juncs != ():
         # no end groups: one isoform, whatever max_ends is; assign_final_ends splits
         # it into end variants
@@ -751,10 +756,11 @@ def _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, u
         usage.discard_reads(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD,
                             (read.name for variant in these_firstpass for read in variant.reads),
                             detail=f'{num_reads} reads of the chain, below {support}')
-        return
+        return len(these_firstpass)
     for variant in these_firstpass:
         candidates.add(variant)
         convert_to_bed12(variant).write(iso_fh)
+    return len(these_firstpass)
 
 
 def correct_se_strand_polyA(read_group, se_support):
@@ -913,15 +919,20 @@ def process_juncs_to_firstpass_isos(args, temp_prefix, sj_to_ends, annots, regio
     usage.left(read_usage.GROUPING, grouped_reads)
 
     # a group gives an isoform for each of its end variants, so the candidates are
-    # counted in the reads they were built from rather than in groups
+    # counted in the reads they were built from as well as in the isoforms built
     usage.entered(read_usage.CANDIDATE_ISOFORMS, grouped_reads)
     candidates = CandidateIsoforms()
+    built = 0
     with open(temp_prefix + '.firstpass.unfiltered.bed', 'w') as iso_fh, \
             open(temp_prefix + '.firstpass.reallyunfiltered.bed', 'w') as iso_unfilt_fh:
         for juncs, isoform in sjc_with_overlap_groups.items():
-            _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, usage)
+            built += _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, usage)
     usage.left(read_usage.CANDIDATE_ISOFORMS,
                sum(isoform.num_reads for isoform in candidates.isoforms.values()))
+    # the isoforms built, those below support among them, so that the isoform unit
+    # closes as the read unit does
+    usage.entered(read_usage.CANDIDATE_ISOFORMS, built, unit=read_usage.ISOFORM)
+    usage.left(read_usage.CANDIDATE_ISOFORMS, len(candidates.isoforms), unit=read_usage.ISOFORM)
     return candidates
 
 ####
@@ -1489,7 +1500,8 @@ def calc_final_iso_support(read_ends_file, final_transcript_objs):
                              "error, please report it with the input that produced it")
     return iso_to_counts, gene_to_tot
 
-def promote_backup_subsets(args, removed_subsets, final_transcript_objs, iso_to_counts, gene_to_tot, ends_path):
+def promote_backup_subsets(args, removed_subsets, final_transcript_objs, iso_to_counts, gene_to_tot,
+                           ends_path, usage):
     """Report a spliced isoform the subset filter removed after all, when every
     isoform it is a subset of fails support: a fragment of a well-supported isoform
     is still removed, but one of a read through or extra exon too weak to report
@@ -1502,9 +1514,15 @@ def promote_backup_subsets(args, removed_subsets, final_transcript_objs, iso_to_
     any isoform does, rather than taking them from an isoform it is a subset of,
     which could put an annotated transcript in a readthrough gene; its reads count
     toward the gene's, as an assigned read's do.  Adds the promoted isoforms to
-    final_transcript_objs, iso_to_counts and gene_to_tot."""
+    final_transcript_objs, iso_to_counts and gene_to_tot.
+
+    The isoform filtering counted and named every one of these as dropped, so the
+    backup_subsets stage states how many came back and with how many reads."""
     if args.subset_backup_support <= 0 or not removed_subsets:
         return
+    usage.entered(read_usage.BACKUP_SUBSETS, len(removed_subsets), unit=read_usage.ISOFORM)
+    usage.entered(read_usage.BACKUP_SUBSETS, sum(subset.num_reads for subset, _, _ in removed_subsets.values()))
+    restored = []
     passing = {(isoform.strand, isoform.juncs) for name, isoform in final_transcript_objs.items()
                if isoform.juncs != () and _iso_passes_support_filter(args, name, isoform.gene_id, len(isoform.exons),
                                                                      iso_to_counts, gene_to_tot)[0]}
@@ -1515,14 +1533,33 @@ def promote_backup_subsets(args, removed_subsets, final_transcript_objs, iso_to_
                                                         key=lambda item: -len(item[1][0].juncs)):
         if not ((subset.strand, subset.juncs) in passing
                 or any((s.strand, s.juncs) in passing for s in supersets)):
-            _promote_subset(args, name, subset, unique_seq, assigned, passing, final_transcript_objs,
-                            iso_to_counts, gene_to_tot)
+            promoted = _promote_subset(args, name, subset, unique_seq, assigned, passing, final_transcript_objs,
+                                       iso_to_counts, gene_to_tot)
+            if promoted is not None:
+                restored.append(promoted)
+    _count_backup_subsets(usage, removed_subsets, restored)
+
+
+def _count_backup_subsets(usage, removed_subsets, restored):
+    "the subsets put back, counted apart from the isoform filtering that dropped them"
+    reads = sum(iso.num_reads for iso in restored)
+    usage.count(read_usage.BACKUP_SUBSETS, read_usage.RESTORED, len(restored), unit=read_usage.ISOFORM)
+    usage.count(read_usage.BACKUP_SUBSETS, read_usage.RESTORED, reads)
+    usage.count(read_usage.BACKUP_SUBSETS, read_usage.SUPERSET_REPORTED,
+                len(removed_subsets) - len(restored), unit=read_usage.ISOFORM)
+    usage.count(read_usage.BACKUP_SUBSETS, read_usage.SUPERSET_REPORTED,
+                sum(subset.num_reads for subset, _, _ in removed_subsets.values()) - reads)
+    # a subset put back leaves this stage as a reported isoform; one that stays
+    # dropped was already counted by the isoform filtering
+    usage.left(read_usage.BACKUP_SUBSETS, len(restored), unit=read_usage.ISOFORM)
+    usage.left(read_usage.BACKUP_SUBSETS, reads)
 
 
 def _promote_subset(args, name, subset, unique_seq, assigned, passing, final_transcript_objs,
                     iso_to_counts, gene_to_tot):
-    """keep a subset isoform whose supersets all failed support, where its own reads
-    reach sjc_support and subset_backup_support"""
+    """Keep a subset isoform whose supersets all failed support, where its own reads
+    reach sjc_support and subset_backup_support.  Returns the isoform put back, or
+    None where its own reads are too few."""
     # truncated reads of the isoforms it is a subset of, which don't reach its
     # own sequence, aren't its reads
     check_exons = subset_check_exons(subset)
@@ -1541,6 +1578,8 @@ def _promote_subset(args, name, subset, unique_seq, assigned, passing, final_tra
         for i in range(len(gene_reads)):
             gene_reads[i] += len(reads)
         passing.add((promoted.strand, promoted.juncs))
+        return promoted
+    return None
 
 def unpadded_exons(exons, unpadded_ends, name=None):
     """A spliced isoform's exons with the realignment padding taken off its first and
@@ -1560,9 +1599,27 @@ def unpadded_exons(exons, unpadded_ends, name=None):
     return exons
 
 
-def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_counts, gene_to_tot, annots, genome, generate_map):
+def _isoform_read_names(isoform, tname, transcript_to_reads):
+    """The names of the reads counted for an isoform: a single-exon or promoted subset
+    isoform has its own, and the reads of the other spliced ones are in the read map
+    the realignment wrote"""
+    if isoform.juncs == () or isoform.backup_subset:
+        return [read.name for read in isoform.reads]
+    return transcript_to_reads[tname]
+
+
+def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_counts, gene_to_tot, annots,
+                               genome, generate_map, usage):
+    """The region's isoforms, those that reach the support thresholds on the reads the
+    realignment counted for them.  That filter is the last of the run's, and what it
+    drops is the final_support stage."""
+    usage.entered(read_usage.FINAL_SUPPORT, len(final_transcript_objs), unit=read_usage.ISOFORM)
+    usage.entered(read_usage.FINAL_SUPPORT, sum(iso_to_counts.get(name, 0) for name in final_transcript_objs))
+    kept = kept_reads = 0
+    # the realignment's read map, which names the reads of a spliced isoform: read
+    # for the output map, and to name the reads this filter drops
     transcript_to_reads = {}
-    if generate_map:
+    if generate_map or usage.names_reads():
         for row in ReadMapReader(partition.output_path('countsam.read.map.tsv')):
             transcript_to_reads[row.isoform_id] = row.reads
 
@@ -1575,7 +1632,17 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
             isoform = final_transcript_objs[tname]
             passes_support, my_frac_support = _iso_passes_support_filter(args, tname, isoform.gene_id, len(isoform.exons), iso_to_counts, gene_to_tot,
                                                                          longest_supported=isoform.longest_supported)
-            if passes_support:
+            if not passes_support:
+                usage.count(read_usage.FINAL_SUPPORT, read_usage.SUPPORT_BELOW_THRESHOLD, 1,
+                            unit=read_usage.ISOFORM)
+                usage.discard_count(read_usage.FINAL_SUPPORT, read_usage.SUPPORT_BELOW_THRESHOLD,
+                                    iso_to_counts.get(tname, 0),
+                                    lambda iso=isoform, name=tname: _isoform_read_names(iso, name,
+                                                                                        transcript_to_reads),
+                                    detail=read_usage.isoform_label(isoform))
+            else:
+                kept += 1
+                kept_reads += iso_to_counts.get(tname, 0)
                 if len(isoform.exons) > 1:
                     # removing the padding the realignment needed from the ends
                     isoform.reset_from_exons(unpadded_exons(isoform.exons, isoform.unpadded_ends, isoform.name))
@@ -1588,24 +1655,43 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
                 seq_fh.write(isoform.get_sequence(genome) + '\n')
                 counts_fh.writeRow((isoform.name, iso_to_counts[tname]))
                 if generate_map:
-                    # single-exon and promoted subset isoforms have their reads; other spliced ones' are in the read map
-                    if isoform.juncs == () or isoform.backup_subset:
-                        reads = [read.name for read in isoform.reads]
-                    else:
-                        reads = transcript_to_reads[tname]
-                    map_fh.writeReads(isoform.name, reads)
+                    map_fh.writeReads(isoform.name, _isoform_read_names(isoform, tname, transcript_to_reads))
+    usage.left(read_usage.FINAL_SUPPORT, kept, unit=read_usage.ISOFORM)
+    usage.left(read_usage.FINAL_SUPPORT, kept_reads)
+    dropped = len(final_transcript_objs) - kept
+    if dropped > 0:
+        logging.info(f'{plural(dropped, "isoform")} of {partition.region.name} below '
+                     '--sjc_support, --single_exon_support or --frac_support on the reads counted '
+                     'for them, in OUTPUT.read_usage.tsv as the final_support stage')
 
 
 def _run_region(*, partition, gtf_data, junction_corrector, args):
+    """One partition's isoforms, and why its reads were used or not.  The discards are
+    written as they are found rather than kept, so a region of many reads holds none
+    of them, and nothing is held at all without --read_discards."""
+    with ExitStack() as files:
+        discards = (files.enter_context(ReadDiscardsWriter(partition.file_prefix + READ_DISCARDS_SUFFIX))
+                    if args.read_discards else None)
+        # with --keep_supplementary each alignment of a split read is carried through
+        # on its own, so the stages after the intake count alignments
+        usage = ReadUsage(sample=args.sample_name, region=partition.region, discards=discards,
+                          item_unit=ALIGNMENT if args.keep_supplementary else READ)
+        _run_region_usage(partition=partition, gtf_data=gtf_data,
+                          junction_corrector=junction_corrector, args=args, usage=usage)
+    # written by every partition, so that combine_chunks has one file from each
+    usage.write(partition.file_prefix + READ_USAGE_SUFFIX)
+
+
+def _run_region_usage(*, partition, gtf_data, junction_corrector, args, usage):
     region = partition.region
-    usage = ReadUsage(sample=args.sample_name, region=region, name_reads=args.read_discards)
     # junction chains are interned in class-level caches; with one thread every region
     # runs in this process, so they have to be dropped between regions
     ReadRec.clear_juncs_cache()
     Isoform.clear_juncs_cache()
 
-    # first extract reads for region as fasta
-    run_program([('samtools', 'view', '-h', args.genome_aligned_bam, region.name + ':' + str(region.start) + '-' + str(region.end)),
+    # first extract reads for region as fasta.  The region is 1-based and closed to
+    # samtools, and region.start is a 0-based BED coordinate
+    run_program([('samtools', 'view', '-h', args.genome_aligned_bam, f'{region.name}:{region.start + 1}-{region.end}'),
                  ('samtools', 'fasta', '-')],
                 stdout=partition.output_path('reads.fasta'))
     if os.path.getsize(partition.output_path('reads.fasta')) > 0:
@@ -1613,10 +1699,6 @@ def _run_region(*, partition, gtf_data, junction_corrector, args):
                           junction_corrector=junction_corrector, args=args, usage=usage)
     else:
         generate_empty_intermediate_files(partition.file_prefix, ['.firstpass.bed', '.isoforms.counts.tsv', '.isoforms.read.map.tsv', '.isoforms.bed', '.isoforms.fa', '.firstpass.reallyunfiltered.bed', '.firstpass.unfiltered.bed'])
-    # written by every partition, so that combine_chunks has one file from each
-    usage.write(partition.file_prefix + READ_USAGE_SUFFIX)
-    if args.read_discards:
-        usage.write_discards(partition.file_prefix + READ_DISCARDS_SUFFIX)
 
 
 def _annot_matches(partition, region, annots, genome, bam_file, args):
@@ -1660,12 +1742,19 @@ def _directly_assigned(args, partition, firstpass, sj_to_ends):
     return direct, unassignable
 
 
-def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable):
-    "the other spliced reads aligned to the spliced firstpass isoforms and counted"
-    read_map_file = partition.output_path('countsam.read.map.tsv') if args.generate_map else None
+def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable, usage):
+    """the other spliced reads aligned to the spliced firstpass isoforms and counted.
+    What the realignment counted a read for no isoform for is merged into usage, from
+    the files count_sam_transcripts writes"""
+    # the read map is also what names the reads the final support filter drops
+    read_map_file = (partition.output_path('countsam.read.map.tsv')
+                     if args.generate_map or usage.names_reads() else None)
     num_realigned = _write_reads_subset(partition.output_path('reads.fasta'), partition.output_path('realign.reads.fasta'),
                                         {read.name for read in se_reads} | direct.keys() | unassignable)
+    usage.entered(read_usage.REALIGNMENT, num_realigned)
     if num_realigned > 0 and any(isoform.juncs != () for isoform in firstpass.values()):
+        realign_usage = partition.output_path('realign.read_usage.tsv')
+        realign_discards = partition.output_path('realign.read_discards.tsv') if usage.names_reads() else None
         transcriptome_align_and_count(partition.output_path('realign.reads.fasta'),
                                       partition.output_path('firstpass.fa'),
                                       partition.output_path('firstpass.bed'),
@@ -1675,15 +1764,27 @@ def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignabl
                                       unique_bound=partition.output_path('firstpass.uniquebound.tsv'),
                                       directRNA=args.directRNA, trust_strand=args.trust_strand,
                                       fusion_breakpoints=args.fusion_breakpoints,
+                                      read_usage_tsv=realign_usage, read_discards_tsv=realign_discards,
                                       secondary_alignments=(KEEP_SUBSET_SECONDARY_ALIGNMENTS
                                                             if keeps_subset_isoforms(args.filter)
                                                             else MINIMAP2_SECONDARY_ALIGNMENTS))
+        usage.add_usage_file(realign_usage)
+        if realign_discards is not None:
+            usage.add_discards(ReadDiscardsReader(realign_discards))
+        # the child counts its reasons and not the stage's ends, which are the
+        # caller's: it knows how many reads it sent
+        usage.left(read_usage.REALIGNMENT,
+                   num_realigned - usage.reasons_counted(read_usage.REALIGNMENT))
     else:
+        # the reads the realignment would have counted are counted for no isoform:
+        # there is no spliced isoform for them to be realigned to
+        usage.count(read_usage.REALIGNMENT, read_usage.NO_TRANSCRIPT_PASSED, num_realigned)
+        usage.left(read_usage.REALIGNMENT, 0)
         generate_empty_intermediate_files(partition.file_prefix, ['.isoforms.counts.tsv', '.countsam.read.map.tsv', '.isoforms.ends.tsv'])
 
 
 def _count_firstpass_reads(args, partition, region, firstpass, sj_to_ends, se_reads, iso_to_unique_bound,
-                           annots, genome):
+                           annots, genome, usage):
     """the reads of the firstpass isoforms, written to the region's ends and read map
     files: the annotated names and normalized ends of the isoforms first, since the
     assignment is made against them"""
@@ -1695,12 +1796,12 @@ def _count_firstpass_reads(args, partition, region, firstpass, sj_to_ends, se_re
     write_firstpass(partition.file_prefix, region.name, firstpass, annots, genome, unique_bound=iso_to_unique_bound)
 
     direct, unassignable = _directly_assigned(args, partition, firstpass, sj_to_ends)
-    _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable)
+    _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable, usage)
     with open(partition.output_path('isoforms.ends.tsv'), 'a') as ends_fh:
         write_direct_assignments(direct, ReadEndsWriter(None, outFh=ends_fh, writeHeader=False))
 
 
-def _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets, annots, genome):
+def _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets, annots, genome, usage):
     "the region's isoforms with their final ends and support, from the counted reads"
     # every spliced isoform's ends, from the reads assigned to it; this also writes
     # the read map, for every way spliced reads were assigned, from the ends
@@ -1716,8 +1817,9 @@ def _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets
                                               se_support=args.single_exon_support, frac_support=args.frac_support)
     final_transcript_objs = _with_single_exon_isoforms(final_transcript_objs, single_exon)
     promote_backup_subsets(args, removed_subsets, final_transcript_objs, iso_to_counts, gene_to_tot,
-                           partition.output_path('isoforms.ends.tsv'))
-    write_final_isoform_output(partition, args, final_transcript_objs, iso_to_counts, gene_to_tot, annots, genome, args.generate_map)
+                           partition.output_path('isoforms.ends.tsv'), usage)
+    write_final_isoform_output(partition, args, final_transcript_objs, iso_to_counts, gene_to_tot, annots, genome,
+                               args.generate_map, usage)
 
 
 def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, usage):
@@ -1764,12 +1866,12 @@ def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, 
 
         if len(firstpass) > 0:
             _count_firstpass_reads(args, partition, region, firstpass, sj_to_ends, se_reads,
-                                   iso_to_unique_bound, annots, genome)
+                                   iso_to_unique_bound, annots, genome, usage)
         else:
             logging.debug('no firstpass isoforms found')
             generate_empty_intermediate_files(partition.file_prefix, ['.firstpass.fa', '.firstpass.bed', '.isoforms.counts.tsv', '.countsam.read.map.tsv', '.isoforms.ends.tsv'])
 
-        _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets, annots, genome)
+        _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets, annots, genome, usage)
 
 
 TSV_SUFFIXES = ('.isoforms.counts.tsv', '.isoforms.read.map.tsv')

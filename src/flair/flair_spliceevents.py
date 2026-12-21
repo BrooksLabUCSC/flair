@@ -1,4 +1,5 @@
 import os
+from contextlib import ExitStack
 from flair import FlairInputDataError, resolve_deprecated_option
 import shutil
 import logging
@@ -8,7 +9,8 @@ from flair.junction_correct import junction_corrector_factory
 from collections import namedtuple
 from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir, read_manifest_rows
 from flair.output_compress import compressed_path, output_paths
-from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
+from flair.read_discards_tsv import ReadDiscardsWriter
+from flair.read_usage import (ALIGNMENT, READ, READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
                               combine_discard_files, combine_usage_files, write_usage_rows)
 from flair.reuse import provenance, record_provenance, reuse_file
 from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
@@ -147,7 +149,9 @@ def add_subparser(subparsers):
                         help='write the reads this run does not use, <output>.read_discards.tsv: a row '
                              'of a read, the stage that went no further with it and why.  The counts '
                              'of <output>.read_usage.tsv are written whatever this is; this names the '
-                             'reads those counts are of, which for a large library is a large file')
+                             'reads those counts are of.  It is a row per discarded read, which for a large '
+                             'library is a large file: run a region while investigating '
+                             '(docs/source/understanding-results.rst)')
     parser.set_defaults(entry=spliceevents_cmd)
 
 
@@ -206,13 +210,18 @@ def _correct_cluster_sample(args, cluster, work_dir, bamfile, genome, junction_c
 def _correction_provenance(args, bamfile):
     """What a sample's corrected reads in a partition are produced from, so that a
     rerun with --keep_intermediate reuses them only where they are what it would
-    correct.  The partition's region is part of the file's name, so it is not here."""
+    correct.  The partition's region is part of the file's name, but --region and
+    --region_bed are here: they set the windows a partition corrects within that
+    region, and two region sets can give one partition.  --read_discards is here
+    because a rerun with it needs the names, which a run without it did not write."""
     return provenance(files=(bamfile, args.genome, args.annot_gtf, args.annot_basic,
                              args.junction_bed, args.junction_star),
                       options={opt: getattr(args, opt)
                                for opt in ('ss_window', 'junction_support', 'quality',
                                            'keep_supplementary', 'trust_strand', 'trust_junctions',
-                                           'no_align_to_annot')})
+                                           'no_align_to_annot', 'read_discards')}
+                      | {'regions': sorted(str(region) for region in args.regions),
+                         'region_bed': args.region_bed})
 
 
 def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, item, terminal_exons,
@@ -227,8 +236,15 @@ def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, ite
         return
     reports = region_reports[region_key(region)]
     chains = []
-    usage = ReadUsage(sample=sample, region=region, name_reads=args.read_discards)
-    with GenomeFasta(args.genome) as genome:
+    with ExitStack() as files:
+        # written as the reads are read, so a sample of a large region keeps none
+        discards = (files.enter_context(ReadDiscardsWriter(read_discards_path(partition, sample)))
+                    if args.read_discards else None)
+        # with --keep_supplementary each alignment of a split read is corrected on its
+        # own, so the stages after the intake count alignments
+        usage = ReadUsage(sample=sample, region=region, discards=discards,
+                          item_unit=ALIGNMENT if args.keep_supplementary else READ)
+        genome = files.enter_context(GenomeFasta(args.genome))
         for num, cluster in enumerate(region_clusters[region_key(region)]):
             chains += _correct_cluster_sample(args, cluster, f'{path}.{num}.correction', bamfile, genome,
                                               junction_corrector, gtf_data, terminal_exons, reports, usage)
@@ -236,8 +252,6 @@ def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, ite
     # beside the corrected reads, so a rerun that reuses those keeps the counts of
     # the run that produced them
     usage.write(read_usage_path(partition, sample))
-    if args.read_discards:
-        usage.write_discards(read_discards_path(partition, sample))
     record_provenance(path, prov)
 
 

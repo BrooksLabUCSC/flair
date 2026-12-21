@@ -120,7 +120,15 @@ name, the stage, the reason it ended at, and a detail column for the value that
 determined it, such as the MAPQ.
 
 The read name is the first column because the use of this file is `grep readname`,
-not a join against the read map.  One row per read keeps that grep to one line.
+not a join against the read map.  One row per read per stage keeps that grep short.
+
+Rows are written as the reads are read, not collected and written at the end: a
+worker of a deep library over a large locus would otherwise hold a row per discarded
+read.  Without the option nothing per read is held at all.
+
+A read discarded by one stage can be discarded by another: a read whose junction
+correction failed is still given to the realignment, so both name it.  One row per
+read per stage is the rule, not one row per read.
 
 `count_sam_transcripts` is run as a child program, so it writes its own rows to a file
 the caller names, as it does for the read map, and the caller combines them.

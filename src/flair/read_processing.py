@@ -3,6 +3,7 @@
 import os
 from collections import namedtuple
 from flair import read_usage
+from flair.read_discards_tsv import alignment_kind
 from flair.io_utils import run_program
 from flair.isoform_data import Isoform, cigar_clipping
 from flair.pycbio.sys import fileOps
@@ -61,8 +62,10 @@ def should_process_read(read, region, min_quality, keep_sup, usage, allow_outsid
 
 
 def _not_taken_in(usage, read, reason, detail=''):
-    "an alignment the region's reads are not corrected from, counted and named"
-    usage.discard(read_usage.INTAKE, reason, read.query_name, detail, unit=read_usage.ALIGNMENT)
+    """an alignment the region's reads are not corrected from, counted and named.  The
+    row states which alignment of the read it is: its read may be used through another"""
+    usage.discard(read_usage.INTAKE, reason, read.query_name, detail,
+                  unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
 
 
 def get_sequence_from_bed(genome, input_bed, output_fa):
