@@ -61,3 +61,45 @@ def test_different_reference_transcripts_from_different_samples_are_an_error():
     a.ref_transcript_id, b.ref_transcript_id = 'T1', 'T1-endvar2'
     with pytest.raises(FlairError, match='s1: T1; s2: T1-endvar2'):
         assign_gene_keys([[(a,), (b,)]])
+
+
+def _fusion(name, sample, gene_id, pieces, ref_genes, fused_genes):
+    """one sample's fusion isoform: pieces as (chrom, exons) in fusion order, with an
+    annotated gene or None for each"""
+    beds = []
+    for pos, (chrom, exons) in enumerate(pieces):
+        bed = _bed(name, sample, gene_id, exons, ref_genes=ref_genes)
+        bed.chrom, bed.pos_in_fusion, bed.transcript_class = chrom, pos, 'fusion'
+        bed.fused_genes = fused_genes
+        beds.append(bed)
+    return tuple(beds)
+
+
+def _fusion_keys(*fusions):
+    "the gene key of each fusion, and its partners' keys, in output order"
+    combined = sorted([[pieces] for pieces in fusions], key=_combined_sort_key)
+    keys, _ = assign_gene_keys(combined)
+    return {group[0][0].name: (key, tuple(partners)) for group, (key, partners) in zip(combined, keys)}
+
+
+def test_fusions_of_one_annotated_gene_and_different_partners_are_different_genes():
+    # a non-genic partner is None among the annotated genes, so the two fusions name
+    # the same genes although their second pieces are 2 Mb apart
+    a = _fusion('a', 's1', 'FLG1', [('chr20', [(1000, 1200)]), ('chr12', [(5000, 5300)])],
+                ('G1', None), ('FLG2', 'FLG3'))
+    b = _fusion('b', 's2', 'FLG1', [('chr20', [(1000, 1200)]), ('chr12', [(2005000, 2005300)])],
+                ('G1', None), ('FLG2', 'FLG3'))
+    keys = _fusion_keys(a, b)
+    assert keys['a'][0] != keys['b'][0]
+    assert keys['a'][1][0] == keys['b'][1][0] == ('ref', ('G1',))   # the shared annotated partner
+    assert keys['a'][1][1] != keys['b'][1][1]                       # the non-genic partners
+
+
+def test_fusions_of_the_same_annotated_genes_are_one_gene():
+    a = _fusion('a', 's1', 'FLG1', [('chr20', [(1000, 1200)]), ('chr12', [(5000, 5300)])],
+                ('G1', 'G2'), ('FLG2', 'FLG3'))
+    b = _fusion('b', 's2', 'FLG1', [('chr20', [(1000, 1200)]), ('chr12', [(5000, 5300)])],
+                ('G1', 'G2'), ('FLG2', 'FLG3'))
+    keys = _fusion_keys(a, b)
+    assert keys['a'] == keys['b']
+    assert keys['a'][1] == (('ref', ('G1',)), ('ref', ('G2',)))

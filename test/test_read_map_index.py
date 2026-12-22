@@ -47,3 +47,24 @@ def test_an_isoform_of_two_rows_is_an_error(tmp_path):
     path = _write(tmp_path / 'x.read.map.tsv', 'iso1\tr1\niso1\tr2\n')
     with pytest.raises(FlairInputDataError, match='two rows'):
         ReadMapIndex(path, str(tmp_path))
+
+
+def test_two_gzip_maps_of_one_basename_are_indexed_apart(tmp_path):
+    """a run indexes each sample's map into one temp_dir and their paths can share a
+    basename, as <sample>/flair.isoforms.read.map.tsv.gz does"""
+    temp_dir = tmp_path / 'temp'
+    temp_dir.mkdir()
+    paths = []
+    for sample, reads in (('a', 'ar1,ar2'), ('b', 'br1')):
+        (tmp_path / sample).mkdir()
+        path = tmp_path / sample / 'flair.isoforms.read.map.tsv.gz'
+        with gzip.open(path, 'wt') as fh:
+            fh.write(f'isoform_id\treads\niso1\t{reads}\n')
+        assert not is_bgzip(str(path))
+        paths.append(str(path))
+    indexes = [ReadMapIndex(path, str(temp_dir)) for path in paths]
+    assigned = []
+    for index in indexes:
+        with index.open_reader() as reader:
+            assigned.append(reader.assigned(['iso1']))
+    assert assigned == [{'ar1': 'iso1', 'ar2': 'iso1'}, {'br1': 'iso1'}]

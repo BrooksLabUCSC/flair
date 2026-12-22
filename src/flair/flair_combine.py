@@ -77,10 +77,11 @@ def add_subparser(subparsers):
                              '- 1: the chain gives one isoform, containing the isoforms of every group of '
                              'similar ends and their read support\n'
                              '- above 1: each group of similar ends gives an isoform of its own, when the '
-                             'group passes --frac_support and --min_reads on its own, so ends are more '
-                             'precise and the support of a group that fails them is dropped.  Where no '
-                             'group passes, the group with the longest ends is kept, so the chain still '
-                             'gives one isoform.  Any value above 1 gives the same result\n'
+                             'group passes --frac_support and --min_reads on its own, over the samples '
+                             'in it, so ends are more precise and the support of a group that fails them '
+                             'is dropped.  Where no group passes, the group with the most reads is kept, '
+                             'so the chain still gives one isoform.  Any value above 1 gives the same '
+                             'result\n'
                              '(default: %(default)s)')
     parser.add_argument('--min_reads', type=int, default=3,
                         help='min reads from all samples to call isoform; taken from read_support, column 16 of the '
@@ -110,23 +111,45 @@ def _longest_first(bed_list):
     return (bed.end - bed.start, bed.transcript_class != 'with_vars', bed.read_support, bed.samples, bed.start)
 
 
+def _bed_edges(bed_list):
+    "the start and end of each piece of one isoform, a fusion's pieces in fusion order"
+    return [(bed.start, bed.end) for bed in bed_list]
+
+
+def _within_window(group_edges, my_edges, endwindow):
+    "whether every end of every piece is within endwindow of the first isoform's"
+    return all(abs(first[0] - mine[0]) <= endwindow and abs(first[1] - mine[1]) <= endwindow
+               for first, mine in zip(group_edges, my_edges))
+
+
 def combineIsos(beds, endwindow):
+    """the isoforms of one junction chain in groups of similar ends, each within
+    endwindow of the first of its group at every end of every fusion piece.  Of the
+    first, not of the isoform before it: measured against that one the groups chain
+    transitively and a group's ends span arbitrarily more than endwindow, three
+    isoforms at 0, +90 and +180 making one group whose ends are 180 apart"""
     beds.sort(key=lambda x: ([(y.start, y.end) for y in x], x[0].samples))
-    isoendgroups = []
-    last_vals = [(0, 0) for x in beds[0]]  # accounting for fusions, getting start + end of each fragment
-    currgroup = []
-    for bed_list in beds:
-        my_edges = [(x.start, x.end) for x in bed_list]
-        my_diffs = [(last_vals[x][0] - my_edges[x][0], last_vals[x][1] - my_edges[x][1]) for x in range(len(last_vals))]
-        if not all((abs(x[0]) <= endwindow and abs(x[1]) <= endwindow for x in my_diffs)):
-            if len(currgroup) > 0:
-                isoendgroups.append(currgroup)
-            currgroup = []
-        currgroup.append(bed_list)
-        last_vals = my_edges
-    if len(currgroup) > 0:
-        isoendgroups.append(currgroup)
+    isoendgroups = [[beds[0]]]
+    group_edges = _bed_edges(beds[0])
+    for bed_list in beds[1:]:
+        my_edges = _bed_edges(bed_list)
+        if _within_window(group_edges, my_edges, endwindow):
+            isoendgroups[-1].append(bed_list)
+        else:
+            isoendgroups.append([bed_list])
+            group_edges = my_edges
     return isoendgroups
+
+
+def _check_distinct(paths, option):
+    """each isoform BED is combined once, as a manifest's are (read_manifest_rows):
+    a sample given twice has its read support counted twice in the combined
+    isoforms and in its counts column"""
+    repeated = sorted({path for path in paths if paths.count(path) > 1})
+    if repeated:
+        raise FlairInputDataError(f'{option} names the same isoform BED more than once: '
+                                  f'{", ".join(repeated)}; combine each sample once')
+    return paths
 
 
 def parse_input(manifest, prefixes, input_beds):
@@ -137,9 +160,10 @@ def parse_input(manifest, prefixes, input_beds):
                                                      'isoform BED', {0: 'isoform BED'},
                                                      named='isoform BEDs')]
     elif prefixes is not None:
-        return [resolved_input_path(prefix + '.isoforms.bed') for prefix in option_values(prefixes)]
+        return _check_distinct([resolved_input_path(prefix + '.isoforms.bed')
+                                for prefix in option_values(prefixes)], '--prefixes')
     else:
-        return option_values(input_beds)
+        return _check_distinct(option_values(input_beds), '--isoform_beds')
 
 
 def _has_allele_info(bed):
@@ -168,6 +192,27 @@ def _check_one_sample(bedfile, bed):
                                   f"sample's BED in a single run rather than combining combined BEDs")
 
 
+def _check_repeated_name(bedfile, bed, rows):
+    """A sample names each of its isoforms once, so rows of one name are the pieces
+    of one fusion isoform, which pos_in_fusion (column 21) numbers from 0.  Any
+    other repeated name is an error: taking those rows for a fusion writes one
+    isoform as several BED rows, counts only the first row's read support and
+    concatenates their sequences into one FASTA entry, none of it reported."""
+    pieces = [row[1] for row in rows] + [bed]
+    positions = [piece.pos_in_fusion for piece in pieces]
+    if None in positions:
+        raise FlairInputDataError(
+            f"{bedfile}: isoform {bed.name} has {len(pieces)} rows, {positions.count(None)} of them with no "
+            f"pos_in_fusion (column 21); a sample names each isoform once, and only the pieces of a fusion "
+            f"isoform share a name.  Give flair combine each sample's own BED rather than several "
+            f"concatenated, whose names repeat since every sample numbers its isoforms from FLT00000001")
+    if len(set(positions)) != len(positions):
+        raise FlairInputDataError(
+            f"{bedfile}: fusion isoform {bed.name} has two pieces at position {bed.pos_in_fusion} of the "
+            f"fusion; the pieces of one fusion are numbered from 0 in pos_in_fusion (column 21), so give "
+            f"the BEDs of one flair fusion run")
+
+
 def load_isos_by_id(bedfile):
     isotoinfo = {}
     mysamples = set()
@@ -179,21 +224,21 @@ def load_isos_by_id(bedfile):
         # by strand too: a single-exon isoform and one antisense to it, with
         # similar ends, aren't the same isoform
         juncchaininfo = (bed.pos_in_fusion, bed.chrom, bed.strand, bed.getGaps())
-        # a fusion isoform's pieces share its name.  Other isoforms of one name on
-        # different chromosomes are different isoforms: flair transcriptome before
-        # 10fe17f gave isoforms of the same coordinates on chrX and chrY's
-        # pseudoautosomal region one name, and they were taken for a fusion
-        iso_key = bed.name if bed.pos_in_fusion is not None else (bed.name, bed.chrom)
-        if iso_key not in isotoinfo:
-            isotoinfo[iso_key] = []
-        isotoinfo[iso_key].append((juncchaininfo, bed))
+        # a fusion isoform's pieces share its name and can be on different
+        # chromosomes, so the name alone identifies an isoform within a sample
+        if bed.name in isotoinfo:
+            _check_repeated_name(bedfile, bed, isotoinfo[bed.name])
+        else:
+            isotoinfo[bed.name] = []
+        isotoinfo[bed.name].append((juncchaininfo, bed))
         mysamples.update(set(bed.samples))
     if num_alleles > 0:
         logging.warning(f"{bedfile}: {num_alleles} isoforms of alleles, from flair isoalleles.  flair combine drops "
                         f"the allele information, combining the alleles of an isoform into one isoform, with the CDS and "
                         f"productivity of an allele without variants where there is one (give -f to recompute them from "
-                        f"the reference).  Their support is per allele, so each is a smaller fraction of its gene's reads "
-                        f"than its isoform: set --frac_support lower for them")
+                        f"the reference).  Their read_support, which is per allele, is summed over the alleles of an "
+                        f"isoform, and their frac_support is the isoform's own, the same on each of its alleles, so "
+                        f"--min_reads and --frac_support filter the isoform as they would without alleles")
     return isotoinfo, mysamples
 
 def _fusion_junction_sites(bed, order, numpieces):
@@ -215,8 +260,11 @@ def organize_isos_by_junc_chain(isotoinfo, intronchaintoisos):
     as two 3' partners spliced to one 5' piece at different acceptors, are not
     taken for one isoform"""
     for iso_id, bed_records in isotoinfo.items():
-        bed_records.sort()  # organize fusion partners in order if necessary
         if len(bed_records) > 1:
+            # the pieces of a fusion isoform, in fusion order.  Only pos_in_fusion
+            # orders them: FlairBed defines no ordering, and sorting the records
+            # whole ends the run with a TypeError where two compare equal before it
+            bed_records.sort(key=lambda record: record[1].pos_in_fusion)
             juncchaininfo = tuple(x[0] + (_fusion_junction_sites(x[1], order, len(bed_records)),)
                                   for order, x in enumerate(bed_records))
         else:
@@ -226,14 +274,44 @@ def organize_isos_by_junc_chain(isotoinfo, intronchaintoisos):
             intronchaintoisos[juncchaininfo] = []
         intronchaintoisos[juncchaininfo].append(beds)
 
+def _check_sample_once(samples_from, mysamples, bed_path):
+    """A sample's isoforms are combined from one BED.  Two BEDs of one sample, the
+    same path given twice or two paths whose rows name it, add its read support to
+    its counts column twice and to the combined isoforms' read_support twice."""
+    for sample in sorted(mysamples):
+        if sample in samples_from:
+            raise FlairInputDataError(f'{bed_path}: sample {sample}, which its samples column (column 22) '
+                                      f'names, is also in {samples_from[sample]}; flair combine takes one '
+                                      f'isoform BED for each sample')
+        samples_from[sample] = bed_path
+
+
 def load_isoforms_by_junc_chain(sampledata):
     intronchaintoisos = {}
-    allsamples = set()
+    samples_from = {}
     for bed_path in sampledata:
         isotoinfo, mysamples = load_isos_by_id(bed_path)
-        allsamples.update(mysamples)
+        _check_sample_once(samples_from, mysamples, bed_path)
         organize_isos_by_junc_chain(isotoinfo, intronchaintoisos)
-    return intronchaintoisos, sorted(list(allsamples))
+    return intronchaintoisos, sorted(samples_from)
+
+def _group_support(group):
+    """the support of one group of similar ends: the reads of every sample's isoform
+    in it together, and the largest share of its gene's reads any of them has.  Also
+    the order the fallback group is selected in, most reads first"""
+    return (sum(bed_list[0].read_support for bed_list in group),
+            max(bed_list[0].frac_support for bed_list in group))
+
+
+def _group_passes(group, frac_support, min_reads):
+    """whether a group of similar ends passes the thresholds on its own, filtered as
+    a junction chain is: its reads over every sample at least --min_reads, its
+    largest share at least --frac_support.  Not the first isoform's own support:
+    that is the group's longest, which can be one sample's two reads where the
+    group has a hundred"""
+    reads, frac = _group_support(group)
+    return (frac >= frac_support) and (reads >= min_reads)
+
 
 def filter_groups(ends_to_iso_groups, max_ends, frac_support, min_reads):
     if max_ends == 1:
@@ -241,9 +319,13 @@ def filter_groups(ends_to_iso_groups, max_ends, frac_support, min_reads):
         for group in ends_to_iso_groups[1:]:
             groups_after_end_filtering[0].extend(group)  # adding to main group
     else:
-        groups_after_end_filtering = [x for x in ends_to_iso_groups if x[0][0].frac_support >= frac_support and x[0][0].read_support >= min_reads]
+        groups_after_end_filtering = [group for group in ends_to_iso_groups
+                                      if _group_passes(group, frac_support, min_reads)]
         if len(groups_after_end_filtering) == 0:
-            groups_after_end_filtering = [ends_to_iso_groups[0], ]
+            # the chain passes as a whole, so it still gives one isoform: the group
+            # with the most reads, ties by frac_support and then by the longest ends,
+            # the order the groups are already in
+            groups_after_end_filtering = [max(ends_to_iso_groups, key=_group_support), ]
     return groups_after_end_filtering
 
 def _isoform_reads(bed_lists):
@@ -353,10 +435,12 @@ def assign_gene_keys(combined):
     for i, bed_list_group in enumerate(combined):
         ref_genes = _ref_genes(bed_list_group)
         _check_ref_transcripts(bed_list_group)
-        if any(ref_genes):  # not a fusion of only non-genic loci, (None, None)
-            gene_keys[i] = ('ref', ref_genes)
-        elif not _is_fusion(bed_list_group[0]):
-            novel.append(i)
+        # a fusion is keyed below on its partners' genes, once those are known
+        if not _is_fusion(bed_list_group[0]):
+            if any(ref_genes):
+                gene_keys[i] = ('ref', ref_genes)
+            else:
+                novel.append(i)
     for i, key in _novel_gene_keys(combined, novel).items():
         gene_keys[i] = key
 
@@ -371,10 +455,16 @@ def assign_gene_keys(combined):
     result = []
     for i, bed_list_group in enumerate(combined):
         og_genes = sorted((x[0].samples, x[0].gene_id) for x in bed_list_group)
-        if gene_keys[i] is None:  # a fusion without annotated genes
-            gene_keys[i] = _from_sample_genes(og_to_key, og_genes, ('fusion', i))
+        partner_keys = _partner_gene_keys(i, bed_list_group, og_to_key, key_to_og)
+        if _is_fusion(bed_list_group[0]):
+            # a fusion is the gene of its partners together, each keyed on its own
+            # locus, so two fusions are one gene only where every partner is.  Its
+            # annotated genes alone do not say which loci they are: a non-genic
+            # partner is None among them, and two fusions of one annotated gene and
+            # different non-genic partners would be one gene
+            gene_keys[i] = ('fusion', tuple(partner_keys))
         key_to_og.setdefault(gene_keys[i], set()).update(og_genes)
-        result.append((gene_keys[i], _partner_gene_keys(i, bed_list_group, og_to_key, key_to_og)))
+        result.append((gene_keys[i], partner_keys))
     return result, key_to_og
 
 
@@ -633,8 +723,7 @@ def combine(*, manifest, prefixes, isoform_beds, genome, output, end_window,
                 # group of them with similar ends is an isoform of its own, which
                 # max_ends mustn't merge, filtered on its own
                 groups_after_end_filtering = [group for group in ends_to_iso_groups
-                                              if max(x[0].frac_support for x in group) >= frac_support
-                                              and sum(x[0].read_support for x in group) >= min_reads]
+                                              if _group_passes(group, frac_support, min_reads)]
             elif max_usage >= frac_support and tot_counts >= min_reads:
                 # sum all reads from all files, but do median usage from original usages
                 # that way high counts files don't throw off the usage estimates

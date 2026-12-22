@@ -22,7 +22,8 @@ defines.  :ref:`file-formats-label` gives the files they are written in.
    * - amino acid sequence id
      - ``FLP00000001``
      - Identifies one protein sequence. Isoforms that translate to the same
-       sequence share an id; an isoform with no coding prediction has none.
+       sequence share an id. An isoform with no coding prediction has none, and
+       neither has any isoform of a ``flair combine`` run without ``-f``.
    * - amino acid sequence id, ``flair isoalleles``
      - ``FLPV3b570c9677189539``
      - Identifies one protein sequence, as ``FLP`` does. ``flair isoalleles``
@@ -32,12 +33,24 @@ defines.  :ref:`file-formats-label` gives the files they are written in.
 Each is a three letter prefix and eight digits. The ``flair isoalleles`` protein id
 is ``FLPV`` and 16 hexadecimal digits.
 
-The numbers are assigned in file order and are unique within one FLAIR run, not
-across runs. Two runs over the same reads can give the same gene or isoform
-different numbers, so an id is only meaningful alongside the output it was written
-with. ``flair combine`` numbers afresh, so an id in a combined transcriptome is
-unrelated to the id the same isoform had in the per-sample transcriptome it came
-from.
+The numbers are unique within one FLAIR run, not across runs. Two runs over the same
+reads can give the same gene or isoform different numbers, so an id is only
+meaningful alongside the output it was written with. ``flair combine`` numbers
+afresh, so an id in a combined transcriptome is unrelated to the id the same isoform
+had in the per-sample transcriptome it came from.
+
+The numbers are not the order of the rows. Each output is sorted by coordinate and
+numbered in another order: ``flair transcriptome`` numbers its isoforms in the order
+its partitions produced them, and ``flair combine`` numbers each combined isoform by
+the coordinates of its first piece and then writes every piece in its own place, so a
+fusion's second piece has a number out of order. Read an id from the row it is on
+rather than counting rows.
+
+Without ``-f``, ``flair combine`` writes no protein ids and no
+``combined.aaseq.tsv``, although its isoforms keep the CDS and productivity their
+samples gave them: each sample numbers its own proteins, so a sample's ``FLP`` id
+would state nothing about the combined output. Give ``-f`` to have the proteins
+predicted from the annotation and numbered for the combined output.
 
 Each output names its own proteins, one id to a sequence: two isoforms of one
 output that translate to the same protein share its id, and an id of one output

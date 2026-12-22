@@ -38,11 +38,12 @@ options:
                           read support
                         - above 1: each group of similar ends gives an isoform
                           of its own, when the group passes --frac_support and
-                          --min_reads on its own, so ends are more precise and
-                          the support of a group that fails them is dropped.
-                          Where no group passes, the group with the longest
-                          ends is kept, so the chain still gives one isoform.
-                          Any value above 1 gives the same result
+                          --min_reads on its own, over the samples in it, so
+                          ends are more precise and the support of a group
+                          that fails them is dropped. Where no group passes,
+                          the group with the most reads is kept, so the chain
+                          still gives one isoform. Any value above 1 gives the
+                          same result
                         (default: 1)
   --min_reads MIN_READS
                         min reads from all samples to call isoform; taken from

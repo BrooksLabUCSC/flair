@@ -88,6 +88,12 @@
     read maps are read by offset rather than loaded.
   * `flair quantify --compress` writes its read maps bgzipped, so they can be read by
     offset; they are still read by any gzip reader.
+  * A plain-gzip read map is decompressed into a directory of its own, so that a
+    tumor and normal pair whose maps have the same basename, as each sample's
+    `flair.isoforms.read.map.tsv.gz` does, are read apart.  The second copy
+    overwrote the first, and both indexes then read the second sample's rows at the
+    first's offsets: reads were assigned to the wrong alleles and an isoform's row
+    was dropped, with no error.
   * `diff_iso_usage` writes a `fisher_adj_pval` column, its Fisher p-values
     adjusted for the isoforms tested by Benjamini-Hochberg, after `fisher_pval`.
     `--min_expression` leaves isoforms of few reads in the two samples untested.
@@ -750,7 +756,10 @@
     order, and the map files are sorted, so the output no longer depends on the
     order of the samples.
   * Isoforms of alleles, from flair isoalleles, are combined without their allele
-    information, with a warning.
+    information, with a warning.  The warning advised lowering `--frac_support` for
+    them; it does nothing, since `frac_support` is the isoform's own and is the same
+    on each of its alleles, and the alleles' `read_support` is summed before
+    `--min_reads`.
   * Fusion isoforms are combined only if they share their fusion junctions too,
     not only each piece's own junctions: two fusions of one 5' piece with 3'
     partners spliced at different acceptors, as ATP1A1 with ZFP64 and with a
@@ -769,6 +778,37 @@
     combining it again gave each of those samples all of those reads, so an isoform
     of 20, 18 and 9 reads in three samples came back as 47 in each, 141 in place of
     47, with the run reporting nothing.  Combine every sample's BED in one run.
+  * An isoform a sample's BED names twice is rejected, naming the file and the
+    isoform.  Only the pieces of a fusion isoform share a name, numbered in
+    `pos_in_fusion` (column 21); two rows of any other repeated name were taken for
+    a fusion, writing one combined isoform as two BED rows, counting only the first
+    row's read support, concatenating the two sequences into one FASTA entry and
+    naming one source in the map file, none of it reported.  A concatenation of
+    several samples' BEDs repeats names, since every sample numbers from
+    `FLT00000001`, and it ended the run with `TypeError: '<' not supported between
+    instances of 'FlairBed' and 'FlairBed'` where two such rows had the same
+    junctions.  Two rows of one name on different chromosomes, which flair
+    transcriptome before 10fe17f wrote for pseudoautosomal copies of an isoform, were
+    read as two isoforms rather than as a fusion; they are now an error too, since
+    only a BED of a flair that names isoforms without their chromosome has them.
+  * A sample named by two input BEDs is rejected, and so is the same BED given twice
+    to `--isoform_beds` or `--prefixes`, which a manifest already rejected.  Its read
+    support was added to its counts column and to the combined isoforms twice, 226
+    reads reported for 113.
+  * With `--max_ends` above 1, a group of similar ends is kept when the group passes
+    `--frac_support` and `--min_reads` over the samples in it, as the help states and
+    as a group of single-exon isoforms was already kept.  It was filtered on the
+    support of the group's longest isoform alone, so a group of 102 reads was dropped
+    for its longest isoform's 2.  Where no group passes, the group kept is now the
+    one with the most reads rather than the one with the longest ends.
+  * The ends of a group are now within `--end_window` of the first isoform of the
+    group.  Each isoform was compared to the one before it, so groups chained
+    transitively and a group's ends spanned arbitrarily more than the window: three
+    isoforms at 0, +90 and +180 made one group whose ends are 180 apart.
+  * Two fusion isoforms that share an annotated partner and have different non-genic
+    partners are different genes.  A fusion was keyed on its annotated genes, in
+    which a non-genic partner is empty, so two fusions 2 Mb apart took one `FLG` and
+    the counts matrix summed them under it.
 * flair spliceevents
   * Is a flair subcommand, `flair spliceevents`, documented with the other modules;
     it was only runnable as `python flair_spliceevents.py`.  Its options are named
