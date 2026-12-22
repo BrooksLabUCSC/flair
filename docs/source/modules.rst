@@ -655,6 +655,13 @@ removed at the end unless ``--keep_intermediate`` is given.
 All four are written whichever events were called: an event type that called nothing, or
 whose events DRIMSeq found nothing significant in, leaves a file of only its header.
 
+Each row is one side of one event: ``feature_id``, ``gene_id``, the event the two
+sides belong to, a column per sample of the two conditions, named as the counts
+matrix names them, then ``lr``, DRIMSeq's likelihood ratio, and ``adj_pvalue``.  The
+adjustment is Benjamini-Hochberg over the events of all four types together, which
+are the events the run tested, rather than within each type; only rows at or below
+0.05 are written.
+
 Options
 -------
 

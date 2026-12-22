@@ -35,8 +35,22 @@ ISOFORM_IDS_COLUMN = 'isoform_ids'
 # table that adds a column to these; the sample columns stay strings
 TYPE_MAP = {ISOFORM_IDS_COLUMN: commaListType}
 
+# names a sample column may not take: a column of one of these names is one of the
+# fixed columns, and R selects the matrix columns by name, taking such a column twice
+RESERVED_SAMPLE_COLUMNS = (*ID_COLUMNS, ISOFORM_IDS_COLUMN)
+
 def columns(sample_columns):
     return list(ID_COLUMNS) + list(sample_columns) + [ISOFORM_IDS_COLUMN]
+
+def check_sample_columns(event_quant_tsv, sample_columns):
+    "a sample name that cannot be a column of an event quant TSV"
+    taken = [col for col in sample_columns if col in RESERVED_SAMPLE_COLUMNS]
+    if taken:
+        where = f'{event_quant_tsv}: ' if event_quant_tsv is not None else ''
+        raise FlairInputDataError(
+            f"{where}sample {', '.join(taken)} cannot name a column of an event quant TSV, "
+            f"which already has {', '.join(RESERVED_SAMPLE_COLUMNS)}; rename the sample in "
+            "the flair quantify manifest and quantify again")
 
 class EventQuantReader(TsvReader):
     """Reads an event quant TSV, checking its fixed columns.  Sample columns stay
@@ -62,6 +76,7 @@ class EventQuantReader(TsvReader):
 
 class EventQuantWriter(TsvWriter):
     def __init__(self, event_quant_tsv, sample_columns, *, outFh=None):
+        check_sample_columns(event_quant_tsv, sample_columns)
         super().__init__(event_quant_tsv, columns=columns(sample_columns),
                          defaultColType=str, outFh=outFh,
                          typeMap=TYPE_MAP)

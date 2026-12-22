@@ -53,6 +53,15 @@ main <- function() {
              args$min_feature_expr, args$compress, args$unreported)
 }
 
+name_proportion_columns <- function(res, sample_ids) {
+  # proportions() builds its columns with data.frame, which rewrites a sample id
+  # containing anything outside [A-Za-z0-9._], so the result was headed by names that
+  # are in no other file of the run.  The columns are the samples given to dmDSdata, in
+  # that order, between the two id columns and the four test columns
+  names(res)[seq(3, ncol(res) - 4)] <- sample_ids
+  res
+}
+
 rundrimseq <- function(out_prefix, workdir, condition_a, condition_b, matrix, prefix, formula, threads,
                        min_samps_gene_expr, min_samps_feature_expr, min_gene_expr, min_feature_expr,
                        compress, unreported = NULL) {
@@ -102,9 +111,13 @@ rundrimseq <- function(out_prefix, workdir, condition_a, condition_b, matrix, pr
   
   d <- dmTest(d, coef = contrast, verbose = 1, BPPARAM=MulticoreParam(threads))
   res <- merge(proportions(d), results(d, level="feature"), by=c("feature_id","gene_id"))
-  # features that are part of their gene's total, but not themselves an alternative to test
+  res <- name_proportion_columns(res, samples$sample_id)
+  # features that are part of their gene's total, but not themselves an alternative to
+  # test.  DRIMSeq adjusted its p-values over every feature it fitted, these included,
+  # so the adjustment is taken again over the features that are reported
   if (!is.null(unreported) && file.size(unreported) > 0) {
     res <- res[!(res$feature_id %in% readLines(unreported)),]
+    res$adj_pvalue <- p.adjust(res$pvalue, method="BH")
   }
   
   # Write raw output
@@ -115,8 +128,11 @@ rundrimseq <- function(out_prefix, workdir, condition_a, condition_b, matrix, pr
   res <- subset(res, adj_pvalue <= 0.05)
   
   # Final data preparation for output
+  # check.names=FALSE: data.frame would apply make.names to the sample columns
+  # name_proportion_columns has just put back, rewriting them again
   fina <- ncol(res) - 4
-  outdf <- data.frame(res[1:2], round(res[3:fina],3), lr = round(res[["lr"]],2), adj_pvalue = signif(res[["adj_pvalue"]],3))
+  outdf <- data.frame(res[1:2], round(res[3:fina],3), lr = round(res[["lr"]],2), adj_pvalue = signif(res[["adj_pvalue"]],3),
+                      check.names=FALSE)
   
   tsvWriteTable(outdf, cleanOut, row.names=FALSE)
 }

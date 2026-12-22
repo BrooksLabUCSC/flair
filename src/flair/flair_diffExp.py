@@ -23,6 +23,7 @@ from flair.io_utils import keep_or_remove, make_run_temp_dir, run_program
 from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_option_ranges, count_records, precheck,
                               report_result_count)
+from flair.batch_design import batch_is_estimable
 from flair.conditions import condition_column_indexes, select_condition_pair
 from flair.counts_matrix_tsv import (QUANTIFY_COUNTS, CountsRow, check_isoform_ids_unique,
                                      read_grouped_counts, write_counts_matrix)
@@ -131,49 +132,71 @@ def get_gene_to_counts(rows):
     return gene_to_tot_counts
 
 
-def row_ttest(ttest_ind, row, genetot, ref_cols, test_cols):
-    """The t-test of one isoform, or None when the two conditions differ by too
-    little to be worth testing."""
+def median_count_difference(row, ref_cols, test_cols):
+    """how far the two conditions' median read counts are apart, which is what
+    MIN_MEDIAN_COUNT_DIFF is a threshold on.  Taken from the counts matrix rather than
+    from the gene-normalized rows the test uses: norm_row_by_gene rescales each sample
+    so its gene totals the gene's average over samples, which in a gene whose depth
+    differs between the conditions turns one read per sample into hundreds"""
     counts = [int(x) for x in row.counts]
+    return abs(median([counts[i] for i in test_cols]) - median([counts[i] for i in ref_cols]))
+
+def row_ttest(ttest_ind, norm_row, genetot, ref_cols, test_cols):
+    """The t-test of one isoform's gene-normalized counts, or None where it has no
+    estimate of variability: both conditions' replicates are constant, which rounding
+    to integers makes common at low counts.  scipy gives such a comparison a p-value of
+    exactly 0, which would be reported as the strongest result of the run."""
+    counts = [int(x) for x in norm_row.counts]
     wtcounts = [counts[i] for i in ref_cols]
     varcounts = [counts[i] for i in test_cols]
+    if (len(set(wtcounts)) == 1) and (len(set(varcounts)) == 1):
+        return None
 
-    # Compute median difference between variant and WT
-    deltaval = median(varcounts) - median(wtcounts)
     wttot = mean([genetot[i] for i in ref_cols])
     vartot = mean([genetot[i] for i in test_cols])
 
     # Compute normalized usage difference, ignore if totals are zero
     deltausage = (mean(varcounts) / vartot if vartot > 0 else 0) - (mean(wtcounts) / wttot if wttot > 0 else 0)
 
-    # Only test if median difference is large enough
-    if abs(deltaval) <= MIN_MEDIAN_COUNT_DIFF:
-        return None
     # Two-sample t-test between WT and VAR counts
     # ranksums() wast too strict for small replicates
     return deltausage, ttest_ind(wtcounts, varcounts).pvalue
 
-def do_mtc_ttest(rows, gene_to_tot_counts, ref_cols, test_cols, unreported, counts_format):
+def _tested_rows(ttest_ind, rows, norm_rows, gene_to_tot_counts, ref_cols, test_cols, unreported):
+    """the t-test of each reported row whose two conditions' median read counts differ
+    by more than MIN_MEDIAN_COUNT_DIFF"""
+    allids, allpval, alldeltas = [], [], []
+    for row, norm_row in zip(rows, norm_rows):
+        if ((row.isoform_id not in unreported)
+                and (median_count_difference(row, ref_cols, test_cols) > MIN_MEDIAN_COUNT_DIFF)):
+            tested = row_ttest(ttest_ind, norm_row, gene_to_tot_counts[norm_row.gene_id],
+                               ref_cols, test_cols)
+            if tested is not None:
+                deltausage, pval = tested
+                allids.append((norm_row.gene_id, norm_row.isoform_id))
+                allpval.append(pval)
+                alldeltas.append(deltausage)
+    return allids, allpval, alldeltas
+
+def do_mtc_ttest(rows, norm_rows, gene_to_tot_counts, ref_cols, test_cols, unreported, counts_format):
     """the t-test of each row but those of unreported, whose counts are in their
-    gene's total all the same"""
+    gene's total all the same.  rows are the counts matrix rows and norm_rows the
+    gene-normalized ones taken from them, in the same order"""
     # imported here rather than at module scope; scipy takes 0.7s to import and
     # this is the only use of it, which would be paid by every flair command
     from scipy.stats import ttest_ind
-    allids, allpval, alldeltas = [], [], []
-    for row in rows:
-        if row.isoform_id not in unreported:
-            tested = row_ttest(ttest_ind, row, gene_to_tot_counts[row.gene_id], ref_cols, test_cols)
-            if tested is not None:
-                deltausage, pval = tested
-                allids.append((row.gene_id, row.isoform_id))
-                allpval.append(pval)
-                alldeltas.append(deltausage)
+    allids, allpval, alldeltas = _tested_rows(ttest_ind, rows, norm_rows, gene_to_tot_counts,
+                                              ref_cols, test_cols, unreported)
 
     if len(allpval) == 0:
-        raise FlairInputDataError(f"no {counts_format.row_noun}'s median count differs between the two "
-                                  f"conditions by more than {MIN_MEDIAN_COUNT_DIFF} reads, so there is "
-                                  "nothing to test; check that the conditions compared are the ones meant "
-                                  "and that the matrix contains read counts rather than counts per million")
+        # a warning, not an error: DESeq2 and DRIMSeq filter for themselves and have
+        # their own results to report, which stopping here discarded
+        logging.warning(f"no {counts_format.row_noun}'s median count differs between the two "
+                        f"conditions by more than {MIN_MEDIAN_COUNT_DIFF} reads, so the t-test "
+                        "has nothing to test; check that the conditions compared are the ones "
+                        "meant and that the matrix contains read counts rather than counts per "
+                        "million")
+        return allids, alldeltas, []
 
     # Apply multiple-testing correction.  This is Holm-Sidak, not Benjamini-Hochberg
     # as this comment used to read: the adjusted values control the family-wise error
@@ -183,7 +206,7 @@ def do_mtc_ttest(rows, gene_to_tot_counts, ref_cols, test_cols, unreported, coun
     return allids, alldeltas, corrpval
 
 
-def get_sig_from_norm_by_gene(outname, norm_rows, ref_cols, test_cols, unreported, counts_format):
+def get_sig_from_norm_by_gene(outname, rows, norm_rows, ref_cols, test_cols, unreported, counts_format):
     """
     This function runs t-tests with multiple testing correction on isoform counts normalized by gene
     This method does differential isoform usage testing, but accounts for differences in gene expression
@@ -191,11 +214,11 @@ def get_sig_from_norm_by_gene(outname, norm_rows, ref_cols, test_cols, unreporte
     """
 
     gene_to_tot_counts = get_gene_to_counts(norm_rows)
-    allids, alldeltas, corrpval = do_mtc_ttest(norm_rows, gene_to_tot_counts, ref_cols,
+    allids, alldeltas, corrpval = do_mtc_ttest(rows, norm_rows, gene_to_tot_counts, ref_cols,
                                                test_cols, unreported, counts_format)
 
     with iso_usage_change_writer(outname) as out:
-        for i in range(len(allids)):
+        for i in range(len(corrpval)):
             gene_id, isoform_id = allids[i]
             if corrpval[i] < 0.05:
                 out.writeColumns(gene_id=gene_id, isoform_id=isoform_id,
@@ -344,12 +367,17 @@ def _check_sample_design(quant_table_tsv, groups, batches):
                                   f"{quant_table_tsv}, batch1 rather than 1")
 
 
-def _write_formula_matrix_file(workdir, samples, groups, batches, combos):
-    """the formula matrix the R scripts are given.  DESeq2 models batch when the
-    matrix has a batch column, so it is written only when batch varies and is not a
-    linear combination of condition.  The no-batch branches used to differ only in a
-    stray leading space in the condition column name"""
-    with_batch = (len(combos) != 2) and (len(set(batches)) > 1)
+def _write_formula_matrix_file(workdir, samples, groups, batches):
+    """the formula matrix the R scripts are given.  DESeq2 and DRIMSeq model batch when
+    the matrix has a batch column, so it is written only when ~ condition + batch can
+    be fitted: with batches nested inside a condition, or a batch of its own for each
+    sample, the design is rank deficient and both stop.  The no-batch branches used to
+    differ only in a stray leading space in the condition column name"""
+    with_batch = batch_is_estimable(groups, batches)
+    if (not with_batch) and (len(set(batches)) > 1):
+        logging.info('the batches of the sample info cannot be estimated alongside the conditions, '
+                     'either because a batch contains one condition or because it contains one sample: '
+                     'this run models the condition alone')
     formula_rows = [FormulaRow(sample, group, batch)
                     for sample, group, batch in zip(samples, groups, batches)]
     formula_matrix_file = workdir + "/formula_matrix.tsv"
@@ -357,8 +385,18 @@ def _write_formula_matrix_file(workdir, samples, groups, batches, combos):
     return formula_matrix_file
 
 
+def _check_filtered_not_empty(matrix_file, noun, quant_table_tsv, min_expression):
+    """DESeq2 is given a table of what passed --min_expression; with nothing in it,
+    DESeqDataSet stops on a message naming neither the option nor the matrix"""
+    if count_records(matrix_file) <= 1:
+        raise FlairInputDataError(f"no {noun} of {quant_table_tsv} reaches --min_expression "
+                                  f"{min_expression} reads in either condition, so there is nothing "
+                                  f"for DESeq2 to test; lower --min_expression, or check that the "
+                                  "matrix contains read counts rather than counts per million")
+
+
 def _run_r_tests(*, workdir, output, grouped, quant_table_tsv, condition_a, condition_b, threads,
-                 formula_matrix_file):
+                 min_expression, formula_matrix_file):
     "DESeq2 for expression, where the counts are of isoforms, and DRIMSeq for usage"
     iso_matrix_file = workdir + "/filtered_iso_counts_ds2.tsv"
     gene_matrix_file = workdir + "/filtered_gene_counts_ds2.tsv"
@@ -368,6 +406,8 @@ def _run_r_tests(*, workdir, output, grouped, quant_table_tsv, condition_a, cond
     # of flair spliceevents counts only usage is tested
     expression_tested = grouped.format is QUANTIFY_COUNTS
     if expression_tested:
+        _check_filtered_not_empty(gene_matrix_file, 'gene', quant_table_tsv, min_expression)
+        _check_filtered_not_empty(iso_matrix_file, grouped.format.row_noun, quant_table_tsv, min_expression)
         run_deseq2("genes_deseq2", 'gene_id', workdir, condition_a, condition_b, gene_matrix_file,
                    output, formula_matrix_file)
         run_deseq2("isoforms_deseq2", 'isoform_id', workdir, condition_a, condition_b, iso_matrix_file,
@@ -404,7 +444,6 @@ def calculate_sig(*, counts_matrix, output, condition_a, condition_b, min_expres
     # tables are written with them, so they are the matrix's own column names; a
     # matrix of two columns of one name is rejected when it is read
     samples = [si.sample_id for si in sample_infos]
-    combos = set([(groups.index(x), batches.index(y)) for x, y in zip(groups, batches)])
 
     condition_a, condition_b = select_condition_pair(groups, condition_a, condition_b,
                                                      quant_table_tsv)
@@ -421,17 +460,19 @@ def calculate_sig(*, counts_matrix, output, condition_a, condition_b, min_expres
         # indexes apply to them
         norm_rows = calc_gene_norm_sig(workdir, counts_rows, samples)
         get_sig_from_norm_by_gene(compressed_path(output + '.isoforms_sig_exp_change_norm_by_gene.tsv'),
-                                  norm_rows, a_cols, b_cols, grouped.unreported, grouped.format)
+                                  counts_rows, norm_rows, a_cols, b_cols, grouped.unreported,
+                                  grouped.format)
 
         # Convert count tables to dataframe and update isoform objects.
         usage = ReadUsage()
         genes, isoforms = separate_tables(counts_rows, s_filter, samples, a_cols, b_cols, workdir, usage)
         usage.write(compressed_path(output + READ_USAGE_SUFFIX))
 
-        formula_matrix_file = _write_formula_matrix_file(workdir, samples, groups, batches, combos)
+        formula_matrix_file = _write_formula_matrix_file(workdir, samples, groups, batches)
         expression_tested = _run_r_tests(workdir=workdir, output=output, grouped=grouped,
                                          quant_table_tsv=quant_table_tsv, condition_a=condition_a,
                                          condition_b=condition_b, threads=threads,
+                                         min_expression=min_expression,
                                          formula_matrix_file=formula_matrix_file)
         report_results(output, condition_a, condition_b, grouped.format, expression_tested)
 

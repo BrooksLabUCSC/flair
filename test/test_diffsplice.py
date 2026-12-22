@@ -71,3 +71,16 @@ def test_a_batch_for_each_condition_cannot_be_told_from_the_condition():
 def test_a_batch_holding_both_conditions_is_modelled():
     samples = _samples(('A', 'b1'), ('A', 'b2'), ('B', 'b1'), ('B', 'b2'))
     check_batch_modelled(samples, 'counts.tsv')
+
+def test_batches_nested_in_a_condition_are_rejected():
+    "two batches within each condition and none crossing: DRIMSeq stops at dmPrecision"
+    samples = _samples(('A', 'b1'), ('A', 'b2'), ('A', 'b1'),
+                       ('B', 'b3'), ('B', 'b4'), ('B', 'b3'))
+    with pytest.raises(FlairInputDataError, match='more than one condition'):
+        check_batch_modelled(samples, 'counts.tsv')
+
+def test_a_batch_for_each_sample_is_rejected():
+    samples = _samples(('A', 'b1'), ('A', 'b2'), ('A', 'b3'),
+                       ('B', 'b4'), ('B', 'b5'), ('B', 'b6'))
+    with pytest.raises(FlairInputDataError, match='more than one condition'):
+        check_batch_modelled(samples, 'counts.tsv')

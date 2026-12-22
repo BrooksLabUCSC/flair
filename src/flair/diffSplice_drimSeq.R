@@ -15,8 +15,6 @@ source(file.path(dirname(sub("^--file=", "",
 parse_arguments <- function() {
   parser <- ArgumentParser(description = 'run dirmSeq')
   parser$add_argument("--matrix", required=TRUE, help="Input DRIM-Seq formatted count files.")
-  parser$add_argument("--out_prefix", required=TRUE,
-                      help="Write result tables as <out_prefix>.<name>.")
   parser$add_argument("--workdir", required=TRUE,
                       help="Directory for the unfiltered tables and other intermediates.")
   parser$add_argument("--prefix", required=TRUE, help="Specify file prefix.")
@@ -95,26 +93,26 @@ run_DRIMSeq <- function(args) {
   contrast <- grep("condition", colnames(design_full), value=TRUE)
   d <- dmTest(d, coef = contrast, verbose = 1, BPPARAM = BPPARAM)
 
-  # Capture results
+  # Capture results.  Every fitted feature is written, with its unadjusted p-value:
+  # DRIMSeq is run once per event type, so the adj_pvalue it reports here is corrected
+  # within one type, and flair diffsplice corrects over the four types together
   res <- merge(proportions(d), results(d, level = "feature"), by=c("feature_id", "gene_id"))
+  # proportions() builds its columns with data.frame, which rewrites a sample id
+  # containing anything outside [A-Za-z0-9._].  The columns are the samples given to
+  # dmDSdata, in that order, between the two id columns and the four test columns
+  names(res)[seq(3, ncol(res) - 4)] <- formulaDF$sample_id
   res_out_path <- tsvCompressedPath(file.path(workdir, sprintf("%s_%s_v_%s_drimseq_results.tsv", args$prefix, args$condition_a, args$condition_b)), args$compress)
   tsvWriteTable(res, res_out_path, row.names=FALSE)
 
-  # Finalize and write the results
-  clean_out_path <- tsvCompressedPath(sprintf("%s.drimseq_%s_%s_v_%s.tsv", args$out_prefix, args$prefix, args$condition_a, args$condition_b), args$compress)
-  res <- res[order(res$adj_pvalue),]
-  res <- subset(res, adj_pvalue <= 0.05)
-  final_idx <- ncol(res) - 4
-  outdf <- data.frame(res[,1:2], round(res[,3:final_idx], 3), lr = round(res[["lr"]], 2), adj_pvalue = signif(res[["adj_pvalue"]], 3))
-  tsvWriteTable(outdf, clean_out_path, row.names=FALSE)
-
-  return(clean_out_path)
+  return(res_out_path)
 }
 
 # Main function, runs the tests in order
 main <- function() {
   args <- parse_arguments()
-  outfile <- run_DRIMSeq(args)
+  # invisible: Rscript prints the value of the last expression, so the result path
+  # was written to stdout, where the run's own output goes
+  invisible(run_DRIMSeq(args))
 }
 
 main()

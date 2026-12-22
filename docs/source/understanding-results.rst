@@ -311,9 +311,10 @@ flair diffexp and flair diffsplice
      - flair diffsplice: DRIMSeq's dmFilter left the event untested, by
        ``--min_samps_gene_expr``, ``--min_samps_feature_expr``, ``--min_gene_expr``
        and ``--min_feature_expr`` together.  The counts are of the events given to
-       DRIMSeq against those it reported, since the filtering is its own, so the four
-       thresholds are one reason here.  A stage per event type, since the question is
-       usually about one of them.
+       DRIMSeq against those it tested, since the filtering is its own, so the four
+       thresholds are one reason here.  An event it tested and found not significant
+       is counted as left, not as filtered.  A stage per event type, since the
+       question is usually about one of them.
 
 flair quantify
 --------------

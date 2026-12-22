@@ -125,6 +125,13 @@ def test_event_quant_rejects_other_columns(tmp_path):
     with pytest.raises(Exception, match="event quant TSV must have the columns"):
         EventQuantReader(path)
 
+def test_event_quant_rejects_a_sample_named_like_a_fixed_column(tmp_path):
+    "R selects the matrix columns by name, and would take such a column twice"
+    path = tsv_path(tmp_path, 'events.quant.tsv')
+    with pytest.raises(Exception, match="sample coordinate cannot name a column"):
+        with event_quant_writer(path, ['s1', 'coordinate']):
+            pass
+
 def test_diffsplice_fishers_round_trip(tmp_path):
     path = tsv_path(tmp_path, 'fishers.tsv')
     columns = event_quant_columns(['s1', 's2'])

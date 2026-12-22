@@ -799,7 +799,7 @@ test-quantify-help: mkdirs
 ###
 # FLAIR DIFFEXP
 ###
-diffexp-tests: test-diffexp test-diffexp-compress test-diffexp-colorder test-diffexp-spliceevents test-diffexp-help
+diffexp-tests: test-diffexp test-diffexp-compress test-diffexp-colorder test-diffexp-spliceevents test-diffexp-names test-diffexp-help
 
 # the conditions are named, so which one is the reference does not depend on where
 # their columns fall in the counts matrix
@@ -841,6 +841,27 @@ test-diffexp-spliceevents: mkdirs
 	! grep -q '|other' $O/$@.isoforms_drimseq_MCF7_v_A549.tsv $O/$@.isoforms_sig_exp_change_norm_by_gene.tsv
 	$(call cmp_expect,$@.isoforms_drimseq_MCF7_v_A549.tsv)
 	$(call cmp_expect,$@.isoforms_sig_exp_change_norm_by_gene.tsv)
+
+# the basic counts with the conditions and samples named as cell lines are, with a
+# hyphen.  The recipe writes the sample info beside the matrix as well, since the
+# column names no longer carry the condition and the batch
+${TI}/hyphen.counts.tsv: $(BASIC_COUNTS_MATRIX)
+	@mkdir -p ${TI}
+	awk -F'\t' -v OFS='\t' 'NR==1{$$3="MCF-7-r1"; $$4="MCF-7-r2"; $$5="MCF-7-r3"; $$6="A-549-r1"; $$7="A-549-r2"; $$8="A-549-r3"} {print}' $< > $@.$$$$.tmp && mv -f $@.$$$$.tmp $@
+	printf 'sample_id\tcondition\tbatch\nMCF-7-r1\tMCF-7\tbatch1\nMCF-7-r2\tMCF-7\tbatch1\nMCF-7-r3\tMCF-7\tbatch1\nA-549-r1\tA-549\tbatch1\nA-549-r2\tA-549\tbatch1\nA-549-r3\tA-549\tbatch1\n' > ${TI}/hyphen.sample_info.tsv
+
+# condition and sample names containing a hyphen, which R's make.names rewrites:
+# DESeq2 names its coefficient with it and the DRIMSeq proportion columns must not be
+# rewritten with it.  The results are those of test-diffexp, which differs only in the
+# names
+test-diffexp-names: mkdirs ${TI}/hyphen.counts.tsv
+	flair diffexp --counts_matrix ${TI}/hyphen.counts.tsv -o $O/$@ --min_expression 1 \
+	   --condition_a MCF-7 --condition_b A-549
+	$(call cmp_expect_named,$@.genes_deseq2_MCF-7_v_A-549.tsv,test-diffexp.genes_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_deseq2_MCF-7_v_A-549.tsv,test-diffexp.isoforms_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_sig_exp_change_norm_by_gene.tsv,test-diffexp.isoforms_sig_exp_change_norm_by_gene.tsv)
+	head -1 $O/$@.isoforms_drimseq_MCF-7_v_A-549.tsv | grep -q 'MCF-7-r1	MCF-7-r2	MCF-7-r3	A-549-r1	A-549-r2	A-549-r3'
+	diff <(sed 1d $E/test-diffexp.isoforms_drimseq_MCF7_v_A549.tsv) <(sed 1d $O/$@.isoforms_drimseq_MCF-7_v_A-549.tsv)
 
 test-diffexp-help: mkdirs
 	flair diffexp --help > $O/$@.out
@@ -2035,7 +2056,7 @@ TEST_INPUT_FILES = ${GENOME_FA} ${REFSEQ_GENOME_FA} ${ONECHROM_GENOME_FA} ${BGZI
 	${TI}/basic.annotation.gtf.gz ${TI}/basic.counts_matrix.diffexp.tsv.gz \
 	${TI}/basic.counts_matrix.diffsplice.tsv.gz ${TI}/basic.isoforms.diffsplice.bed.gz \
 	${TI}/basic.shortread_junctions.tab.gz ${TI}/test-collapse-annot.isoforms.bed.gz \
-	${TI}/test-quantify.isoforms.counts.tsv.gz
+	${TI}/test-quantify.isoforms.counts.tsv.gz ${TI}/hyphen.counts.tsv
 
 test-inputs: ${TEST_INPUT_FILES}
 

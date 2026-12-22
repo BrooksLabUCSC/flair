@@ -8,16 +8,16 @@ from flair import FlairInputDataError
 from flair import read_usage
 from flair.io_utils import keep_or_remove, make_run_temp_dir, run_program
 from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
-from flair.run_checks import (check_option_ranges, count_records, precheck,
-                              report_result_count)
+from flair.run_checks import check_option_ranges, precheck, report_result_count
+from flair.batch_design import batch_is_estimable
 from flair.conditions import select_condition_pair
 from flair.counts_matrix_tsv import read_isoform_ids, describe_ids
 from flair.drimseq_input import check_feature_ids_unique
+from flair.drimseq_result_tsv import adjust_over_results, read_raw_results, write_results
 from flair.event_quant_tsv import EventQuantReader
 from flair.sample_info_tsv import read_sample_info, write_sample_info
 from flair.pycbio.hgdata.bed import BedReader
 from flair.pycbio.sys import fileOps
-from flair.pycbio.tsv import TsvWriter
 from flair.output_compress import compressed_path, output_compression, output_paths
 
 pkgdir = osp.dirname(osp.realpath(__file__))
@@ -132,23 +132,23 @@ def check_isoform_ids(isoform_bed, counts_matrix):
 
 def check_batch_modelled(sample_infos, counts_matrix):
     """--batch adds the batch of each sample to the DRIMSeq model, which can be fitted
-    only when the samples of the comparison are in more than one batch and the batches
-    are not the conditions under other names.  Without this check R stops in
-    model.matrix with "contrasts can be applied only to factors with 2 or more
-    levels", which names neither the option nor the file to correct."""
+    only when ~ condition + batch is of full rank: the samples of the comparison must
+    be in more than one batch, and no batch may be determined by the condition or by
+    the sample.  Without this check R stops in dmPrecision with "Design matrix not of
+    full rank", which names neither the option nor the file to correct."""
     conditions = [si.condition for si in sample_infos]
     batches = [si.batch for si in sample_infos]
-    combos = {(conditions.index(condition), batches.index(batch))
-              for condition, batch in zip(conditions, batches)}
     if len(set(batches)) < 2:
         raise FlairInputDataError(f"--batch needs the samples of {conditions[0]} and {conditions[-1]} in more "
                                   f"than one batch; the sample info beside {counts_matrix} puts them all in "
                                   f"{batches[0]}.  Drop --batch, or give the batches in the flair quantify "
                                   "manifest and quantify again")
-    if len(combos) == len(set(conditions)):
-        raise FlairInputDataError(f"--batch needs a batch containing samples of more than one condition; in the "
-                                  f"sample info beside {counts_matrix} each condition has a batch of its own, "
-                                  "so the batch and the condition cannot be distinguished.  Drop --batch")
+    if not batch_is_estimable(conditions, batches):
+        raise FlairInputDataError(f"--batch needs each batch to contain samples of more than one condition; in "
+                                  f"the sample info beside {counts_matrix} the batches "
+                                  f"({', '.join(sorted(set(batches)))}) cannot be distinguished from the "
+                                  f"conditions ({', '.join(sorted(set(conditions)))}), either because a batch "
+                                  "contains one condition or because it contains one sample.  Drop --batch")
 
 def diff_splice(*, isoform_bed, counts_matrix, output, threads, test, min_samps_gene_expr,
                 min_samps_feature_expr, min_gene_expr, min_feature_expr, batch,
@@ -172,20 +172,20 @@ def diff_splice(*, isoform_bed, counts_matrix, output, threads, test, min_samps_
 
 def report_event_counts(filebase):
     """The events of each type the run called, which are otherwise four tables to
-    open."""
-    counts = {event: max(count_records(compressed_path(f'{filebase}.{event}.events.quant.tsv')) - 1, 0)
+    open.  Returns them, since the read usage counts them against what DRIMSeq tested"""
+    counts = {event: count_events(compressed_path(f'{filebase}.{event}.events.quant.tsv'))
               for event in EVENT_TYPES}
     logging.info('events called: ' + ', '.join(f'{event} {count}' for event, count in counts.items()))
     report_result_count('splicing event', sum(counts.values()),
                         remedy='check that the isoform BED is the one the counts matrix was made from, '
                         'and that its genes have more than one isoform')
+    return counts
 
 
-def report_tested_events(output, condition_a, condition_b):
+def report_tested_events(reported):
     "what DRIMSeq reported for each event type, which an empty table does not state"
     for event in EVENT_TYPES:
-        path = drimseq_result_path(output, event, condition_a, condition_b)
-        report_result_count(f'{event} event with differential usage', max(count_records(path) - 1, 0),
+        report_result_count(f'{event} event with differential usage', reported[event],
                             plural_what=f'{event} events with differential usage',
                             remedy='check that the conditions compared are the ones meant, or lower '
                             '--min_samps_gene_expr and --min_samps_feature_expr')
@@ -212,7 +212,7 @@ def call_and_test_events(*, isoform_bed, counts_matrix, output, workdir, threads
     with fileOps.AtomicFileOpen(compressed_path(filebase + '.es.events.quant.tsv'), 'w') as quant_fh:
         call_events(es_as_inc_excl_to_counts, [counts_matrix, es_events_tsv], stdout=quant_fh)
 
-    report_event_counts(filebase)
+    called = report_event_counts(filebase)
 
     # --condition_a and --batch imply --test, as each is only used in the testing
     # below: given without it, they were read and nothing was done with them
@@ -231,7 +231,7 @@ def call_and_test_events(*, isoform_bed, counts_matrix, output, workdir, threads
         formula_tsv = os.path.join(workdir, 'formula_matrix.tsv')
         write_sample_info(formula_tsv, sample_infos)
         ds_command = ['Rscript', diffSplice_drimSeq, '--threads', threads,
-                      '--out_prefix', output, '--workdir', workdir,
+                      '--workdir', workdir,
                       '--condition_a', condition_a, '--condition_b', condition_b,
                       '--formula', formula_tsv,
                       '--min_samps_gene_expr', min_samps_gene_expr,
@@ -244,11 +244,14 @@ def call_and_test_events(*, isoform_bed, counts_matrix, output, workdir, threads
             ds_command += ['--batch']
         usage = ReadUsage()
         with open(workdir + '/ds.stderr.txt', 'w') as ds_stderr:
-            for event in EVENT_TYPES:
-                run_drimseq_event(ds_command, event, filebase, workdir, ds_stderr,
-                                  output, condition_a, condition_b, sample_infos, usage)
+            raw_paths = {event: run_drimseq_event(ds_command, event, filebase, workdir, ds_stderr,
+                                                  condition_a, condition_b)
+                         for event in EVENT_TYPES}
+        reported = write_drimseq_results(output=output, raw_paths=raw_paths, called=called,
+                                         condition_a=condition_a, condition_b=condition_b,
+                                         sample_infos=sample_infos, usage=usage)
         usage.write(compressed_path(output + READ_USAGE_SUFFIX))
-        report_tested_events(output, condition_a, condition_b)
+        report_tested_events(reported)
     else:
         logging.info('no statistical test was run: give --condition_a and --condition_b, or --test, '
                      'to test the events with DRIMSeq')
@@ -263,44 +266,59 @@ def drimseq_result_path(output, event, condition_a, condition_b):
     "the result file for one event type, as diffSplice_drimSeq.R names it"
     return compressed_path(f'{output}.drimseq_{event}_{condition_a}_v_{condition_b}.tsv')
 
-def write_empty_drimseq_result(output, event, condition_a, condition_b, sample_infos):
-    """The file DRIMSeq would have written had the event type called anything, so that
-    a run always writes the four results it declares.  The columns are the ones
-    diffSplice_drimSeq.R ends with: the two ids, the samples of this comparison in
-    formula order, then lr and adj_pvalue."""
-    samples = [si.sample_id for si in sample_infos
-               if si.condition in (condition_a, condition_b)]
-    columns = ['feature_id', 'gene_id'] + samples + ['lr', 'adj_pvalue']
-    with TsvWriter(drimseq_result_path(output, event, condition_a, condition_b),
-                   columns=columns, defaultColType=str):
-        pass
+def raw_result_path(workdir, event, condition_a, condition_b):
+    """the result of every feature DRIMSeq fitted for one event type, as
+    diffSplice_drimSeq.R names it in the run directory"""
+    return compressed_path(os.path.join(workdir,
+                                        f'{event}_{condition_a}_v_{condition_b}_drimseq_results.tsv'))
 
-def run_drimseq_event(ds_command, event, filebase, workdir, ds_stderr,
-                      output, condition_a, condition_b, sample_infos, usage):
+def run_drimseq_event(ds_command, event, filebase, workdir, ds_stderr, condition_a, condition_b):
+    """DRIMSeq on one event type, returning the raw result table it wrote, or None when
+    the type called no events."""
     matrixfile = compressed_path(f'{filebase}.{event}.events.quant.tsv')
     if empty_matrix(matrixfile):
         logging.info(f'{event} event matrix file empty, not running DRIMSeq')
-        write_empty_drimseq_result(output, event, condition_a, condition_b, sample_infos)
-    else:
-        check_feature_ids_unique(matrixfile)
-        cur_command = ds_command + ['--matrix', matrixfile, '--prefix', event]
-        run_program(cur_command, stderr=ds_stderr, doing=f'on the {event} events',
-                    diagnostics_file=f'{workdir}/ds.stderr.txt')
-    _count_tested_events(usage, event, matrixfile,
-                         drimseq_result_path(output, event, condition_a, condition_b))
+        return None
+    check_feature_ids_unique(matrixfile)
+    cur_command = ds_command + ['--matrix', matrixfile, '--prefix', event]
+    run_program(cur_command, stderr=ds_stderr, doing=f'on the {event} events',
+                diagnostics_file=f'{workdir}/ds.stderr.txt')
+    return raw_result_path(workdir, event, condition_a, condition_b)
 
 
-def _count_tested_events(usage, event, matrixfile, result_path):
+def write_drimseq_results(*, output, raw_paths, called, condition_a, condition_b, sample_infos, usage):
+    """The result table of each event type, always written, so that a run writes the
+    four results it declares.  The p-values are adjusted over the tested features of
+    the four types together, which are the events of this run, rather than within each
+    type on its own.  Returns the events reported for each type."""
+    samples = [si.sample_id for si in sample_infos
+               if si.condition in (condition_a, condition_b)]
+    results = {event: (read_raw_results(path, samples) if path is not None else [])
+               for event, path in raw_paths.items()}
+    adjusted = adjust_over_results(results)
+    reported = {}
+    for event in EVENT_TYPES:
+        _count_tested_events(usage, event, called[event], results[event])
+        reported[event] = write_results(drimseq_result_path(output, event, condition_a, condition_b),
+                                        samples, adjusted[event])
+    return reported
+
+
+def _count_tested_events(usage, event, called, results):
     """The events of one type that DRIMSeq tested, against those given to it: the rest
     are what dmFilter left out, by --min_samps_gene_expr, --min_samps_feature_expr,
-    --min_gene_expr and --min_feature_expr together.  Counted from the files, since
-    the filtering is DRIMSeq's own."""
+    --min_gene_expr and --min_feature_expr together.  Both counts are of events, each
+    of which has a row for each of its two sides."""
     stage = read_usage.drimseq_stage(event)
-    called = max(count_records(matrixfile) - 1, 0)
-    tested = max(count_records(result_path) - 1, 0)
+    tested = len({result.gene_id for result in results})
     usage.entered(stage, called, unit=read_usage.EVENT)
     usage.count(stage, read_usage.FILTERED_BY_DRIMSEQ, called - tested, unit=read_usage.EVENT)
     usage.left(stage, tested, unit=read_usage.EVENT)
+
+def count_events(event_quant_tsv):
+    "the events of one type, each of which has one row per side rather than one row"
+    with EventQuantReader(event_quant_tsv) as reader:
+        return len({row.coordinate for row in reader})
 
 def empty_matrix(event_quant_tsv):
     "true when an event type called no events, leaving a file of only its header"

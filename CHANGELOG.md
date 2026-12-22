@@ -976,6 +976,32 @@
     the run succeeds or fails, unless `--keep_intermediate`, which still keeps them in
     `<output>.intermediate` for a rerun to correct only the samples whose corrected
     reads are not there, and which is now rejected together with `--temp_dir`.
+  * `flair diffexp` runs with condition names that R rewrites, such as the cell line
+    names MCF-7 and A-549.  DESeq2 builds its coefficient names with `make.names`, so
+    the run stopped with `subscript contains invalid names` after DESeq had fitted.
+    The DRIMSeq result tables of both subcommands also keep the sample ids of the
+    sample info in their proportion columns, where DRIMSeq had rewritten them the same
+    way.
+  * `flair diffexp` and `flair diffsplice --batch` model the batch of each sample when
+    `~ condition + batch` can be fitted, which is the rank of that design matrix rather
+    than a count of condition and batch combinations.  Batches nested inside a
+    condition, and a batch of its own for each sample, were both modelled and stopped
+    the run in `checkFullRank` or `dmPrecision`.  diffexp now models the condition
+    alone and reports why; `--batch` is rejected naming the batches and the conditions.
+  * `flair diffexp` reports an error when no gene or isoform reaches
+    `--min_expression`, naming the option, its value and the matrix, where DESeq2
+    stopped inside `DESeqDataSet` on a message naming neither.
+  * `flair diffexp` warns, rather than stopping, when no row's median count differs
+    between the conditions by more than three reads.  Its t-test had nothing to test,
+    and stopping discarded the DESeq2 and DRIMSeq results, which have their own
+    filtering and would have been reported.
+  * A QC plot that fails no longer discards `flair diffexp` results.  A variance
+    stabilizing transformation that failed, usually too few genes, stopped the run
+    after the gene tables were written and before the isoform ones, which were never
+    written; it now warns and writes the QC plots it has.
+  * `flair diffsplice` counts events rather than table rows.  Each event has a row for
+    each of its two sides, so the events called of each type, the events reported with
+    differential usage, and the read usage table were all doubled.
 * Incompatibles
   * `gtf_to_bed --include_gene` adds a column naming the gene instead of appending
     it to the isoform name.  The annotation BED and FASTA that flair transcriptome
@@ -1086,7 +1112,34 @@
     read is not one transcript when reads are fragmented, so the file is now named
     for what it contains.  The `counts_to_tpm` program is gone: quantify writes the
     table itself (#718).
-    
+  * `flair diffsplice` adjusts the p-values of the four event types as one family.
+    DRIMSeq is run once per type, so `adj_pvalue` was corrected within a type and the
+    0.05 cut controlled the false discovery rate of four families rather than of the
+    events the run tested.  The four `drimseq_<event>_A_v_B.tsv` tables are now written
+    by flair from the raw DRIMSeq result of each type, which is kept in the run
+    directory with `--keep_intermediate`.
+  * `flair diffsplice` calls exon skipping events from the quantified isoforms alone,
+    as it already called the other three types.  An event whose inclusion or exclusion
+    side came only from isoforms the counts matrix has no row for was written with that
+    side zero in every sample, and passed to DRIMSeq with the pseudocount.
+  * `flair diffsplice` read usage counts `filtered_by_drimseq` as the events dmFilter
+    left untested, which is what it is documented to be.  It was the events given to
+    DRIMSeq less the significant ones, so every event tested and found not significant
+    was counted as filtered.
+  * `flair diffexp` applies its three-read median filter to the counts matrix rather
+    than to the counts normalized by gene.  The normalization rescales each sample so
+    its gene totals the gene's average, which in a gene whose depth differs between the
+    conditions turned one read per sample into hundreds and passed the filter.
+  * `flair diffexp` does not test a row whose replicates are constant in both
+    conditions.  Such a comparison has no estimate of variability and scipy gives it a
+    p-value of exactly 0, which was reported as the strongest result of the run; the
+    rounding to integers in the normalization makes constant replicates common at low
+    counts.
+  * The DRIMSeq table of `flair diffexp` on a `flair spliceevents` counts table
+    adjusts its p-values over the features it reports.  The `other` row of each event
+    was part of DRIMSeq's family and dropped afterwards, so the adjusted values were
+    corrected for rows the run states are not alternatives to test.
+
 ## [v3.0.0] 2025-11-31
 * General
   * Bug fixes since v3.0.0b1

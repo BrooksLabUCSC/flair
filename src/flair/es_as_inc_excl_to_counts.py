@@ -12,14 +12,13 @@ from flair.cli_help import FlairHelpFormatter
 from flair.pycbio.sys import cli
 import numpy as np
 
-def side_counts(data, n_samps, isos):
+def side_counts(data, isos):
     "the counts of one side of an event, summed over its isoforms"
-    vals = np.asarray([data.get(iso, np.zeros(n_samps, dtype=np.int64)) for iso in isos])
+    vals = np.asarray([data[iso] for iso in isos])
     return np.sum(vals, axis=0)
 
 def write_es_events(counts_matrix_tsv, es_events_tsv):
     sample_names = read_sample_columns(counts_matrix_tsv)
-    n_samps = len(sample_names)
     # int64, so a large count is written plainly rather than in scientific notation
     # and is not rounded at the 24 bit mantissa of float32
     data = {row.isoform_id: np.asarray(row.counts, dtype=np.int64)
@@ -27,14 +26,20 @@ def write_es_events(counts_matrix_tsv, es_events_tsv):
 
     with EventQuantWriter(None, sample_names, outFh=sys.stdout) as writer:
         for row in EsEventsReader(es_events_tsv):
-            # an exon needs an isoform on each side to be a skipping event
-            if row.inclusion_isos and row.exclusion_isos:
-                writer.writeSide('inclusion', row.exon, row.exon,
-                                 side_counts(data, n_samps, row.inclusion_isos),
-                                 row.inclusion_isos)
-                writer.writeSide('exclusion', row.exon, row.exon,
-                                 side_counts(data, n_samps, row.exclusion_isos),
-                                 row.exclusion_isos)
+            _write_event(writer, data, row)
+
+def _write_event(writer, data, row):
+    """One exon's event, from the isoforms the counts matrix has a row for.  es_as
+    graphs every isoform of the BED, as it must to find the skipping junctions, while
+    the alternative splice site and intron retention events are called from the
+    quantified isoforms alone (call_diffsplice_events); an event called from
+    unquantified isoforms has a side of all zeros and is no event of these counts"""
+    inclusion = [iso for iso in row.inclusion_isos if iso in data]
+    exclusion = [iso for iso in row.exclusion_isos if iso in data]
+    # an exon needs an isoform on each side to be a skipping event
+    if inclusion and exclusion:
+        writer.writeSide('inclusion', row.exon, row.exon, side_counts(data, inclusion), inclusion)
+        writer.writeSide('exclusion', row.exon, row.exon, side_counts(data, exclusion), exclusion)
 
 def build_parser():
     parser = argparse.ArgumentParser(prog='es_as_inc_excl_to_counts', description=__doc__,

@@ -1,10 +1,9 @@
 sample	region	stage	reason	unit	count	gene
-		drimseq_filtering_es	entered	event	6	
-		drimseq_filtering_es	filtered_by_drimseq	event	6	
-		drimseq_filtering_es	left	event	0	
+		drimseq_filtering_es	entered	event	1	
+		drimseq_filtering_es	left	event	1	
 		drimseq_filtering_alt5	entered	event	0	
 		drimseq_filtering_alt5	left	event	0	
-		drimseq_filtering_alt3	entered	event	2	
-		drimseq_filtering_alt3	left	event	2	
+		drimseq_filtering_alt3	entered	event	1	
+		drimseq_filtering_alt3	left	event	1	
 		drimseq_filtering_ir	entered	event	0	
 		drimseq_filtering_ir	left	event	0	
