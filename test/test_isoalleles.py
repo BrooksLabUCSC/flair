@@ -7,6 +7,7 @@ The fixture is one isoform on chr1, + strand, of exons [100, 200), [400, 500) an
 (A21) has its middle base at chr1:412 (1-based), a germline het C>A (p.A21D) phased
 on H2, and codon 30 (A31) at chr1:442, a somatic C>T (p.A31V).
 """
+import re
 import gzip
 import subprocess
 import sys
@@ -18,7 +19,8 @@ from flair.flair_bed import FlairBed
 from flair.flair_isoalleles import check_options, isoalleles
 from flair.isoallele_genes import GUARANTEED, TERMINAL, GeneOutput, process_gene, site_class
 from flair.isoallele_sequences import build_transcript, call_cds, frameshift_residue, protein_change
-from flair.isoallele_variants import (HOMOZYGOUS, PHASED_HET, UNPHASED_HET, ReadAlleles, Variant, germline_variants,
+from flair.isoallele_variants import (HOMOZYGOUS, PHASED_HET, UNPHASED_HET, ReadAlleles, Variant,
+                                      check_variant_in_genome, germline_variants,
                                       parse_variant)
 from flair.read_map_index import ReadMapIndex
 
@@ -64,8 +66,9 @@ def _transcript_index(gpos0):
 
 
 def _read(header, name, alleles=(), hp=None, delete=None):
-    """a full-length read of the isoform with the alleles given, with HP tag hp,
-    and with the base at genome position delete (0-based) deleted"""
+    """a full-length read of the isoform with the alleles given, with HP tag hp, which
+    may be an (HP, PS) pair where the phase block matters, and with the base at genome
+    position delete (0-based) deleted"""
     seq = list(TRANSCRIPT)
     for key in alleles:
         seq[_transcript_index(key.pos - 1)] = key.alt
@@ -79,8 +82,9 @@ def _read(header, name, alleles=(), hp=None, delete=None):
         del seq[_transcript_index(delete)]
     read.query_sequence = ''.join(seq)
     if hp is not None:
-        read.set_tag('HP', hp)
-        read.set_tag('PS', 100)
+        tag, ps = hp if isinstance(hp, tuple) else (hp, 100)
+        read.set_tag('HP', tag)
+        read.set_tag('PS', ps)
     return read
 
 
@@ -195,6 +199,38 @@ def test_germline_calls_phased_by_a_vcf_of_only_their_hets(tmp_path):
     assert kinds == [(300, HOMOZYGOUS, None, None), (412, PHASED_HET, 'H1', 100), (600, UNPHASED_HET, None, None)]
 
 
+def test_an_allele_that_is_not_a_sequence_is_left_out(tmp_path):
+    """a spanning deletion, which DeepVariant writes at every record a deletion it
+    called elsewhere covers, a symbolic allele and a breakend"""
+    path = _vcf(tmp_path, 'symbolic', [(300, 'A', 'G,*', '1|2', 100), (412, 'C', '<DEL>', '0|1', 100),
+                                       (500, 'T', ']chr1:700]T', '0|1', 100), (600, 'T', 'C', '0|1', 100)])
+    with pysam.VariantFile(path) as vcf:
+        called = [(g.key.pos, g.key.alt, g.kind, g.haplotype) for g in germline_variants(vcf.fetch('chr1', 0, 1000))]
+    assert called == [(300, 'G', PHASED_HET, 'H1'), (600, 'C', PHASED_HET, 'H2')]
+
+
+def test_an_allele_that_is_not_a_sequence_reaches_no_sequence(genome, tmp_path):
+    """the whole run: the spanning deletion used to be written into the transcript and
+    stop it in translate_codon, naming neither the VCF nor the variant"""
+    s1 = _bam(tmp_path, 's1', [(12, [], 1, None), (12, [GERMLINE], 2, None)])
+    phased = _vcf(tmp_path, 'phased', [(412, 'C', 'A,*', '1|2', 100)])
+    out = _run(_ctx(tmp_path, genome, {'s1': s1}, phased))
+    assert _sequences(out)['H1'] == ('PRO', 'p.A21D', 'none')
+    assert _sequences(out)['H2'] == ('PRO', 'none', 'none')
+
+
+def test_a_variant_is_checked_against_the_genome(genome):
+    """a variant of another assembly, or with its REF and ALT the wrong way round,
+    matched no isoform and was reported nowhere"""
+    # the fixture genome is 1000 bases of chr1, C outside the exons' GCT codons
+    check_variant_in_genome(genome, Variant('chr1', 412, 'C', 'A'), 'chr1:412:C>A')
+    for key, message in ((Variant('chr2', 412, 'C', 'A'), 'no sequence chr2'),
+                         (Variant('chr1', 1200, 'C', 'A'), 'chr1 is 1000 bases'),
+                         (Variant('chr1', 412, 'A', 'C'), 'has C at chr1:412, not A')):
+        with pytest.raises(FlairInputDataError, match=re.escape(message)):
+            check_variant_in_genome(genome, key, 'v')
+
+
 def test_a_variant_is_given_with_or_without_its_alleles():
     assert parse_variant('chr7:140753336:A>T') == parse_variant('chr7:140753336A>T') == ('chr7', 140753336, 'A', 'T')
     assert parse_variant('chr7:140753336') == ('chr7', 140753336, None, None)
@@ -207,6 +243,21 @@ def test_a_reads_allele_at_a_site():
     carrier, deleted = ReadAlleles(_read(header, 'a', [SOMATIC])), ReadAlleles(_read(header, 'b', delete=441))
     assert (carrier.allele(SOMATIC), carrier.allele(GERMLINE)) == ('alt', 'ref')
     assert deleted.allele(SOMATIC) is None
+
+
+def test_a_reads_allele_at_a_multi_base_substitution():
+    """an MNV took the indel branch with a length of 0, which no CIGAR operation
+    matches, so every read was called ref and the variant reached no sequence"""
+    header = pysam.AlignmentHeader.from_dict({'SQ': [{'SN': 'chr1', 'LN': 1000}]})
+    # the transcript runs GCT codons from chr1:453 of the middle exon
+    mnv = Variant('chr1', 442, 'CT', 'TA')
+    carrier = ReadAlleles(_read(header, 'a', [Variant('chr1', 442, 'C', 'T'), Variant('chr1', 443, 'T', 'A')]))
+    reference = ReadAlleles(_read(header, 'b'))
+    half = ReadAlleles(_read(header, 'c', [Variant('chr1', 442, 'C', 'T')]))
+    assert carrier.allele(mnv) == 'alt'
+    assert reference.allele(mnv) == 'ref'
+    # one base of each is a third sequence, which informs neither allele
+    assert half.allele(mnv) is None
 
 
 def test_site_classes():
@@ -224,9 +275,44 @@ def test_one_samples_reads_by_haplotype_with_each_haplotypes_protein(tmp_path, g
     phased = _vcf(tmp_path, 'phased', [(412, 'C', 'A', '0|1', 100)])
     out = _run(_ctx(tmp_path, genome, {'s1': s1}, phased))
     assert out.counts == [['iso1', 'iso1|H1', [12]], ['iso1', 'iso1|H2', [12]], ['iso1', 'iso1|untagged', [3]]]
-    assert _sequences(out) == {'H1': ('PRO', 'none', 'none'), 'H2': ('PRO', 'p.A21D', 'none')}
+    # every group with reads gets a sequence, the untagged one included: a phased het
+    # is on H1 or H2 alone, so the untagged sequence has the homozygous variants only
+    assert _sequences(out) == {'H1': ('PRO', 'none', 'none'), 'H2': ('PRO', 'p.A21D', 'none'),
+                               'untagged': ('PRO', 'none', 'none')}
     # the unchanged protein keeps the isoform's id
     assert {row[2]: row[7] for row in out.sequences}['H1'] == 'FLP00000001'
+
+
+def test_a_group_with_no_read_gets_no_sequence(tmp_path, genome):
+    """H1 and H2 were written whatever the reads showed, read support 0 and no sample,
+    and reached the BED, the FASTA and flair combine"""
+    s1 = _bam(tmp_path, 's1', [(12, [], 1, None), (3, [], None, None)])
+    phased = _vcf(tmp_path, 'phased', [(412, 'C', 'A', '0|1', 100)])
+    out = _run(_ctx(tmp_path, genome, {'s1': s1}, phased))
+    assert sorted(_sequences(out)) == ['H1', 'untagged']
+    assert len(out.fasta) == len(out.bed) == 2
+
+
+def test_a_haplotype_beyond_h1_and_h2_gets_a_sequence(tmp_path, genome):
+    "an HP tag of 3, which haplotype() reads as H3, was dropped as silently as untagged"
+    s1 = _bam(tmp_path, 's1', [(12, [], 1, None), (12, [GERMLINE], 2, None), (4, [], 3, None)])
+    phased = _vcf(tmp_path, 'phased', [(412, 'C', 'A', '0|1', 100)])
+    out = _run(_ctx(tmp_path, genome, {'s1': s1}, phased))
+    assert sorted(_sequences(out)) == ['H1', 'H2', 'H3']
+    # a phased het is on H1 or H2, so H3 gets the homozygous variants alone
+    assert _sequences(out)['H3'] == ('PRO', 'none', 'none')
+
+
+def test_reads_tagged_in_another_phase_block_are_untagged(tmp_path, genome):
+    """HP 1 of one block is a different haplotype from HP 1 of the next, so grouping
+    the two together put a het of one block on the other's sequence"""
+    s1 = _bam(tmp_path, 's1', [(12, [], 1, None), (12, [GERMLINE], 2, None), (5, [GERMLINE], (1, 700), None)])
+    phased = _vcf(tmp_path, 'phased', [(412, 'C', 'A', '0|1', 100)])
+    out = _run(_ctx(tmp_path, genome, {'s1': s1}, phased))
+    assert out.counts == [['iso1', 'iso1|H1', [12]], ['iso1', 'iso1|H2', [12]], ['iso1', 'iso1|untagged', [5]]]
+    assert ['G1', 'iso1', 'reads of another phase block',
+            "s1: 5 reads are tagged in a phase block other than 100, which the isoform's hets are phased in; "
+            'their HP tag numbers a different haplotype, so they are untagged here'] in out.warnings
 
 
 def test_an_unphased_het_is_placed_by_its_reads(tmp_path, genome):
@@ -279,6 +365,25 @@ def test_a_somatic_callers_calls_are_somatic_whatever_the_normals_reads(tmp_path
     # not excluded for its 24 normal reads, but warned of
     assert out.somatic_sets == [['G1', 'S1', 'chr1:442:C>T', 10]] and out.excluded == []
     assert any(row[2] == 'LOW NORMAL COVERAGE AT SOMATIC SITE' for row in out.warnings)
+
+
+def test_a_terminal_site_is_added_to_the_group_whose_reads_all_carry_it(tmp_path, genome):
+    """A group defined by a somatic site contains no normal read, so the normal's reads
+    do not bear on its terminal sites.  They do count in the plain H1 and H2 groups,
+    which they are in: a variant only the tumor's reads of such a group have is
+    dropped from it, since the sequence stands for every read of the group."""
+    terminal = Variant('chr1', 800, 'C', 'G')   # in the last exon, past its splice site
+    tumor = _bam(tmp_path, 'tumor', [(10, [], 1, None), (10, [GERMLINE, SOMATIC, terminal], 2, None),
+                                     (6, [GERMLINE, terminal], 2, None)])
+    normal = _bam(tmp_path, 'normal', [(12, [], 1, None), (12, [GERMLINE], 2, None)])
+    phased = _vcf(tmp_path, 'phased', [(412, 'C', 'A', '0|1', 100)])
+    tumor_vcf = _vcf(tmp_path, 'tumor', [(442, 'C', 'T', '0/1', None), (800, 'C', 'G', '0/1', None)])
+    out = _run(_ctx(tmp_path, genome, {'tumor': tumor, 'normal': normal}, phased, normal='normal',
+                    somatic_mode='tumor_vcf', tumor_vcf=tumor_vcf))
+    rows = {row[3]: (row[4], row[5], row[6]) for row in out.terminal_sites if row[2] == 'chr1:800:C>G'}
+    assert rows['H2-S1'] == (10, 10, 'added')
+    assert rows['H2'] == (18, 6, 'dropped (reads without it)')
+    assert 'chr1:800:C>G' in {row[4] for row in out.sequences if row[2] == 'H2-S1'}
 
 
 def test_a_tumor_only_call_of_too_few_normal_reads_is_excluded(tmp_path, genome):

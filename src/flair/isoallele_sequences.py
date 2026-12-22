@@ -204,10 +204,16 @@ def protein_change(ref, alt, frameshift_at=None):
     return ';'.join(changes) or 'none'
 
 
+# the hex digits of the SHA-1 an id is built from: 16 of them are 64 bits, which two
+# of a million proteins collide in with a probability under 1e-7.  The first 10, 40
+# bits, collided in about one run of three at that many
+ID_HASH_DIGITS = 16
+
+
 def protein_id(aaseq, reference_ids):
     """A protein's id: the isoform set's own (its aaseq table) for a protein it already
-    has, else FLPV and the first 10 hex digits of the protein's SHA-1, the same for the
-    same protein in any run"""
+    has, else FLPV and the first ID_HASH_DIGITS hex digits of the protein's SHA-1, the
+    same for the same protein in any run"""
     if aaseq in reference_ids:
         return reference_ids[aaseq]
-    return 'FLPV' + hashlib.sha1(aaseq.encode()).hexdigest()[:10]
+    return 'FLPV' + hashlib.sha1(aaseq.encode()).hexdigest()[:ID_HASH_DIGITS]

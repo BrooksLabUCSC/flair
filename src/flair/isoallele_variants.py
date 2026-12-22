@@ -19,10 +19,12 @@ Somatic variants, of a pair only, are one of:
   somatic_vcf    every passing call of a somatic caller's VCF, as it calls them
   --variant      only the variants given, whatever the VCFs contain
 """
+import logging
 import re
 from collections import namedtuple
 import pysam
 from flair import FlairInputDataError
+from flair.isoform_data import AMBIGUOUS_BASES
 
 Variant = namedtuple('Variant', ('chrom', 'pos', 'ref', 'alt'))
 
@@ -35,6 +37,49 @@ UNTAGGED = 'untagged'
 # an indel read within this many bases of a called indel, of the same kind and
 # length, has it: long reads don't always place an indel where the caller did
 INDEL_WINDOW = 5
+
+# the bases a REF or ALT may be built from: ACGT and the IUPAC ambiguity codes, which
+# are what translate_codon accepts
+_SEQUENCE_RE = re.compile(f'[ACGT{"".join(sorted(AMBIGUOUS_BASES))}]+', re.IGNORECASE)
+
+
+def is_sequence_allele(allele):
+    """Whether a VCF REF or ALT is a sequence of bases, which is what can be put in a
+    transcript.  The alternatives are the spanning deletion '*', written at a record a
+    deletion called elsewhere covers, a symbolic allele such as <DEL> or <NON_REF>,
+    and a breakend such as ']chr1:100]A'."""
+    return (allele is not None) and (_SEQUENCE_RE.fullmatch(allele) is not None)
+
+
+# whether this process has reported an allele that is not a sequence.  A VCF has one
+# per record a deletion called elsewhere spans, so a line each would be thousands
+_reported_non_sequence = False
+
+
+def _report_non_sequence(rec, allele):
+    "report the first allele of this process that is not a sequence of bases"
+    global _reported_non_sequence
+    if not _reported_non_sequence:
+        _reported_non_sequence = True
+        logging.warning(f"{rec.chrom}:{rec.pos} {rec.ref}>{allele}: the allele is not a sequence of "
+                        "bases, so it is left out of the variant sequences.  A spanning deletion ('*'), "
+                        "a symbolic allele (<DEL>) and a breakend are all left out, each reported once")
+
+
+def _sequence_alts(rec):
+    """The (index, alt) of a record's alts that are sequences of bases, which is what
+    can be put in a transcript.  A record whose REF is not one has no usable alt."""
+    alts = rec.alts or ()
+    if not is_sequence_allele(rec.ref):
+        _report_non_sequence(rec, rec.ref)
+        return []
+    usable = []
+    for i, alt in enumerate(alts):
+        if is_sequence_allele(alt):
+            usable.append((i, alt))
+        else:
+            _report_non_sequence(rec, alt)
+    return usable
 
 
 def passes(rec):
@@ -54,9 +99,10 @@ def called_alts(rec):
     if not passes(rec):
         return []
     gt = _genotype(rec)
+    usable = _sequence_alts(rec)
     if not gt or None in gt:
-        return list(rec.alts or ()) if not gt else []
-    return [alt for i, alt in enumerate(rec.alts or ()) if i + 1 in gt]
+        return [alt for _, alt in usable] if not gt else []
+    return [alt for i, alt in usable if i + 1 in gt]
 
 
 def open_vcf(path):
@@ -84,7 +130,7 @@ def _phases(records):
     for rec in records:
         gt, sample = _genotype(rec), rec.samples[0] if len(rec.samples) else None
         if not (sample is None or not sample.phased or not gt or None in gt):
-            for i, alt in enumerate(rec.alts or ()):
+            for i, alt in _sequence_alts(rec):
                 if i + 1 in gt and len(set(gt)) > 1:
                     phases[(rec.pos, rec.ref, alt)] = (f'H{gt.index(i + 1) + 1}', sample.get('PS'))
     return phases
@@ -93,7 +139,7 @@ def _phases(records):
 def _record_variants(rec, gt, phases):
     "the GermlineVariants of one record's alts that its genotype calls"
     out = []
-    for i, alt in enumerate(rec.alts or ()):
+    for i, alt in _sequence_alts(rec):
         if i + 1 in gt:
             key = Variant(rec.chrom, rec.pos, rec.ref, alt)
             phase = phases.get((rec.pos, rec.ref, alt))
@@ -139,16 +185,37 @@ def parse_variant(text):
     return chrom, int(pos), ref and ref.upper(), alt and alt.upper()
 
 
-def variant_keys(texts, vcf_paths):
-    """The --variant variants as Variant keys.  CHROM:POS:REF>ALT is taken as given;
-    CHROM:POS takes every alt that a record of one of the VCFs has at that position,
-    and is an error if none has."""
+def check_variant_in_genome(genome, key, text):
+    """Verify that a --variant names a sequence of the genome, a position in it and
+    the bases that are there.  CHROM:POS:REF>ALT was taken as given, so a variant of
+    another assembly, or with its REF and ALT the wrong way round, matched no isoform
+    and was reported nowhere."""
+    if key.chrom not in genome.references:
+        raise FlairInputDataError(f'--variant {text}: the genome has no sequence {key.chrom}; give the name the '
+                                  'genome FASTA uses, which the isoform BED uses too')
+    length = genome.get_reference_length(key.chrom)
+    if not 1 <= key.pos <= length - len(key.ref) + 1:
+        raise FlairInputDataError(f'--variant {text}: {key.chrom} is {length} bases, so it has no {len(key.ref)} '
+                                  f'bases at {key.pos}; positions are 1-based, as a VCF writes them')
+    at_pos = genome.fetch(key.chrom, key.pos - 1, key.pos - 1 + len(key.ref)).upper()
+    if at_pos != key.ref.upper():
+        raise FlairInputDataError(f'--variant {text}: the genome has {at_pos} at {key.chrom}:{key.pos}, not '
+                                  f'{key.ref}; give the variant as CHROM:POS:REF>ALT with the genome\'s bases '
+                                  'as REF, and check that the VCF and the genome are the same assembly')
+
+
+def variant_keys(texts, vcf_paths, genome):
+    """The --variant variants as Variant keys, each checked against the genome.
+    CHROM:POS:REF>ALT is taken as given; CHROM:POS takes every alt that a record of one
+    of the VCFs has at that position, and is an error if none has."""
     keys = []
     vcfs = [(path, open_vcf(path)) for path in vcf_paths if path]
     for text in texts:
         chrom, pos, ref, alt = parse_variant(text)
         if ref:
-            keys.append(Variant(chrom, pos, ref, alt))
+            key = Variant(chrom, pos, ref, alt)
+            check_variant_in_genome(genome, key, text)
+            keys.append(key)
         else:
             found = {Variant(rec.chrom, rec.pos, rec.ref, a) for path, vcf in vcfs
                      for rec in fetch(vcf, path, chrom, pos - 1, pos) if rec.pos == pos for a in rec.alts or ()}
@@ -164,6 +231,13 @@ def variant_keys(texts, vcf_paths):
 def haplotype(read):
     "'H1', 'H2' and so on from the read's HP tag, or UNTAGGED if the phasing couldn't place it"
     return f'H{read.get_tag("HP")}' if read.has_tag('HP') else UNTAGGED
+
+
+def phase_set(read):
+    """the read's PS tag, the phase block its HP tag numbers the haplotypes of, or None
+    where it has none.  HP 1 of one block and HP 1 of another are different
+    haplotypes."""
+    return read.get_tag('PS') if read.has_tag('PS') else None
 
 
 class ReadAlleles:
@@ -183,15 +257,32 @@ class ReadAlleles:
             self._ref_to_query = {rpos: qpos for qpos, rpos in self.read.get_aligned_pairs(matches_only=True)}
         return self._ref_to_query
 
+    def _read_bases(self, pos, length):
+        "the read's bases aligned to the length reference bases from pos, None if it misses one"
+        bases, qpos = self._bases(), []
+        for i in range(length):
+            q = bases.get(pos - 1 + i)
+            if q is None:
+                return None
+            qpos.append(q)
+        return ''.join(self.read.query_sequence[q] for q in qpos)
+
+    def _substitution(self, pos, ref, alt):
+        """A read's allele at a substitution of one or more bases: alt where its bases
+        are the alt over the whole span, ref where they are the ref, None where it does
+        not reach every base or has a third sequence.  An MNV, a substitution of
+        more than one base, used to take the indel branch with a length of 0, which no
+        CIGAR operation matches, and every read was called ref."""
+        seq = self._read_bases(pos, len(ref))
+        if seq is None:
+            return None
+        return 'alt' if seq == alt else 'ref' if seq == ref else None
+
     def allele(self, key):
         read = self.read
         _, pos, ref, alt = key
-        if len(ref) == len(alt) == 1:
-            qpos = self._bases().get(pos - 1)
-            if qpos is None:
-                return None
-            base = read.query_sequence[qpos]
-            return 'alt' if base == alt else 'ref' if base == ref else None
+        if len(ref) == len(alt):
+            return self._substitution(pos, ref, alt)
         kind, length = (1, len(alt) - len(ref)) if len(alt) > len(ref) else (2, len(ref) - len(alt))
         if read.reference_start > pos - 1 - INDEL_WINDOW or read.reference_end < pos + len(ref) + INDEL_WINDOW:
             return None

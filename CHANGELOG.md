@@ -1007,6 +1007,40 @@
   * `flair diffsplice` counts events rather than table rows.  Each event has a row for
     each of its two sides, so the events called of each type, the events reported with
     differential usage, and the read usage table were all doubled.
+  * `flair isoalleles` writes a sequence for each allele group an isoform's reads
+    show, not for H1 and H2 whatever the reads are.  The untagged reads, which were
+    counted in `counts.tsv`, now get their sequence, FASTA record, BED record and
+    protein, as does a haplotype the HP tags number beyond H1 and H2.  H1 and H2
+    records of an isoform with no tagged read, read support 0 and no sample, are no
+    longer written.
+  * `flair isoalleles` leaves out a VCF allele that is not a sequence of bases.  A
+    spanning deletion (`*`), which DeepVariant writes at every record a deletion it
+    called elsewhere covers, stopped the run on a plus-strand isoform and on a minus
+    strand one silently became an N and an X residue; a symbolic allele (`<DEL>`) and
+    a breakend did the same.
+  * `flair isoalleles` groups a read by the phase block its HP tag numbers the
+    haplotypes in.  A read tagged in a block other than the isoform's phased hets is
+    untagged there, since its H1 is a different haplotype; such reads were grouped
+    with the isoform's own and put a het of one block on the other's sequence.
+  * `flair isoalleles` reads an equal-length multi-base substitution as a
+    substitution.  It took the indel path with a length of 0, which no CIGAR
+    operation matches, so every read was called reference and the variant reached no
+    sequence.
+  * `flair isoalleles` checks a `--variant CHROM:POS:REF>ALT` against the genome: a
+    sequence the genome does not have, a position past its end, or a REF that is not
+    the genome's bases is an error naming what is there.  Such a variant matched no
+    isoform and was reported nowhere.
+  * `flair isoalleles` names a protein FLPV and 16 hex digits of its SHA-1, not 10.
+    Two proteins of a million collided in about one run of three at 40 bits.
+  * `identify_vars` counts each read once: a supplementary alignment is another part
+    of a read already counted, and counting it too put the depth, the allele count
+    and the VAF above the number of reads.
+  * `identify_vars` measures an SNV against the coverage of its own base.  One
+    coverage was selected over the variant's position and the next and used for
+    SNVs and indels both, so an SNV's VAF could be computed against the next base.
+  * `identify_vars` compares an SNV's position with the splice junctions on the same
+    base as an indel's.  The SNV's went in 0-based against 1-based introns, which
+    moved `--min_sj_dist` one base on each side.
 * Incompatibles
   * `gtf_to_bed --include_gene` adds a column naming the gene instead of appending
     it to the isoform name.  The annotation BED and FASTA that flair transcriptome

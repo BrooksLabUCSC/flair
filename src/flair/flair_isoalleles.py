@@ -310,7 +310,10 @@ def isoalleles(*, isoform_bed, genome, bam, read_map, phased_vcf, germline_vcf=N
         logging.info('indexing the read maps')
         map_indexes = {name: ReadMapIndex(path, run_temp_dir) for name, path in map_paths.items()}
         _check_read_maps(map_indexes, map_paths, gene_data)
-        keys = variant_keys(variant, [tumor_vcf, somatic_vcf, germline_vcf, phased_vcf]) if variant else []
+        keys = []
+        if variant:
+            with GenomeFasta(genome) as genome_fa:
+                keys = variant_keys(variant, [tumor_vcf, somatic_vcf, germline_vcf, phased_vcf], genome_fa)
         settings = dict(genome_path=genome, bam_paths=bam_paths, map_indexes=map_indexes,
                         phased_vcf_path=phased_vcf, germline_vcf_path=germline_vcf, tumor_vcf_path=tumor_vcf,
                         somatic_vcf_path=somatic_vcf,

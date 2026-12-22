@@ -2,12 +2,13 @@
 
 import argparse
 import logging
+import numpy as np
 import pysam
 import vcfpy
 import shutil
 from flair import FlairError, FlairInputDataError
 from flair.pycbio.sys import cli
-from flair.io_utils import GenomeFasta, make_temp_dir, write_sorted_vcf
+from flair.io_utils import GenomeFasta, make_temp_dir, vcf_contig_order, write_vcf
 from flair.run_checks import check_option_ranges, precheck
 from flair.indel_vars_tsv import IndelVarsReader, IndelVarsWriter
 from flair.process_pool import ProcessPool
@@ -58,22 +59,46 @@ def parse_args():
     return args
 
 
-def add_block_cov(ref_pos, block_len, r_start, r_end, pos_to_cov, is_del):
-    for pos in range(ref_pos, ref_pos + block_len):
-        if r_start <= pos <= r_end:
-            if pos not in pos_to_cov:
-                pos_to_cov[pos] = [0, 0]
-            pos_to_cov[pos][1] += 1
-            if not is_del:
-                pos_to_cov[pos][0] += 1
+class RegionCoverage:
+    """The reads covering each base of a region, by its 1-based position: the count
+    with the base aligned, and the count including the reads with a deletion over it.
+    Two arrays indexed by the offset from the region's first base, not an entry per
+    covered base: a dict of them was tens of millions of entries, and a worker keeps
+    one for each region it is given."""
 
-def add_covered_pos(cigar, alignstart, pos_to_cov, r_start, r_end):
-    # pos_to_cov is keyed by the 1-based position of the covered base
+    def __init__(self, r_start, r_end):
+        self.r_start, self.r_end = r_start, r_end
+        self.aligned = np.zeros(r_end - r_start + 1, dtype=np.int32)
+        self.covered = np.zeros(r_end - r_start + 1, dtype=np.int32)
+
+    def add_block(self, ref_pos, block_len, is_del):
+        "count one CIGAR block's bases, the part of it inside the region"
+        start, end = max(ref_pos, self.r_start), min(ref_pos + block_len - 1, self.r_end)
+        if start <= end:
+            lo, hi = start - self.r_start, end - self.r_start + 1
+            self.covered[lo:hi] += 1
+            if not is_del:
+                self.aligned[lo:hi] += 1
+
+    def at(self, pos):
+        "the two counts at a position, [0, 0] where it is outside the region or no read covers it"
+        if not self.r_start <= pos <= self.r_end:
+            return [0, 0]
+        i = pos - self.r_start
+        return [int(self.aligned[i]), int(self.covered[i])]
+
+    def covers(self, pos):
+        "whether any read covers the position, with the base aligned or deleted"
+        return self.at(pos)[1] > 0
+
+
+def add_covered_pos(cigar, alignstart, coverage):
+    "count one alignment's bases into coverage, and return its introns and query length"
     ref_pos, quer_pos = alignstart + 1, 0
     introns = []
     for block in cigar:
         if block[0] in {0, 7, 8}:  # match, consumes both
-            add_block_cov(ref_pos, block[1], r_start, r_end, pos_to_cov, False)
+            coverage.add_block(ref_pos, block[1], False)
             ref_pos += block[1]
             quer_pos += block[1]
         elif block[0] in {1, 4}:  # consumes query ###1 is insertion
@@ -82,18 +107,24 @@ def add_covered_pos(cigar, alignstart, pos_to_cov, r_start, r_end):
             if block[0] == 3:  # intron
                 introns.append((ref_pos, ref_pos + block[1]))
             elif block[0] == 2:  # actually count deletions towards coverage
-                add_block_cov(ref_pos, block[1], r_start, r_end, pos_to_cov, True)
+                coverage.add_block(ref_pos, block[1], True)
             ref_pos += block[1]
     return introns, quer_pos
 
-def check_dist_from_ends(min_read_end_dist, ref_start, ref_end, align_start, align_end):
+def check_dist_from_ends(min_read_end_dist, ref_start, ref_end, align_first, align_last):
+    """Whether the variant is at least min_read_end_dist bases inside the alignment.
+    Every position is 1-based: align_first and align_last are the alignment's first and
+    last aligned base, and an SNV's ref_start and ref_end are both its changed base."""
     # NOTE: after testing, the distance from the end of the alignment tends to be more important than the distance from the actual read ends
     # it's not about the quality of the terminal read bases, it's about the quality of the end portion of the alignment (frequently it's about the combo of both)
-    if ref_start >= align_start + min_read_end_dist and ref_end <= align_end - min_read_end_dist:
+    if ref_start >= align_first + min_read_end_dist and ref_end <= align_last - min_read_end_dist:
         return True
     return False
 
 def check_dist_from_sj(min_sj_dist, ref_start, ref_end, introns):
+    """Whether the variant is at least min_sj_dist bases from every splice junction.
+    Every position is 1-based, as add_covered_pos builds the introns: i_start is the
+    first intronic base and i_end the first exonic base after the intron."""
     for i_start, i_end in introns:
         if i_start - min_sj_dist <= ref_end <= i_start + min_sj_dist or i_end - min_sj_dist <= ref_start <= i_end + min_sj_dist:
             return False
@@ -115,6 +146,9 @@ def add_indel_info(cigar, align_start, align_end, region, readseq, genome, intro
     # key pos_to_var by the 1-based position of the changed base instead, so the two
     # kinds of entry are one base apart; get_cov_for_var_pos reconciles them
     ref_pos, quer_pos = align_start, 0
+    # the alignment's first and last aligned base, 1-based, which is the system ref_pos
+    # is on at an indel and the one the introns and the two checks use
+    align_first, align_last = align_start + 1, align_end
     # here is where we can filter out indels that are too close to splice junctions or read ends
     for block in cigar:
         if block[0] in {0, 7, 8}:  # match, consumes both
@@ -125,14 +159,16 @@ def add_indel_info(cigar, align_start, align_end, region, readseq, genome, intro
                 # an insertion is named by the read base before it, which an
                 # insertion at the start of the read does not have
                 if (quer_pos > 0) and (r_start <= ref_pos <= r_end):
-                    flagged_bad = not (check_dist_from_ends(min_read_end_dist, ref_pos, ref_pos, align_start, align_end) and check_dist_from_sj(min_sj_dist, ref_pos, ref_pos, introns))
+                    flagged_bad = not (check_dist_from_ends(min_read_end_dist, ref_pos, ref_pos, align_first, align_last)
+                                       and check_dist_from_sj(min_sj_dist, ref_pos, ref_pos, introns))
                     insertion_seq = readseq[quer_pos - 1:quer_pos + block[1]].upper()
                     add_var_to_dict(pos_to_var, ref_pos, ('INS', insertion_seq[0], insertion_seq), flagged_bad)
             quer_pos += block[1]
         elif block[0] in {2, 3}:  # consumes reference ##2 is deletion
             if block[0] == 2:
                 if r_start <= ref_pos <= r_end:
-                    flagged_bad = not (check_dist_from_ends(min_read_end_dist, ref_pos, ref_pos + block[1], align_start, align_end) and check_dist_from_sj(min_sj_dist, ref_pos, ref_pos + block[1], introns))
+                    flagged_bad = not (check_dist_from_ends(min_read_end_dist, ref_pos, ref_pos + block[1], align_first, align_last)
+                                       and check_dist_from_sj(min_sj_dist, ref_pos, ref_pos + block[1], introns))
                     deletion_seq = genome.fetch(chrom, ref_pos - 1, ref_pos + block[1]).upper()
                     add_var_to_dict(pos_to_var, ref_pos, ('DEL', deletion_seq, deletion_seq[0]), flagged_bad)
             ref_pos += block[1]
@@ -205,23 +241,34 @@ def check_ss_dist_against_ref(pos, tot_cov, donor_counts, acceptor_counts, min_s
     return False
 
 def get_snvs_from_bam(aligned_bases, read_seq, chrom, align_start, align_end, r_start, r_end, genome, read_length, introns, pos_to_var, min_read_end_dist, min_sj_dist):
+    # get_aligned_pairs counts 0-based, while the introns and the two checks are
+    # 1-based, as the indels that go through the same checks are: the SNV position
+    # went in 0-based, which moved min_sj_dist one base on each side
+    align_first, align_last = align_start + 1, align_end
     for quer_pos, ref_pos, base in aligned_bases:
         if base.islower():
             if r_start <= ref_pos <= r_end:
-                flagged_bad = not (check_dist_from_ends(min_read_end_dist, ref_pos, ref_pos, align_start, align_end) and check_dist_from_sj(min_sj_dist, ref_pos, ref_pos, introns))
+                pos = ref_pos + 1
+                flagged_bad = not (check_dist_from_ends(min_read_end_dist, pos, pos, align_first, align_last)
+                                   and check_dist_from_sj(min_sj_dist, pos, pos, introns))
                 snv_alt = read_seq[quer_pos].upper()
                 snv_ref = genome.fetch(chrom, ref_pos, ref_pos + 1).upper()
-                add_var_to_dict(pos_to_var, ref_pos + 1, ('SNV', snv_ref, snv_alt), flagged_bad)
+                add_var_to_dict(pos_to_var, pos, ('SNV', snv_ref, snv_alt), flagged_bad)
 
 def get_indels_from_bam(region, bam_file, genome, min_read_end_dist, min_sj_dist, identify_indels, identify_snvs):
-    pos_to_cov, pos_to_var, donor_counts, acceptor_counts = {}, {}, {}, {}
+    chrom, r_start, r_end = region
+    pos_to_cov = RegionCoverage(r_start, r_end)
+    pos_to_var, donor_counts, acceptor_counts = {}, {}, {}
     c = 0
     with pysam.AlignmentFile(bam_file, 'rb') as bam:
-        chrom, r_start, r_end = region
         for a in bam.fetch(chrom, r_start, r_end):
-            if not a.is_secondary:
+            # a supplementary alignment is another part of a read already counted, so
+            # counting it too gave the read several votes at a position, and two
+            # parts that overlap gave it two at the same one; the depth, the allele
+            # count and so the VAF were all above the number of reads
+            if not (a.is_secondary or a.is_supplementary):
                 c += 1
-                introns, read_length = add_covered_pos(a.cigartuples, a.reference_start, pos_to_cov, region[1], region[2])
+                introns, read_length = add_covered_pos(a.cigartuples, a.reference_start, pos_to_cov)
                 add_ss_to_ref(introns, donor_counts, acceptor_counts)
                 if identify_indels:
                     add_indel_info(a.cigartuples, a.reference_start, a.reference_end, region, a.query_sequence, genome, introns, read_length, min_read_end_dist, min_sj_dist, pos_to_var)
@@ -234,32 +281,32 @@ def get_indels_from_bam(region, bam_file, genome, min_read_end_dist, min_sj_dist
                     logging.info(f"{region[0]}: {c} reads, at {a.reference_start}")
     return pos_to_cov, pos_to_var, donor_counts, acceptor_counts
 
-def get_cov_for_var_pos(pos, pos_to_cov):
-    """Coverage at a variant position.  Both pos and pos + 1 are probed because an
-    indel's key is its anchor base while an SNV's is the changed base, so which of the
-    two has the coverage depends on the kind of variant.  Verified against the
-    alignments: a 2 bp deletion of chr12 25205729-25205730, 1-based, is written as
-    POS 25205728 REF CTT ALT C, which is what these keys produce.
-
-    A position can be missing entirely: an insertion in the middle of an intron, which
-    minimap does produce, has no covered base."""
+def _indel_coverage(pos, pos_to_cov):
+    """The coverage of an indel anchored at pos, from whichever of pos and pos + 1 is
+    covered: the anchor base is pos while the inserted or deleted bases start at
+    pos + 1, and at an exon edge one of the two is in the intron and has none.
+    Verified against the alignments: a 2 bp deletion of chr12 25205729-25205730,
+    1-based, is written as POS 25205728 REF CTT ALT C, which is what these keys
+    produce."""
     # NOTE: account for insertion/deletion at edge of exon (introns have no coverage)
-    tot_cov = []
-    if pos in pos_to_cov:
-        tot_cov.append(pos_to_cov[pos])
-    if pos + 1 in pos_to_cov:
-        tot_cov.append(pos_to_cov[pos + 1])
-    if len(tot_cov) == 0:
-        # raise ValueError(f'No coverage at indel locus: {pos}')
+    covered = [pos_to_cov.at(p) for p in (pos, pos + 1) if pos_to_cov.covers(p)]
+    if len(covered) == 0:
         # NOTE: this can happen if there is an insertion in the middle of an intron (unexpected, but minimap does it)
         return [0, 0]
-    elif len(tot_cov) == 1:
-        return tot_cov[0]
-    else:
-        if abs(tot_cov[0][1] - tot_cov[1][1]) > 5 or abs(tot_cov[0][1] - tot_cov[1][1]) / tot_cov[0][1] > 0.1:
-            return max(tot_cov, key=lambda x: x[1])
-        else:
-            return tot_cov[0]
+    if len(covered) == 1:
+        return covered[0]
+    anchor, after = covered
+    if abs(anchor[1] - after[1]) > 5 or abs(anchor[1] - after[1]) / anchor[1] > 0.1:
+        return max(covered, key=lambda x: x[1])
+    return anchor
+
+
+def get_cov_for_var_pos(pos, pos_to_cov):
+    """The coverage of an SNV at pos and the coverage of an indel anchored at pos.  An
+    SNV changes the base at pos, so its coverage is that base's; one pair was selected
+    over pos and pos + 1 and used for both kinds, which could measure an SNV's VAF
+    against the next base."""
+    return pos_to_cov.at(pos), _indel_coverage(pos, pos_to_cov)
 
 def get_indel_filter_labels(indel_type, indel_seq, tot_cov, indel_reads, indel_vaf, genome, chrom, pos, donor_counts, acceptor_counts, min_sj_dist, min_var_reads, min_vaf, num_repeats_for_filtering):
     filters = []
@@ -274,9 +321,9 @@ def get_indel_filter_labels(indel_type, indel_seq, tot_cov, indel_reads, indel_v
         filters.append('sj')
     return filters
 
-def filter_output_indel(pos_to_var_filtered, pos, pos_var_info, indel_type, ref_seq, var_seq, tot_cov_nodel, tot_cov_withdel,
+def filter_output_indel(pos_to_var_filtered, pos, pos_var_info, indel_type, ref_seq, var_seq, snv_cov, indel_cov,
                         genome, chrom, donor_counts, acceptor_counts, min_var_reads, min_vaf, min_sj_dist, num_repeats_for_filtering):
-    tot_cov = tot_cov_nodel if indel_type == 'SNV' else tot_cov_withdel
+    tot_cov = snv_cov if indel_type == 'SNV' else indel_cov
     if tot_cov == 0:
         # the guard in process_var_pos counts reads with a deletion, which an SNV at
         # the position has none of, and --min_cov 0 admits a position with no reads
@@ -295,10 +342,13 @@ def filter_output_indel(pos_to_var_filtered, pos, pos_var_info, indel_type, ref_
         pos_to_var_filtered[pos][(ref_seq, var_seq)] = [chrom, pos, indel_type, ref_seq, var_seq, indel_reads, tot_cov, filters]
 
 def process_var_pos(pos, pos_to_var_filtered, pos_to_var, pos_to_cov, genome, chrom, donor_counts, acceptor_counts, min_cov, min_var_reads, min_vaf, min_sj_dist, num_repeats_for_filtering):
-    tot_cov_nodel, tot_cov_withdel = get_cov_for_var_pos(pos, pos_to_cov)
-    if tot_cov_withdel >= min_cov:
+    snv_cov, indel_cov = get_cov_for_var_pos(pos, pos_to_cov)
+    # an SNV is measured against the reads with its base aligned, an indel against
+    # those covering the site, the reads with a deletion over it included
+    if indel_cov[1] >= min_cov:
         for indel_type, ref_seq, var_seq in pos_to_var[pos]:
-            filter_output_indel(pos_to_var_filtered, pos, pos_to_var[pos], indel_type, ref_seq, var_seq, tot_cov_nodel, tot_cov_withdel,
+            filter_output_indel(pos_to_var_filtered, pos, pos_to_var[pos], indel_type, ref_seq, var_seq,
+                                snv_cov[0], indel_cov[1],
                                 genome, chrom, donor_counts, acceptor_counts, min_var_reads, min_vaf, min_sj_dist, num_repeats_for_filtering)
 
 
@@ -367,25 +417,38 @@ def generate_new_vcf_header(genome):
     new_header.samples = vcfpy.SamplesInfos(['SAMPLE'])
     return new_header
 
+
+FORMAT_STRINGS = ['GT', 'DP', 'AD']
+
+
+def _vcf_record(row, region, temp_dir):
+    "one variant of a region's file as a VCF record"
+    filters = list(row.filters) or ['PASS']
+    alt_desc = vcfpy.Substitution(row.indel_type, row.var_seq)
+    indel_vaf = round(row.indel_reads / _var_coverage(row.tot_cov, region, temp_dir), 3)
+    gt = '0/1' if indel_vaf < 0.95 else '1/1'
+    calls = [vcfpy.Call('SAMPLE', {'GT': gt, 'DP': row.tot_cov,
+                                   'AD': [row.tot_cov - row.indel_reads, row.indel_reads]})]
+    return vcfpy.Record(row.chrom, row.pos, [], row.ref_seq, [alt_desc], 100, filters, {},
+                        FORMAT_STRINGS, calls)
+
+
+def _vcf_records(regions, temp_dir):
+    """the regions' variants as VCF records, in the order the regions are given and
+    each region's in position order.  One region's records are in memory at a time: the
+    whole genome's were built into a list and sorted into a second one."""
+    for region in regions:
+        rows = sorted(IndelVarsReader(region_vars_path(temp_dir, region)), key=lambda row: row.pos)
+        for row in rows:
+            yield _vcf_record(row, region, temp_dir)
+
+
 def write_output_vcf(genome_file, output, regions, temp_dir):
     with GenomeFasta(genome_file) as genome:
         vcf_header = generate_new_vcf_header(genome)
-        records = []
-        format_strings = ['GT', 'DP', 'AD']
-        for region in regions:
-            for row in IndelVarsReader(region_vars_path(temp_dir, region)):
-                chrom, start_pos, indel_type = row.chrom, row.pos, row.indel_type
-                ref_seq, alt_seq = row.ref_seq, row.var_seq
-                indel_reads, tot_cov = row.indel_reads, row.tot_cov
-                filters = list(row.filters)
-                if len(filters) == 0:
-                    filters.append('PASS')
-                alt_desc = vcfpy.Substitution(indel_type, alt_seq)
-                indel_vaf = round(indel_reads / _var_coverage(tot_cov, region, temp_dir), 3)
-                gt = '0/1' if indel_vaf < 0.95 else '1/1'
-                these_calls = [vcfpy.Call('SAMPLE', {'GT': gt, 'DP': tot_cov, 'AD': [tot_cov - indel_reads, indel_reads]})]
-                records.append(vcfpy.Record(chrom, int(start_pos), [], ref_seq, [alt_desc], 100, filters, {}, format_strings, these_calls))
-        write_sorted_vcf(output + '.vcf', vcf_header, records)
+        order = vcf_contig_order(vcf_header)
+        in_order = sorted(regions, key=lambda r: (order.get(r[0], len(order)), r[0], r[1]))
+        write_vcf(output + '.vcf', vcf_header, _vcf_records(in_order, temp_dir))
 
 def get_indels():
     args = parse_args()

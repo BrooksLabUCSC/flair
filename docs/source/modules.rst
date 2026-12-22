@@ -953,8 +953,8 @@ phase variants itself.
 
 **One sample**
 
-Each isoform's reads are split by haplotype, H1, H2 or untagged, and H1 and H2 each
-get a sequence with their germline variants::
+Each isoform's reads are split by haplotype, H1, H2 or untagged, and each group with
+reads gets a sequence with its germline variants::
 
   ``flair isoalleles`` --isoform_bed ISOFORMS.bed -g GENOME.fa \
       --bam SAMPLE.haplotagged.bam --read_map QUANT.isoforms.SAMPLE.read.map.tsv \
@@ -997,9 +997,15 @@ somatic only if it is none of the normal's germline calls.
 **How reads are grouped**
 
 - A read's haplotype is its HP tag, H1 or H2, or ``untagged`` when the phasing
-  could not place it.
+  could not place it. A phasing that numbers more haplotypes, H0 or H3, gives those
+  groups too.
+- A read's PS tag names the phase block its HP tag numbers the haplotypes of. Where
+  an isoform's phased hets are all in one block, a read tagged in another is untagged
+  on that isoform, since its H1 is a different haplotype, and the reads moved are
+  reported in ``warnings.tsv``.
 - Germline variants: homozygous ones are in every sequence, and phased hets on their
-  haplotype. An unphased het is put on the haplotype with at least
+  haplotype. The untagged group's sequence, and that of a haplotype beyond H1 and H2,
+  has the homozygous variants alone, no phased het being on it. An unphased het is put on the haplotype with at least
   ``--carrier_min`` (0.9) of the isoform's tagged reads that have it, of at least
   ``--min_tagged`` (10); otherwise the reference base is kept, with a warning.
 - Somatic sets, in a pair: the somatic variants a read has make its set, numbered
@@ -1020,7 +1026,9 @@ somatic only if it is none of the normal's germline calls.
   move its end. Its productivity follows ``flair transcriptome``'s rules. Its protein
   keeps the isoform's own id if unchanged, and otherwise is named FLPV and a hash of
   its sequence, the same in every run.
-- Only isoforms with reads get sequences. Fusion isoforms are left out.
+- Only isoforms with reads get sequences, and only the groups with reads, so an
+  isoform whose reads are all untagged has one ``untagged`` sequence and no H1 or H2.
+  Fusion isoforms are left out.
 
 **Outputs**
 

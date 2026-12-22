@@ -359,9 +359,9 @@ flair isoalleles tables
 
 A variant is written ``chrom:pos:ref>alt``, the position one based as a VCF gives
 it.  A CDS is written ``chrom:start-end``, zero based and half open as a BED gives
-it.  A group is a haplotype, ``H1``, ``H2`` or ``untagged``, and in a tumor and
-normal pair a somatic set with it, ``H2-S1``, or ``H2-S?`` where the set is
-unknown.
+it.  A group is a haplotype, ``H1``, ``H2``, ``untagged``, or another the HP tags
+number, and in a tumor and normal pair a somatic set with it, ``H2-S1``, or ``H2-S?``
+where the set is unknown.  Only the groups an isoform's reads show are written.
 
 flair fusion tables
 -------------------

@@ -30,10 +30,13 @@ from flair.read_usage import ReadUsage
 from flair.isoallele_sequences import (build_transcript, call_cds, exon_index, frameshift_residue, protein_change,
                                        protein_id, variant_label)
 from flair.isoallele_variants import (HOMOZYGOUS, PHASED_HET, UNTAGGED, ReadAlleles, called_variants, fetch,
+                                      phase_set,
                                       germline_variants, haplotype)
 
 GUARANTEED, TERMINAL = 'guaranteed', 'terminal'
-HAPLOTYPES = ('H1', 'H2')
+# the haplotypes a phased het is placed on; a read's HP tag can name others, which a
+# sequence of the homozygous variants alone is written for
+PHASED_HAPLOTYPES = ('H1', 'H2')
 UNKNOWN_SET = 'S?'
 
 
@@ -78,7 +81,7 @@ class GeneOutput:
         self.labels = collections.defaultdict(list)  # sample -> [(read, isoform|group)]
 
 
-ReadInfo = collections.namedtuple('ReadInfo', ('isoform', 'haplotype', 'alleles'))
+ReadInfo = collections.namedtuple('ReadInfo', ('isoform', 'haplotype', 'phase_set', 'alleles'))
 
 
 def _scan_sample(ctx, sample, region, isoforms, candidates, hets, depth_sites):
@@ -110,7 +113,8 @@ def _scan_sample(ctx, sample, region, isoforms, candidates, hets, depth_sites):
             iso = assigned.get(name)
             if (iso is not None) and (name not in seen):
                 seen.add(name)
-                reads[name] = ReadInfo(iso, haplotype(read), {k: alleles.allele(k) for k in sites_of[iso]})
+                reads[name] = ReadInfo(iso, haplotype(read), phase_set(read),
+                                       {k: alleles.allele(k) for k in sites_of[iso]})
     coverage = (spliced, assigned_spliced, len(assigned))
     return reads, depth, coverage, len(set(assigned) - seen)
 
@@ -128,12 +132,33 @@ def _somatic_candidates(ctx, region, germline):
     return []
 
 
-def _place_unphased(ctx, key, iso_name, reads_by_sample):
+def _isoform_phase_sets(isoforms, germline):
+    "the phase blocks each isoform's exonic phased hets are phased in"
+    return {name: {g.phase_set for g in germline
+                   if g.kind == PHASED_HET and g.phase_set is not None and exonic(iso, g.key)}
+            for name, iso in isoforms.items()}
+
+
+def _warn_other_phase_blocks(gene_id, reads_by_sample, phase_sets, read_haplotype, out):
+    "the reads left untagged on an isoform because they were tagged in another phase block"
+    other = collections.Counter((info.isoform, sample) for sample, reads in reads_by_sample.items()
+                                for info in reads.values()
+                                if info.haplotype != UNTAGGED and read_haplotype(info) == UNTAGGED)
+    for (iso, sample), n in sorted(other.items()):
+        blocks = ','.join(map(str, sorted(phase_sets[iso])))
+        out.warnings.append([gene_id, iso, 'reads of another phase block',
+                             f'{sample}: {n} reads are tagged in a phase block other than {blocks}, which the '
+                             'isoform\'s hets are phased in; their HP tag numbers a different haplotype, so they '
+                             'are untagged here'])
+
+
+def _place_unphased(ctx, key, iso_name, reads_by_sample, read_haplotype):
     """An unphased het's haplotype on one isoform, from the isoform's tagged reads, in
     every sample, that carry it: the haplotype of at least ctx.carrier_min of them, of
     at least ctx.min_tagged in all.  None if the reads can't place it."""
-    alt_reads = collections.Counter(info.haplotype for reads in reads_by_sample.values() for info in reads.values()
-                                    if info.isoform == iso_name and info.haplotype != UNTAGGED
+    alt_reads = collections.Counter(h for reads in reads_by_sample.values() for info in reads.values()
+                                    for h in (read_haplotype(info),)
+                                    if info.isoform == iso_name and h != UNTAGGED
                                     and info.alleles.get(key) == 'alt')
     tagged = sum(alt_reads.values())
     # the counter is empty when no tagged read has the alt, which --min_tagged 0
@@ -301,13 +326,27 @@ def process_gene(ctx, gene_id, isos, out):
                 any(info.alleles.get(k) is None for k in sites))
 
     set_ids, sets_by_id = _somatic_sets(gene_id, reads_by_sample, carried, out)
+    phase_sets = _isoform_phase_sets(isoforms, germline)
+
+    def read_haplotype(info):
+        """The read's haplotype on its isoform, untagged where it was tagged in another
+        phase block: HP 1 of one block is a different haplotype from HP 1 of the next,
+        so grouping the two together put a het of one block on the other's sequence.
+        Where the isoform's hets are in several blocks, or in none, the tag stands as
+        it is and the several-blocks warning is the only report."""
+        blocks = phase_sets[info.isoform]
+        if (info.haplotype == UNTAGGED) or (info.phase_set is None) or (len(blocks) != 1):
+            return info.haplotype
+        return info.haplotype if info.phase_set in blocks else UNTAGGED
 
     def group(info):
+        hap = read_haplotype(info)
         sites, uncovered = carried(info)
         if uncovered:
-            return f'{info.haplotype}-{UNKNOWN_SET}'
-        return f'{info.haplotype}-{set_ids[sites]}' if sites else info.haplotype
+            return f'{hap}-{UNKNOWN_SET}'
+        return f'{hap}-{set_ids[sites]}' if sites else hap
 
+    _warn_other_phase_blocks(gene_id, reads_by_sample, phase_sets, read_haplotype, out)
     group_reads, groups_seen = _count_read_groups(ctx, gene_id, reads_by_sample, group, out)
     _count_read_usage(out, coverage, missing, reads_by_sample)
 
@@ -316,15 +355,18 @@ def process_gene(ctx, gene_id, isos, out):
     for name, iso in isoforms.items():
         if groups_seen[name]:  # an isoform with no reads gets no sequence
             _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, terminal, sets_by_id,
-                               groups_seen[name], group, group_reads, low_depth, reference_ids, out)
+                               groups_seen[name], group, read_haplotype, group_reads, low_depth,
+                               reference_ids, out)
 
     _report_variants(ctx, gene_id, isoforms, germline, somatic, set_ids, depth, out)
 
 
-def _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, out):
-    """The isoform's germline variants on each haplotype, untagged reads' sequences
-    having only the homozygous ones, and the phase blocks of its phased hets"""
-    alleles = {'H1': [], 'H2': [], UNTAGGED: []}
+def _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, haplotypes, read_haplotype, out):
+    """The isoform's germline variants on each haplotype its reads show, and the phase
+    blocks of its phased hets.  A phased het is only on H1 or H2, so the sequence of
+    untagged reads, and of a haplotype beyond those two, has the homozygous variants
+    alone."""
+    alleles = {hap: [] for hap in haplotypes}
     blocks = set()
     for g in germline:
         if exonic(iso, g.key):
@@ -337,7 +379,7 @@ def _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, out):
                 if g.phase_set is not None:
                     blocks.add(g.phase_set)
             else:
-                placed = _place_unphased(ctx, g.key, name, reads_by_sample)
+                placed = _place_unphased(ctx, g.key, name, reads_by_sample, read_haplotype)
                 if placed in alleles:
                     alleles[placed].append(g.key)
                     out.variants.append([gene_id, name, variant_label(g.key), 'germline unphased het, placed by reads',
@@ -355,7 +397,10 @@ def _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, out):
 
 def _terminal_added(gene_id, name, terminal, wanted, reads_by_sample, group, out):
     """the terminal-exon somatic sites added to each group's sequence: those the
-    group's reads that reach them all have, at least one"""
+    group's reads that reach them all have, at least one.  Every sample's reads count,
+    the normal's of a pair included: a group's sequence represents that group's reads,
+    and a variant only some of them have does not belong in it.  A group defined by a
+    somatic site contains no normal read anyway, the normal having no somatic allele."""
     added = collections.defaultdict(list)
     for key in terminal[name]:
         for g in sorted(wanted):
@@ -384,16 +429,22 @@ def _reference_protein_ids(ctx, isoforms):
 
 
 def _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, terminal, sets_by_id,
-                       groups, group, group_reads, low_depth, reference_ids, out):
-    "one isoform's sequences: H1, H2, and every somatic group its reads show"
-    alleles, blocks = _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, out)
+                       groups, group, read_haplotype, group_reads, low_depth, reference_ids, out):
+    """One sequence for each group the isoform's reads show, except the -S? ones,
+    whose reads do not cover every site defining their sets."""
+    # the groups the reads show, not PHASED_HAPLOTYPES: H1 and H2 were written for an
+    # isoform with no tagged read, read support 0 and no sample, and the untagged
+    # group got no sequence at all
+    wanted = {g for g in groups if not g.endswith(UNKNOWN_SET)}
+    haplotypes = {g.partition('-')[0] for g in wanted}
+    alleles, blocks = _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample,
+                                         haplotypes, read_haplotype, out)
     for key in low_depth:
         if exonic(iso, key):
             out.warnings.append([gene_id, name, 'LOW NORMAL COVERAGE AT SOMATIC SITE',
                                  f'{variant_label(key)}: fewer than {ctx.min_normal_depth} normal reads, germline '
                                  'can\'t be ruled out; kept as somatic, as --variant or --somatic_vcf gives it'])
 
-    wanted = set(HAPLOTYPES) | {g for g in groups if '-S' in g and not g.endswith(UNKNOWN_SET)}
     added = _terminal_added(gene_id, name, terminal, wanted, reads_by_sample, group, out)
 
     # the reference CDS and protein, to compare each group's with.  An isoform the annotation

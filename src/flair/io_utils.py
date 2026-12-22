@@ -8,7 +8,7 @@ import tempfile
 from contextlib import contextmanager
 import pipettor
 import pysam
-from flair import FlairInputDataError, FlairToolError
+from flair import FlairError, FlairInputDataError, FlairToolError
 from flair.output_compress import compressed_path
 from flair.run_logging import debug_logging
 from flair.pycbio.sys import fileOps
@@ -280,25 +280,55 @@ def sort_bed_file(path):
         pipettor.run(cmds, stdin=stdin, stdout=tmp_path)
 
 
-def write_sorted_vcf(path, header, records):
-    """Write VCF records in position order, under the name compressed_path gives, with
-    a tabix index beside a compressed one.  The callers build their records per variant
-    rather than per position, and tabix needs the file sorted, so it is sorted here."""
+def vcf_contig_order(header):
+    """Each contig's number in the order the header declares them, which tools reading
+    a VCF check it against, rather than by name, which puts chr10 before chr2"""
+    return {line.id: num for num, line in enumerate(header.get_lines('contig'))}
+
+
+def _vcf_sort_key(order, record):
+    return (order.get(record.CHROM, len(order)), record.CHROM, record.POS)
+
+
+def write_vcf(path, header, records):
+    """Write VCF records, under the name compressed_path gives, with a tabix index
+    beside a compressed one.  The records must already be in the order the header
+    declares the contigs, which is checked as they are written: tabix rejects a file
+    that is not.  The caller streams them, rather than building the whole genome's
+    records into a list and a sorted copy of it."""
     # imported here rather than at module scope, so that a FLAIR install missing
     # this package still runs every other subcommand
     import vcfpy
     out_path = compressed_path(path)
-    # in the order the header declares the contigs, which tools reading the file
-    # check against it, rather than by name, which puts chr10 before chr2
-    order = {line.id: num for num, line in enumerate(header.get_lines('contig'))}
+    order = vcf_contig_order(header)
     # written under a temporary name and installed complete, as every other output
     # is: a run stopped while writing left a truncated VCF under its final name,
     # which a reader takes as the whole of it
     with fileOps.AtomicFileCreate(out_path) as tmp_path:
         with vcfpy.Writer.from_path(tmp_path, header) as writer:
-            for record in sorted(records, key=lambda rec: (order.get(rec.CHROM, len(order)), rec.CHROM, rec.POS)):
-                writer.write_record(record)
+            _write_vcf_records(writer, order, records, out_path)
     # of the installed file: tabix names the index from the file it reads
     if fileOps.isCompressed(out_path):
         pysam.tabix_index(out_path, preset='vcf', force=True)
     return out_path
+
+
+def _write_vcf_records(writer, order, records, out_path):
+    "write the records, stopping on the first that is out of order"
+    previous = None
+    for record in records:
+        key = _vcf_sort_key(order, record)
+        if (previous is not None) and (key < previous):
+            raise FlairError(f"{out_path}: {record.CHROM}:{record.POS} comes after {previous[1]}:{previous[2]}, "
+                             "so the records are not in the order the VCF header declares the contigs; "
+                             "sort them before calling write_vcf, and give it regions that do not overlap")
+        writer.write_record(record)
+        previous = key
+
+
+def write_sorted_vcf(path, header, records):
+    """Write VCF records in position order, under the name compressed_path gives, with
+    a tabix index beside a compressed one.  Sorts them first: use write_vcf where the
+    caller can produce them in order, since this keeps them all in memory twice."""
+    order = vcf_contig_order(header)
+    return write_vcf(path, header, sorted(records, key=lambda rec: _vcf_sort_key(order, rec)))
