@@ -10,7 +10,8 @@ from flair.read_usage import (ReadUsage, UsageRow, combine_usage_files, region_n
                               ISOFORM_FILTERING, LOW_QUALITY, OUTSIDE_REGION,
                               JUNCTION_CORRECTION_FAILED, SUPPORT_BELOW_THRESHOLD,
                               UNNAMED_REASONS, READ, ISOFORM, ALIGNMENT,
-                              DIRECT_ASSIGNMENT, REALIGNED, NO_SINGLE_EXON_ISOFORM)
+                              DIRECT_ASSIGNMENT, REALIGNED, NO_SINGLE_EXON_ISOFORM,
+                              CHIMERA_INTAKE, FOLDBACK)
 from flair.read_discards_tsv import ReadDiscardsReader
 from flair.read_usage_tsv import COLUMNS, ReadUsageReader
 from flair.region_spec import SeqRange
@@ -254,3 +255,33 @@ def test_an_intake_row_says_which_alignment_it_is():
     assert [(row.read, row.aln, row.detail) for row in named.rows] == [
         ('readA', 's', 'MAPQ 0 below 1')]
     assert [row.unit for row in usage.rows()] == [ALIGNMENT]
+
+
+# flair fusion counts a chimeric read once at its intake, though the alignment to
+# transcripts and the genome alignment can each leave it out, for different reasons
+
+def _chimera_intake(kept, low_quality, foldbacks):
+    "the counts identify_prelim_fusions makes of its two sets of left-out reads"
+    usage = ReadUsage()
+    low = low_quality - kept
+    folded = foldbacks - kept - low
+    usage.entered(CHIMERA_INTAKE, len(kept) + len(low) + len(folded))
+    usage.discard_reads(CHIMERA_INTAKE, LOW_QUALITY, sorted(low))
+    usage.discard_reads(CHIMERA_INTAKE, FOLDBACK, sorted(folded))
+    usage.left(CHIMERA_INTAKE, len(kept))
+    return {row.reason: row.count for row in usage.rows()}
+
+
+def test_a_chimeric_read_left_out_for_two_reasons_is_counted_once():
+    rows = _chimera_intake({'kept'}, {'both'}, {'both'})
+    assert rows == {ENTERED: 2, LOW_QUALITY: 1, LEFT: 1}
+
+
+def test_chimeric_reads_left_out_for_one_reason_each_are_counted_apart():
+    rows = _chimera_intake({'kept'}, {'low'}, {'folded'})
+    assert rows == {ENTERED: 3, LOW_QUALITY: 1, FOLDBACK: 1, LEFT: 1}
+
+
+def test_a_chimeric_read_kept_from_one_alignment_is_no_discard():
+    rows = _chimera_intake({'read'}, {'read'}, {'read'})
+    assert rows == {ENTERED: 1, LEFT: 1}

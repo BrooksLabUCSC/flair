@@ -687,12 +687,17 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
     logging.info(f'chimeric reads: {num_from_genome} with pieces from the genome alignment, '
                  f'{len(read_to_pieces) - num_from_genome} from the alignment to transcripts')
 
-    # a read left out of one alignment's pieces and kept from the other's is not dropped
+    # a read left out of one alignment's pieces and kept from the other's is not
+    # dropped.  A read can be in both sets, a fold-back in the alignment to
+    # transcripts and below MAPQ in the genome alignment, and is counted once, for
+    # the first reason, as an intake stage counts an alignment once
     kept = set(read_to_pieces)
-    usage.entered(read_usage.CHIMERA_INTAKE, len(kept | low_quality | foldbacks))
+    low = low_quality - kept
+    folded = foldbacks - kept - low
+    usage.entered(read_usage.CHIMERA_INTAKE, len(kept) + len(low) + len(folded))
     usage.discard_reads(read_usage.CHIMERA_INTAKE, read_usage.LOW_QUALITY,
-                        sorted(low_quality - kept), detail=f'below MAPQ {min_mapq}')
-    usage.discard_reads(read_usage.CHIMERA_INTAKE, read_usage.FOLDBACK, sorted(foldbacks - kept))
+                        sorted(low), detail=f'below MAPQ {min_mapq}')
+    usage.discard_reads(read_usage.CHIMERA_INTAKE, read_usage.FOLDBACK, sorted(folded))
     usage.left(read_usage.CHIMERA_INTAKE, len(kept))
 
     # reads grouped into fusions by their genes, each fusion then filtered as a whole
