@@ -33,23 +33,50 @@ _run_kwargs = {}
 _run_what = 'partition'
 
 
-def _copy_part(in_fh, combined_fh, skip_header):
-    "one partition file, without its header when the joined file already has one"
-    if skip_header:
-        in_fh.readline()
-    shutil.copyfileobj(in_fh, combined_fh, 1024 * 1024 * 10)
+COPY_BUFFER_SIZE = 1024 * 1024 * 10
+
+
+def _copy_part(in_fh, combined_fh):
+    "one partition file, whole"
+    shutil.copyfileobj(in_fh, combined_fh, COPY_BUFFER_SIZE)
+
+
+def _copy_header_part(in_fh, combined_fh, part_path, header):
+    """One part of a file whose parts each begin with the same header line, which the
+    joined file keeps once.  Returns the header, the first part's.  The first line
+    was dropped from every part after the first without being read: a part that was
+    written with no header line gave its first row of data to be dropped instead, and
+    where the first part was the empty one the joined file had no header at all."""
+    line = in_fh.readline()
+    if line == b'':
+        return header       # an empty part has no header and nothing to copy
+    if header is None:
+        combined_fh.write(line)
+        header = line
+    elif line != header:
+        raise FlairError(f'{part_path}: its first line is not the header its earlier parts have.\n'
+                         f'  header: {header.decode(errors="replace").rstrip()[:200]}\n'
+                         f'  found:  {line.decode(errors="replace").rstrip()[:200]}')
+    _copy_part(in_fh, combined_fh)
+    return header
+
 
 def combine_temp_files_by_suffix(output, temp_prefixes, suffixes, *, headers=(), compress=False):
     """Join each partition file into one.  A suffix named in headers is a TSV whose
-    parts each contain the header, so only the first part keeps it.  With compress, the
-    joined file is written under compressed_path, for a caller whose joined files are
-    the run's outputs rather than intermediates it rewrites later."""
+    parts each contain the header, so the joined file keeps one of them.  With
+    compress, the joined file is written under compressed_path, for a caller whose
+    joined files are the run's outputs rather than intermediates it rewrites later."""
     for filesuffix in suffixes:
         has_header = filesuffix in headers
+        header = None
         with _open_combined(output + filesuffix, compress) as combined_fh:
-            for num, temp_prefix in enumerate(temp_prefixes):
-                with open(temp_prefix + filesuffix, 'rb') as in_fh:
-                    _copy_part(in_fh, combined_fh, has_header and (num > 0))
+            for temp_prefix in temp_prefixes:
+                part_path = temp_prefix + filesuffix
+                with open(part_path, 'rb') as in_fh:
+                    if has_header:
+                        header = _copy_header_part(in_fh, combined_fh, part_path, header)
+                    else:
+                        _copy_part(in_fh, combined_fh)
 
 def _open_combined(path, compress):
     # written through a temporary file in the same directory, so a joined file

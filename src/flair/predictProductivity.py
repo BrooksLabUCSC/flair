@@ -14,7 +14,7 @@
 
 
 import logging
-from flair.isoform_data import get_reverse_complement, translate as translate_seq
+from flair.isoform_data import translate as translate_seq
 
 STOP_CODON_SEQS = set(['TAA', 'TGA', 'TAG'])
 MAX_DIST_FROM_EXON_EDGE_FOR_PTC = 55
@@ -109,22 +109,6 @@ def identify_best_orf_from_starts(transcript, my_annot_starts, my_seq, transcrip
         orfs.append(["NGO", sorted(my_exons)[0].start, sorted(my_exons)[0].start, 0, 0, None])
     orfs.sort(key=lambda x: x[3], reverse=True)
     return orfs[0]
-
-def translate_from_bed(bed_transcript, genome):
-    if bed_transcript.productivity == 'PRO':
-        seq_to_translate = ''
-        my_exons = sorted(bed_transcript.blocks)  # sorted from left to right on genome
-        for e in my_exons:
-            if e.start <= bed_transcript.thickStart <= e.end:
-                seq_to_translate += genome.fetch(bed_transcript.chrom, bed_transcript.thickStart, e.end)
-            elif bed_transcript.thickStart < e.start and e.end < bed_transcript.thickEnd:
-                seq_to_translate += genome.fetch(bed_transcript.chrom, e.start, e.end)
-            elif e.start <= bed_transcript.thickEnd <= e.end:
-                seq_to_translate += genome.fetch(bed_transcript.chrom, e.start, bed_transcript.thickEnd)
-        if bed_transcript.strand == '-':
-            seq_to_translate = get_reverse_complement(seq_to_translate)
-        return translate(seq_to_translate)
-    return None
 
 def checked_cds(thickStart, thickEnd, chrom_start, chrom_end):
     """thickStart and thickEnd if they are a CDS within the transcript (a missing

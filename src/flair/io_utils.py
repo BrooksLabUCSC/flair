@@ -195,6 +195,20 @@ def index_fasta(fasta):
             run_program([('samtools', 'faidx', '--fai-idx', tmp_fai, fasta)])
 
 
+@contextmanager
+def open_text_input(path):
+    """Read a text file, plain or compressed.  A compressed one is decompressed by a
+    program, whose failure opengz reports only when the file is closed, so a reader
+    that leaves it open finishes 0 having read the part of a truncated or corrupt
+    file that decompressed."""
+    try:
+        with fileOps.opengz(path) as fh:
+            yield fh
+    except pipettor.ProcessException as exc:
+        raise FlairToolError(f'{path}: decompressing it failed, so only the part of it that '
+                             f'decompressed was read; check that the file is complete.\n{exc}') from exc
+
+
 def run_program(cmds, *, name=None, doing=None, diagnostics_file=None, **kwargs):
     """Run a program, or a pipeline of them, reporting a failure as a tool error with
     the program's own diagnostics, so that a traceback of the flair code that started

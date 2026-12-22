@@ -3,10 +3,10 @@ Tests for partition_runner module.
 """
 import os
 import pytest
-from flair import SeqRange
+from flair import FlairError, SeqRange
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet
 from flair.junction_correct import JunctionCorrector, junction_corrector_factory
-from flair.partition_runner import Partition, PartitionRunner
+from flair.partition_runner import Partition, PartitionRunner, combine_temp_files_by_suffix
 
 GTF_FILE = "input/basic.annotation.gtf"       # relative to test/ directory (run via make lib-tests)
 INTRONS_BED = "input/basic.shortread_junctions.bed"
@@ -182,3 +182,46 @@ def test_run_with_items_runs_once_per_partition_and_item(tmp_path):
     runner.run(_record_item, items=['s1', 's2', 's3'])
     assert sorted(os.path.basename(f) for p in runner for f in os.listdir(p.temp_dir)) == \
         sorted(f'{p.region.name}-{p.region.start}-{p.region.end}.{s}.done' for p in runner for s in ('s1', 's2', 's3'))
+
+
+# combine_temp_files_by_suffix: the partition files joined into one
+def _part(tmp_path, prefix, suffix, text):
+    path = tmp_path / (prefix + suffix)
+    path.write_text(text)
+    return str(tmp_path / prefix)
+
+
+def _joined(tmp_path, parts, *, headers=()):
+    prefixes = [_part(tmp_path, f'p{num}.', '.tsv', text) for num, text in enumerate(parts)]
+    output = str(tmp_path / 'joined')
+    combine_temp_files_by_suffix(output, prefixes, ['.tsv'], headers=headers)
+    return open(output + '.tsv').read()
+
+
+HEADER = 'a\tb\n'
+
+
+def test_parts_without_a_header_are_joined_whole(tmp_path):
+    assert _joined(tmp_path, ['1\t2\n', '3\t4\n']) == '1\t2\n3\t4\n'
+
+
+def test_a_header_is_kept_once(tmp_path):
+    assert _joined(tmp_path, [HEADER + '1\t2\n', HEADER + '3\t4\n'], headers=['.tsv']) \
+        == HEADER + '1\t2\n3\t4\n'
+
+
+def test_an_empty_first_part_does_not_lose_the_header(tmp_path):
+    # the first line was dropped from every part after the first without being read,
+    # so an empty first part left the joined file with no header at all
+    assert _joined(tmp_path, ['', HEADER + '3\t4\n'], headers=['.tsv']) == HEADER + '3\t4\n'
+
+
+def test_an_empty_part_between_two_others_is_skipped(tmp_path):
+    assert _joined(tmp_path, [HEADER + '1\t2\n', '', HEADER + '3\t4\n'], headers=['.tsv']) \
+        == HEADER + '1\t2\n3\t4\n'
+
+
+def test_a_part_whose_first_line_is_not_the_header_is_an_error(tmp_path):
+    # dropped unread, that row of data went missing from the joined file
+    with pytest.raises(FlairError, match='is not the header'):
+        _joined(tmp_path, [HEADER + '1\t2\n', '3\t4\n'], headers=['.tsv'])

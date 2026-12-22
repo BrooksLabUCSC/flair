@@ -96,7 +96,11 @@ def pack(data, rev=True, color=False, tosort=True):
                 break
         if pos >= 0:
             packed[pos] += [data[i]]
-            ends[pos] = end
+            # the furthest end on the row, not this isoform's: with tosort=False the
+            # data is in no positional order, so a short isoform packed after a long
+            # one lowered the row's end and the next isoform tested against it was
+            # drawn on top of the long one
+            ends[pos] = max(ends[pos], end)
         else:
             packed += [[data[i]]]
             ends += [end]
@@ -172,6 +176,7 @@ def _add_counts_row(row, gray_bar, totals, proportions, sample_ids, min_reads):
         for i in range(len(sample_ids)):
             gray_bar[0][i + 1] += counts[i]   # add to gray bar bc expression is too low
             totals[i] += counts[i]
+        gray_bar[0][-2] += sum(counts)
     else:
         # a kept isoform's counts reach totals in the colour loop below
         proportions += [[row.isoform_id] + counts + [sum(counts)]]
@@ -212,6 +217,7 @@ def _color_proportions(proportions, gray_bar, totals, sample_ids, color_palette)
         if len(colored) == len(color_palette):  # the colors ran out: into the gray bar
             for i in range(len(sample_ids)):
                 gray_bar[0][i + 1] += counts[i]
+            gray_bar[0][-2] += p[-1]
         else:
             keepiso[p[0]] = color_palette[len(colored)]
             colored.append(p + [color_palette[len(colored)]])
@@ -221,15 +227,15 @@ def _color_proportions(proportions, gray_bar, totals, sample_ids, color_palette)
 def _usage_panel(sample_ids):
     "the figure and axes of the usage proportions, one bar a sample"
     figwidth = 1 + len(sample_ids) * 7 / 10
-    plt.figure(figsize=(figwidth, 6))  # proportion usage figure
+    fig = plt.figure(figsize=(figwidth, 6))  # proportion usage figure
     figstart = 0.7 / figwidth
-    panel = plt.axes([figstart, 0.11, 1 - figstart - 0.02, 0.88], frameon=False)  # plotting the proportion of expression
+    panel = fig.add_axes([figstart, 0.11, 1 - figstart - 0.02, 0.88], frameon=False)  # plotting the proportion of expression
     panel.tick_params(axis='both', which='both',
                       bottom=True, labelbottom=True,
                       left=True, labelleft=True,
                       right=False, labelright=False,
                       top=False, labeltop=False, labelsize=8)
-    return panel
+    return fig, panel
 
 
 def _bar_labels(panel, sample, height, percentage, reads):
@@ -244,9 +250,12 @@ def _bar_labels(panel, sample, height, percentage, reads):
 
 
 def _draw_usage_bars(panel, proportions, totals, sample_ids):
-    "a stacked bar of each sample's isoform usage, the most used isoform at the bottom"
+    """a stacked bar of each sample's isoform usage, the most used isoform at the
+    bottom.  By each row's total over the samples, the column before its colour: by
+    the first sample's count alone, every sample's bar was stacked in sample 1's
+    order and the rest were not in usage order"""
     heights = [0] * len(sample_ids)
-    for iso in sorted(proportions, key=lambda x: x[1])[::-1]:
+    for iso in sorted(proportions, key=lambda x: x[-2], reverse=True):
         for i in range(len(sample_ids)):
             # a sample with no reads of the gene has no bar
             if totals[i] > 0:
@@ -269,17 +278,22 @@ def _draw_usage_axes(panel, sample_ids):
     panel.set_ylabel('Percent Usage', fontsize=12)
 
 
-def _plot_isoform_structures(args, keepiso, prefix):
-    "PREFIX_isoforms.pdf: the exon structure of each isoform plotted"
-    plt.figure()
-    panel = plt.axes([0.005, 0.015, .99, 0.97], frameon=True)  # annotation
+def _plot_isoform_structures(args, keepiso):
+    "the figure of each isoform's exon structure"
+    fig = plt.figure()
+    panel = fig.add_axes([0.005, 0.015, .99, 0.97], frameon=True)  # annotation
     isoforms, lower, upper, strand, names = parse_bed(args.isoforms, keepiso)
     # productivity is empty in a BED whose productivity column was never filled in
     isoforms = sorted(isoforms, key=lambda x: x[3] or '', reverse=True)
     packed = pack(isoforms, rev=False, tosort=False)
     plot_blocks(packed, panel, names, upper, lower, strand, l=1)
-    with fileOps.AtomicFileCreate(f'{prefix}_isoforms.pdf') as tmp_pdf:
-        plt.savefig(tmp_pdf, transparent=True)
+    return fig
+
+
+def _save_figure(fig, pdf_path):
+    "write atomically; the path appears only once complete"
+    with fileOps.AtomicFileCreate(pdf_path) as tmp_pdf:
+        fig.savefig(tmp_pdf, transparent=True)
 
 
 def plot_isoform_usage(args):
@@ -288,7 +302,9 @@ def plot_isoform_usage(args):
     color_palette = read_color_palette(args.palette) if args.palette else name_colors + hex_colors
 
     sample_ids = read_sample_columns(args.counts_matrix)
-    gray_bar = [['lowexpr'] + [0] * len(sample_ids) + [gray]]  # the minor isoform bar is gray
+    # the gray minor-isoform bar, with the columns of a coloured row, its total
+    # before its colour, so every row of the plot is indexed alike
+    gray_bar = [['lowexpr'] + [0] * len(sample_ids) + [0, gray]]
     proportions, totals = _gene_proportions(args, sample_ids, gray_bar)
     proportions, keepiso = _color_proportions(proportions, gray_bar, totals, sample_ids, color_palette)
     if len(proportions) == 1:
@@ -296,13 +312,15 @@ def plot_isoform_usage(args):
                                   f'{args.min_reads} in any sample of {args.counts_matrix}; check the '
                                   'gene name against the gene_id column, or lower --min_reads')
 
-    panel = _usage_panel(sample_ids)
+    usage_fig, panel = _usage_panel(sample_ids)
     _draw_usage_bars(panel, proportions, totals, sample_ids)
     _draw_usage_axes(panel, sample_ids)
-    with fileOps.AtomicFileCreate(f'{prefix}_usage.pdf') as tmp_pdf:
-        plt.savefig(tmp_pdf, transparent=True)
-
-    _plot_isoform_structures(args, keepiso, prefix)
+    # both figures are built before either is written: the isoform BED is read for
+    # the second, and a BED and a counts matrix of different runs left the usage PDF
+    # on disk with no isoforms PDF beside it and the run reporting an error
+    structures_fig = _plot_isoform_structures(args, keepiso)
+    _save_figure(usage_fig, f'{prefix}_usage.pdf')
+    _save_figure(structures_fig, f'{prefix}_isoforms.pdf')
 
 
 def main():

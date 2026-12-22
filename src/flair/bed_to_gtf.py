@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import logging
+import os.path as osp
+from contextlib import contextmanager
 from typing import NamedTuple
 
 from flair.cli_help import FlairHelpFormatter
@@ -90,12 +92,33 @@ def _make_attrs(gene_id, transcript_id, bed, is_flair_bed, exon_number=None):
             attrs[name] = val
     return attrs
 
+def _names_a_stream(path):
+    """whether a path names a stream already open rather than a file to replace, as
+    /dev/stdout does: pycbio's atomicTmpFile returns such a path unchanged and
+    atomicInstall skips the rename, by the same test"""
+    return osp.dirname(osp.normpath(path)) == '/dev'
+
+
+@contextmanager
+def _gtf_output(outputfile):
+    """The GTF output: a stream is written to directly, and any other path through a
+    temporary file, so an interrupted run leaves no partial GTF.  A stream cannot be
+    replaced atomically, and AtomicFileOpen's failure path calls os.unlink on the
+    path it was given, which for a run as root, as in a container from
+    misc/Dockerfile, deletes /dev/stdout"""
+    if _names_a_stream(outputfile):
+        with open(outputfile, 'w') as fh:
+            yield fh
+    else:
+        with fileOps.AtomicFileOpen(outputfile, 'w') as fh:
+            yield fh
+
+
 def bed_to_gtf(query, outputfile, force=False, use_cds=True, is_flair_bed=False):
     """convert a BED to a GTF, gzipping it when the output name ends in .gz, and
     return how many isoforms were written"""
     gene_to_records = _collect_gene_records(query, force, use_cds, is_flair_bed)
-    # through a temporary file, so an interrupted run leaves no partial GTF
-    with fileOps.AtomicFileOpen(outputfile, 'w') as outfile:
+    with _gtf_output(outputfile) as outfile:
         for gene_id, records in gene_to_records.items():
             _write_gene_records(outfile, gene_id, records)
     # the isoforms, which is one transcript record each; the rest of the records are
@@ -104,16 +127,18 @@ def bed_to_gtf(query, outputfile, force=False, use_cds=True, is_flair_bed=False)
                for record in records if record.feature == 'transcript')
 
 def _record_ids(query, bed, force, is_flair_bed):
-    "the transcript and gene ids of a BED row; a ';' in a name is a GTF separator"
+    """the transcript and gene ids of a BED row; a ';' in a name is a GTF separator.
+    --force is tested before the missing gene id is reported, since the message about
+    it names --force as the remedy"""
     name = bed.name.replace(';', ':')
-    if is_flair_bed:
-        if bed.gene_id is None:
-            raise FlairInputDataError(f'{query}: isoform {name} has no gene id in column 13; every row of a '
-                                      'flair BED must name its gene, or use --force to take each isoform '
-                                      'name as its gene id')
+    if is_flair_bed and (bed.gene_id is not None):
         return name, bed.gene_id
     if force:
         return name, name
+    if is_flair_bed:
+        raise FlairInputDataError(f'{query}: isoform {name} has no gene id in column 13; every row of a '
+                                  'flair BED must name its gene, or use --force to take each isoform '
+                                  'name as its gene id')
     raise FlairInputDataError(f'{query} has no gene ids: give --is_flair_bed for a bed from flair, whose gene '
                               'ids are in column 13, or --force to use each isoform name as its gene id too')
 

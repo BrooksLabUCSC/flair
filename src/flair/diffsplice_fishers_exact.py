@@ -28,9 +28,34 @@ def sample_column_index(reader, colname, events_quant_tsv):
             f"{' '.join(reader.sample_columns)}")
     return reader.columns.index(colname)
 
+
+# an event's two rows, which are the two by two table the test is of
+SIDE_PREFIXES = ('exclusion_', 'inclusion_')
+
+
 def feature_of(row):
     "the feature_id without its inclusion or exclusion prefix"
     return row.feature_id[row.feature_id.find('_') + 1:]
+
+
+def _side_of(row):
+    "the inclusion or exclusion prefix of a feature_id"
+    return row.feature_id[:row.feature_id.find('_') + 1]
+
+
+def check_event_sides(events, events_quant_tsv):
+    """Each event has one inclusion row and one exclusion row.  scipy's fisher_exact
+    takes a table of any number of rows without a word: an event with only one of
+    its sides returned a p-value of 1, and one of three rows the p-value of a three
+    by two table."""
+    for feature in sorted(events):
+        rows = events[feature]['entries']
+        if sorted(_side_of(row) for row in rows) != list(SIDE_PREFIXES):
+            raise FlairInputDataError(
+                f"{events_quant_tsv}: event {feature} has {len(rows)} row{'' if len(rows) == 1 else 's'}, "
+                f"{', '.join(row.feature_id for row in rows)}; each event has one "
+                f"{SIDE_PREFIXES[1]} row and one {SIDE_PREFIXES[0]} row, which are the two by two "
+                f"table Fisher's exact test is of, so give the whole table of one flair diffsplice run")
 
 def group_events(reader, col1, col2):
     """The rows of each event, with the two by two table the test needs.  Events are
@@ -53,6 +78,7 @@ def diffsplice_fishers_exact(events_quant_tsv, colname1, colname2, fishers_tsv):
         col2 = sample_column_index(reader, colname2, events_quant_tsv)
         columns = list(reader.columns)
         events = group_events(reader, col1, col2)
+    check_event_sides(events, events_quant_tsv)
 
     with diffsplice_fishers_writer(fishers_tsv, columns, colname1, colname2) as writer:
         for feature in sorted(events.keys()):

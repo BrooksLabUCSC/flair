@@ -3,8 +3,8 @@ import argparse
 import logging
 from flair.cli_help import FlairHelpFormatter
 from flair.pycbio.sys import cli, loggingOps
-from flair.seq_lengths_tsv import SeqLengthsWriter, SeqLengthHistogramWriter
-from flair.pycbio.sys import fileOps
+from flair.seq_lengths_tsv import seq_lengths_writer, seq_length_histogram_writer
+from flair.io_utils import open_text_input
 from flair.run_checks import check_input_files, report_result_count
 from flair.run_logging import configure_logging
 
@@ -25,31 +25,34 @@ def build_parser():
     loggingOps.addCmdOptions(parser, defaultLevel=logging.INFO)
     return parser
 
+def _write_seq_lengths(fasta, writer, length_frequencies):
+    "every sequence's length row, from the FASTA's open lines"
+    seqlen = 0
+    name = None
+    for line in fasta:
+        line = line.rstrip()
+        if line.startswith('>'):
+            _write_seq_length(writer, length_frequencies, name, seqlen)
+            name, seqlen = line[1:], 0
+        else:
+            seqlen += len(line)
+    # the last sequence: it used to be written without being counted, and an
+    # empty file wrote a row of None 0
+    _write_seq_length(writer, length_frequencies, name, seqlen)
+
+
 def fasta_seq_lengths(fasta_file, lengths_tsv, histogram_tsv):
     "the length of each sequence, returning how many were written"
-    fasta = fileOps.opengz(fasta_file)
-    outfilename = lengths_tsv
-    outfilename2 = histogram_tsv
     length_frequencies = {}
-    with SeqLengthsWriter(outfilename) as writer:
-        seqlen = 0
-        name = None
-        for line in fasta:
-            line = line.rstrip()
-            if line.startswith('>'):
-                _write_seq_length(writer, length_frequencies, name, seqlen)
-                name = line[1:]
-                seqlen = 0
-            else:
-                seqlen += len(line)
-        # the last sequence: it used to be written without being counted, and an
-        # empty file wrote a row of None 0
-        _write_seq_length(writer, length_frequencies, name, seqlen)
+    # the FASTA is read inside the writer, so a decompressor that fails part way
+    # through it leaves no lengths file to be taken for a complete one
+    with seq_lengths_writer(lengths_tsv) as writer:
+        with open_text_input(fasta_file) as fasta:
+            _write_seq_lengths(fasta, writer, length_frequencies)
 
-    if outfilename2:
-        alllengths = sorted(length_frequencies.keys())
-        with SeqLengthHistogramWriter(outfilename2) as writer:
-            for length in alllengths:
+    if histogram_tsv:
+        with seq_length_histogram_writer(histogram_tsv) as writer:
+            for length in sorted(length_frequencies):
                 writer.writeRow((length, length_frequencies[length]))
     return sum(length_frequencies.values())
 

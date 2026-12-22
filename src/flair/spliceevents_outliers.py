@@ -23,7 +23,7 @@ from flair.run_checks import check_input_files, check_option_ranges
 from flair import splicing_outliers_tsv
 from flair.spliceevents_events import has_psi
 from flair.splicing_events_tsv import SplicingEventsReader
-from flair.splicing_outliers_tsv import SplicingOutliersWriter
+from flair.splicing_outliers_tsv import splicing_outliers_writer
 from flair.splicing_totals_tsv import SplicingTotalsReader
 from flair.tsv_column_types import read_header_columns
 from flair.run_logging import configure_logging
@@ -105,6 +105,7 @@ def read_events(input_prefix, psi):
             row['counts'] = {s: int(row[s]) for s in samples}
             row['totals'] = totals[row['event']]
             event_rows.append(row)
+    check_event_types({row['event_type'] for row in event_rows}, counts_tsv)
     return event_rows, samples
 
 
@@ -184,6 +185,21 @@ COMPLEX_EVENTS = ('ces', 'alt5', 'alt3')
 # to SIMPLE_EVENTS when they are better (see the module docstring)
 LEFT_OUT_EVENTS = ('tss', 'tts')
 
+KNOWN_EVENT_TYPES = SIMPLE_EVENTS + COMPLEX_EVENTS + LEFT_OUT_EVENTS
+
+
+def check_event_types(event_types, where):
+    """every event is of a type this program classifies.  Checked over the whole input
+    before anything is written: checked per group of events instead, a type a newer
+    flair spliceevents adds stopped the run part way through both output files, with
+    the groups before it already in them under their final names"""
+    unknown = sorted(set(event_types) - set(KNOWN_EVENT_TYPES))
+    if unknown:
+        raise FlairInputDataError(
+            f"{where}: event types {', '.join(unknown)} are not ones spliceevents_outliers "
+            f"classifies, which are {', '.join(KNOWN_EVENT_TYPES)}; it is older than the flair "
+            f"spliceevents that wrote these events, so rerun it from this release")
+
 
 def _explaining_site(inc, exc, site_juncs, end_juncs):
     """The outliers of the events that may explain an alternative splice site: those of
@@ -220,9 +236,7 @@ def filter_outliers(etype_to_sig):
     (_better_than).  Starts
     and ends (LEFT_OUT_EVENTS) are left out, and an event type of none of the lists
     is an error"""
-    unknown = set(etype_to_sig) - set(SIMPLE_EVENTS + COMPLEX_EVENTS + LEFT_OUT_EVENTS)
-    if unknown:
-        raise ValueError(f'event types {sorted(unknown)} not in SIMPLE_EVENTS, COMPLEX_EVENTS or LEFT_OUT_EVENTS')
+    check_event_types(etype_to_sig, 'the events given')
     # the exon skips' inclusion rows by their junctions, the events by the junctions an
     # alternative splice site they explain splices, an exon skip's flanking junction and
     # its skipping one, and the first and last exon alternatives by their junctions.  The
@@ -255,8 +269,9 @@ def spliceevents_outliers(input_prefix, output, psi, event_support):
     """Write every outlier of the events of input_prefix, and those filtered by
     filter_outliers, by group of events sharing junctions"""
     event_rows, samples = read_events(input_prefix, psi)
-    with SplicingOutliersWriter(output + '.spliceevents.outliers.tsv') as out, \
-            SplicingOutliersWriter(output + '.spliceevents.outliers.filtered.tsv') as out_filtered:
+    # written atomically, so neither path appears until it is complete
+    with splicing_outliers_writer(output + '.spliceevents.outliers.tsv') as out, \
+            splicing_outliers_writer(output + '.spliceevents.outliers.filtered.tsv') as out_filtered:
         for rows in group_by_shared_junctions(event_rows):
             lines, etype_to_sig = [], {}
             for row in rows:

@@ -25,7 +25,7 @@ from flair.run_checks import (check_option_ranges, count_records, precheck,
                               report_result_count)
 from flair.batch_design import batch_is_estimable
 from flair.conditions import condition_column_indexes, select_condition_pair
-from flair.counts_matrix_tsv import (QUANTIFY_COUNTS, CountsRow, check_isoform_ids_unique,
+from flair.counts_matrix_tsv import (QUANTIFY_COUNTS, CountsRow,
                                      read_grouped_counts, write_counts_matrix)
 from flair.deseq2_counts_tsv import write_deseq2_counts
 from flair.drimseq_counts_tsv import drimseq_counts_writer
@@ -227,7 +227,7 @@ def get_sig_from_norm_by_gene(outname, rows, norm_rows, ref_cols, test_cols, unr
 
 def add_counts_row(genes, isoforms, row):
     """add one counts row to its gene and to the isoform table.  The ids do not
-    repeat, which check_isoform_ids_unique has reported if they do"""
+    repeat, which read_grouped_counts has reported if they do"""
     counts = np.asarray(row.counts, dtype=float)
     if row.gene_id not in genes:
         genes[row.gene_id] = Gene(row.gene_id, np.zeros(len(counts)))
@@ -434,7 +434,6 @@ def calculate_sig(*, counts_matrix, output, condition_a, condition_b, min_expres
     counts_rows = grouped.rows
     if len(counts_rows) == 0:
         raise FlairInputDataError(f"counts matrix {quant_table_tsv} has no isoform rows")
-    check_isoform_ids_unique(quant_table_tsv, counts_rows)
 
     # Get sample data info
     sample_infos = read_sample_info(quant_table_tsv)

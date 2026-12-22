@@ -2,6 +2,7 @@
 """Call alternative 3' splice site, alternative 5' splice site and intron
 retention events from an isoform BED."""
 import argparse
+import logging
 from collections import namedtuple
 from flair.counts_matrix_tsv import read_sample_columns, read_counts_rows
 from flair import PosRange
@@ -9,21 +10,27 @@ from flair.diffsplice_event_ids import junction_id, site_id
 from flair.isoform_data import Junc
 from flair.event_quant_tsv import event_quant_writer
 from flair.interval_index import IntervalIndex
+from flair.intron_retention import exon_retains_intron, is_retainable_intron
 from flair.pycbio.hgdata.bed import BedReader
-from flair.pycbio.sys import cli
+from flair.cli_help import FlairHelpFormatter
+from flair.pycbio.sys import cli, loggingOps
+from flair.run_checks import check_input_files
+from flair.run_logging import configure_logging
 
 # minimum distance apart for alt SS to be tested
 wiggle = 10
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog='call_diffsplice_events', formatter_class=FlairHelpFormatter,
+                                     description=__doc__)
     parser.add_argument('isoforms_bed', help="isoform BED to call events from")
     parser.add_argument('out_prefix', help="prefix for the three events.quant.tsv outputs")
     parser.add_argument('counts_tsv', nargs='?', help="[optional] isoform counts matrix")
     parser.add_argument('--compress', action='store_true',
                         help="gzip the event files, as flair --compress requires")
-    return parser.parse_args()
+    loggingOps.addCmdOptions(parser, defaultLevel=logging.INFO)
+    return cli.parseArgsWithLogging(parser)
 
 
 class FlankedJunc(namedtuple("FlankedJunc", ("junc", "prev_exon_start", "next_exon_end"))):
@@ -43,11 +50,13 @@ def get_junctions_bed(exons):
             for b in range(len(exons) - 1)]
 
 def exon_retains_junction(exon, junc):
-    "true when this exon spans the junction, which is a retention"
-    # every exon, not exons[1:]: a junction retained inside the first exon of
-    # another isoform was not called, so this and mark_intron_retention differed
-    # about the same event
-    return (exon.start < junc.start) and (exon.end > junc.end)
+    """true when this exon spans the junction, which is a retention.  The rule is
+    intron_retention's, mark_intron_retention's too: it was strict containment of any
+    length of intron here and a minimum length with slop at each end there, so the
+    two reported different retentions of the same isoforms.  Every exon is tested,
+    not exons[1:]: a junction retained inside the first exon of another isoform was
+    not called"""
+    return exon_retains_intron(exon.start, exon.end, junc.start, junc.end)
 
 
 def update_altsplice_dict(jdict, chrom, strand, fiveprime, threeprime, exon_start, exon_end,
@@ -135,7 +144,10 @@ def _write_ir_event(writer, chrom, junc, ir_junction, sample_names):
 
 def main():
     args = parse_args()
+    configure_logging()
     with cli.ErrorHandler():
+        # inside the handler, so a missing input file is reported as one line naming it
+        check_input_files({'isoform BED': args.isoforms_bed, 'counts matrix': args.counts_tsv})
         call_events(args)
 
 
@@ -171,11 +183,14 @@ def _add_isoform_junctions(bed, chrom, exons, tables, sample_names, iso_counts):
                               exon_end, exon_start, sample_names, iso_counts, bed.name,
                               search_threeprime=False)
 
-        # IR detection needs the junction alone, without the flanking exons
-        exclusion = ir_chrom.setdefault(j, _new_ir_junction(len(sample_names)))['exclusion']
-        exclusion['isos'] += [bed.name]
-        for c in range(len(sample_names)):
-            exclusion['counts'][c] += iso_counts[bed.name][c]
+        # IR detection needs the junction alone, without the flanking exons, and only
+        # an intron long enough for an exon spanning it to be a retention rather than
+        # an alignment difference (intron_retention)
+        if is_retainable_intron(j.start, j.end):
+            exclusion = ir_chrom.setdefault(j, _new_ir_junction(len(sample_names)))['exclusion']
+            exclusion['isos'] += [bed.name]
+            for c in range(len(sample_names)):
+                exclusion['counts'][c] += iso_counts[bed.name][c]
 
 
 def _collect_isoform_junctions(isoforms_bed, sample_names, iso_counts):

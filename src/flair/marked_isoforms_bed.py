@@ -13,7 +13,9 @@ Coordinates are zero based and half open, as they come from a BED.
 Written by mark_intron_retention.  The input columns are passed through so the
 marked file stays whatever kind of BED it was given.
 """
+from contextlib import contextmanager
 from flair import FlairInputDataError
+from flair.pycbio.sys import fileOps
 from flair.pycbio.tsv import TsvReader, TsvWriter
 
 RETAINS_INTRON_COLUMN = 'retains_intron'
@@ -48,3 +50,11 @@ class MarkedIsoformsWriter(TsvWriter):
 
     def writeIsoform(self, bed_row, retains_intron):
         self.writeRow(list(bed_row) + [1 if retains_intron else 0])
+
+@contextmanager
+def marked_isoforms_writer(marked_bed, num_bed_columns):
+    "write atomically; the path appears only once complete"
+    fileOps.ensureFileDir(marked_bed)
+    with fileOps.AtomicFileCreate(marked_bed) as tmp_bed:
+        with MarkedIsoformsWriter(tmp_bed, num_bed_columns) as writer:
+            yield writer

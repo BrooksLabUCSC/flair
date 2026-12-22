@@ -85,7 +85,9 @@ diffsplice_fishers_exact
 Identifies and calculates the significance of alternative splicing
 events between two samples without replicates using Fisher's exact
 tests, from a ``flair diffsplice`` TSV of alternative splicing calls for
-one splicing event type.
+one splicing event type.  Each event in it must have its inclusion row and its
+exclusion row, which are the two by two table the test is of, so give the whole table
+of one ``flair diffsplice`` run rather than rows selected from it.
 
 **Output**
 
@@ -157,6 +159,11 @@ Requires the BED to have the correct strand information.
    the columns, so the file is a TSV rather than a BED.
  - a TSV of the retained introns, with columns ``chrom``, ``start``, ``end`` and
    ``strand``.  An intron appears once however many isoforms retain it.
+
+An intron under 100 bases is not counted, since an exon spanning it is an alignment
+difference rather than intron retention, and an exon that falls up to 10 bases short
+of an intron's ends still retains it.  ``flair diffsplice`` calls its ``ir`` events by
+the same rule.
 
 plot_isoform_usage
 ==================

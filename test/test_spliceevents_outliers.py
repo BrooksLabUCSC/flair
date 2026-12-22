@@ -1,4 +1,5 @@
 """spliceevents_outliers: outlier samples of flair spliceevents' events"""
+import os
 import pytest
 from flair import FlairInputDataError
 from flair.spliceevents_outliers import (row_outliers, filter_outliers, read_events, spliceevents_outliers,
@@ -162,7 +163,7 @@ def test_starts_and_ends_are_left_out_of_the_filtered_outliers():
 
 
 def test_an_unknown_event_type_is_an_error():
-    with pytest.raises(ValueError):
+    with pytest.raises(FlairInputDataError, match='event types new are not ones'):
         filter_outliers({'new': {ES: {'s6': _line('new', 's6', 20)}}})
 
 
@@ -254,3 +255,19 @@ def test_events_sharing_junctions_are_compared_whatever_their_genes():
     assert [[row['event'] for row in group] for group in groups] == [
         ['es|chr1:201-300(+)', 'alt3|chr1:101-250(+)', 'es|chr1:201-300(+)', 'alt5|chr1:90-250(+)'],
         ['ir|chr1:1001-1100(+)'], ['tss|chr1:50-90(+)'], ['tss|chr1:5000-5100(+)']]
+
+
+def test_an_unknown_event_type_is_reported_before_anything_is_written(tmp_path):
+    # the type was checked per group of events, so both output files were left under
+    # their final names holding the groups processed before it
+    new_rows = [[row[0].replace('ir|', 'new|'), row[1], 'new'] + row[3:] for row in IR_ROWS]
+    prefix = _write_tables(tmp_path, IR_ROWS + new_rows,
+                           [[IR, 'ir', 'G1', 'NAME1', '', '', 'event_reads'] + [100] * 6,
+                            [IR, 'ir', 'G1', 'NAME1', '', '', 'locus_reads'] + [200] * 6,
+                            [new_rows[0][0], 'new', 'G1', 'NAME1', '', '', 'event_reads'] + [100] * 6,
+                            [new_rows[0][0], 'new', 'G1', 'NAME1', '', '', 'locus_reads'] + [200] * 6])
+    out = str(tmp_path / 'out')
+    with pytest.raises(FlairInputDataError, match='event types new are not ones'):
+        spliceevents_outliers(prefix, out, 'junc', 20)
+    assert not os.path.exists(out + '.spliceevents.outliers.tsv')
+    assert not os.path.exists(out + '.spliceevents.outliers.filtered.tsv')

@@ -644,6 +644,56 @@
     CDS, which dropped the CDS, start codon and UTR records of a transcript with no
     UTR.  A BED from a FLAIR before 3.1, which wrote that range for a transcript with
     no coding region, is converted with `--no_cds`.
+  * Intron retention is called by one rule, in `src/flair/intron_retention.py`, for
+    `flair diffsplice`'s `ir` events and for `mark_intron_retention`'s marked BED.
+    They had a rule each, so they reported different retentions of the same
+    isoforms: `mark_intron_retention` required an intron of at least 100 bases and
+    allowed an exon to fall 10 bases short at each end, while the `ir` events
+    required strict containment of an intron of any length.  A gap under 100 bases is
+    an alignment difference rather than a retention, so `flair diffsplice` no longer
+    calls those, and it now calls a retention whose exon falls just short.
+  * `diffsplice_fishers_exact` reports an event that does not have both its
+    inclusion row and its exclusion row.  scipy's `fisher_exact` takes a table of any
+    number of rows, so an event quant TSV with rows selected out of it returned a p-value of 1
+    for a one-sided event, and the p-value of a three by two table for three rows.
+  * `fasta_seq_lengths` reports a compressed FASTA that fails to decompress.  The
+    decompressing program's failure is reported only when the file is closed, and the
+    file was left open, so a truncated or corrupt FASTA gave a lengths file of the
+    part that decompressed and an exit status of 0.
+  * `mark_intron_retention` writes every row of its input.  Isoforms were keyed on
+    their name, so where a BED named two rows alike all but the last were left out of
+    the comparison and out of the marked BED, which was shorter than the input.
+  * `bed_to_gtf --force` names the gene of a FLAIR BED row that has no gene id in
+    column 13, which is what the error about that column already named as the remedy;
+    `--force` was tested only after the error had been raised, so it changed nothing.
+    Writing to standard output no longer passes `/dev/stdout` to an atomic writer,
+    whose failure path called `os.unlink` on it, deleting `/dev/stdout` for a run as
+    root.
+  * A counts matrix or event counts TSV with a repeated feature id is reported.  The
+    rows are read into a dict keyed on the id, so a repeat overwrote the row before
+    it: that row was left out of the results and out of its group's total, and the
+    group's other rows were tested against a total short of its counts.
+  * `flair diffsplice`'s event callers take `--log-level` and `--log-debug` and
+    report a missing input file by naming it, as the other programs do.
+  * The joined output of a partitioned run keeps its header.  The first line of
+    every part after the first was dropped without being read, so a part written with
+    no header line gave its first row of data to be dropped instead, and an empty first part left
+    the joined file with no header at all.
+  * `flair transcriptome --region` naming a region with no input leaves no output
+    files, where it left an empty `OUT.regions.bed` beside the error.
+  * `plot_isoform_usage` sorts its stacked bars by each isoform's total across the
+    samples rather than by its last sample's, packs isoform structures onto rows
+    without overlapping them, and builds both figures before writing either, so a
+    failure in the second leaves neither.
+  * `bin/spliceevents_outliers` is installed, and the dangling `bin` links to the
+    removed `identify_gene_isoform` and `junctions_from_sam` are gone.
+  * `spliceevents_outliers` reports an unknown event type over the whole input before
+    it writes anything.  Checked per group, a type a newer `flair spliceevents` added
+    stopped the run part way through both output files, with the groups before it
+    already written under their final names.
+  * The dead `predictProductivity.translate_from_bed` is removed.  It had no caller,
+    and it translated a fusion transcript's pieces in chromosome order rather than
+    the order they are joined in.
 * `junctions_from_sam` is removed.  It read only the alignments with no indel and no
   clipping, 35 of the 970 spliced alignments of the test BAM, and took the strand
   from an `XS:A:` tag that minimap2 does not write, so its junctions had a

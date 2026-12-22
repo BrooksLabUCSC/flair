@@ -67,13 +67,21 @@ def check_isoform_ids_unique(counts_matrix_tsv, rows):
     """Each row is one isoform of one gene, so an id appears once.  A repeated id was
     renamed to id-2, id-3 and so on, which reported results under ids that are in no
     other file."""
+    check_feature_ids_unique(counts_matrix_tsv, QUANTIFY_COUNTS, rows)
+
+
+def check_feature_ids_unique(counts_tsv, fmt, rows):
+    """Each row is one feature of one group, so a feature id appears once.  Read into
+    a dict keyed on the id, as the usage tests read them, a repeated id overwrote the
+    row before it: that row was left out of the results and out of its group's total,
+    so the group's other rows were tested against a total short of its counts."""
     seen, repeated = set(), set()
     for row in rows:
         (repeated if row.isoform_id in seen else seen).add(row.isoform_id)
     if repeated:
         raise FlairInputDataError(
-            f"{counts_matrix_tsv}: {len(repeated)} repeated {ID_COLUMNS[1]}: "
-            f"{describe_ids(sorted(repeated))}; each isoform has one row of counts")
+            f"{counts_tsv}: {len(repeated)} repeated {fmt.feature_column}: "
+            f"{describe_ids(sorted(repeated))}; each {fmt.row_noun} has one row of counts")
 
 class CountsRow(namedtuple('CountsRow', ('gene_id', 'isoform_id', 'counts'))):
     """One row: one isoform of one gene, and its count in each sample, in column
@@ -227,4 +235,5 @@ def read_grouped_counts(counts_tsv):
     except TsvError as ex:
         raise FlairInputDataError(f"{counts_tsv}: its sample columns must contain read counts, integers; "
                                   f"a table of PSI values can't be tested ({ex.__cause__})") from ex
+    check_feature_ids_unique(counts_tsv, fmt, rows)
     return GroupedCounts(fmt, sample_columns, rows, unreported)

@@ -448,14 +448,17 @@ def flair_partition(bed_files, bam_files, gtf_files, ranges_bed, nthreads, min_p
     if regions is not None:
         check_region_seqs(regions, bam_files)
 
-    # through a temporary file, so an interrupted run leaves no partial partitioning
+    # through a temporary file, so an interrupted run leaves no partial partitioning.
+    # The empty-regions error is raised inside the block: raised after it, the empty
+    # partitioning had been installed under its own name, which a rerun or a
+    # make-style dependency takes for a finished result
     with fileOps.AtomicFileOpen(ranges_bed, 'w') as part_fh:
         build_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
                          part_merge_dist, regions, part_fh, part_counts)
-    if (regions is not None) and (part_counts.part_count == 0):
-        raise FlairInputDataError("no input items in any of the regions of --region/--region_bed; "
-                                  "check that they name sequences of the input and cover the genes "
-                                  "of interest")
+        if (regions is not None) and (part_counts.part_count == 0):
+            raise FlairInputDataError("no input items in any of the regions of --region/--region_bed; "
+                                      "check that they name sequences of the input and cover the genes "
+                                      "of interest")
     report_stats(part_counts)
 
 

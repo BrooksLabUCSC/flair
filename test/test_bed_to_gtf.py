@@ -1,4 +1,8 @@
 """Conversion of a BED to a GTF, in particular which thick range is a coding region"""
+import os
+import pytest
+from flair import FlairInputDataError
+from flair import bed_to_gtf as bed_to_gtf_module
 from flair.bed_to_gtf import bed_to_gtf
 
 
@@ -78,3 +82,51 @@ def test_a_start_codon_split_by_an_intron_is_written_in_two_pieces(tmp_path):
     _, rows = _rows(tmp_path, bed_row)
     codons = [(int(row[3]), int(row[4])) for row in rows if row[2] == 'start_codon']
     assert codons == [(1499, 1500), (2401, 2401)]
+
+
+def _flair_bed_row(gene_id):
+    "a flair BED row of twenty five columns, its gene id column 13"
+    return '\t'.join(('chr1', '1000', '2000', 'FLT00000001', '0', '+', '1000', '1000', '0',
+                      '1', '1000,', '0,', gene_id, '', '', '5', '0.5', 'NGO', 'basic',
+                      '', '', 's1,', '', '', '')) + '\n'
+
+
+def test_force_names_the_gene_for_a_flair_bed_row_without_one(tmp_path):
+    # --force is what the message about a missing gene id names as the remedy; it was
+    # tested only after that message had been raised, so it changed nothing
+    bed = tmp_path / 'in.bed'
+    bed.write_text(_flair_bed_row(''))
+    gtf = tmp_path / 'out.gtf'
+    written = bed_to_gtf(query=str(bed), outputfile=str(gtf), force=True, is_flair_bed=True)
+    assert written == 1
+    assert 'gene_id "FLT00000001"' in gtf.read_text()
+
+
+def test_a_flair_bed_row_without_a_gene_is_an_error_without_force(tmp_path):
+    bed = tmp_path / 'in.bed'
+    bed.write_text(_flair_bed_row(''))
+    with pytest.raises(FlairInputDataError, match='has no gene id in column 13'):
+        bed_to_gtf(query=str(bed), outputfile=str(tmp_path / 'out.gtf'), is_flair_bed=True)
+
+
+def test_a_flair_bed_rows_own_gene_is_used(tmp_path):
+    bed = tmp_path / 'in.bed'
+    bed.write_text(_flair_bed_row('FLG00000007'))
+    gtf = tmp_path / 'out.gtf'
+    bed_to_gtf(query=str(bed), outputfile=str(gtf), force=True, is_flair_bed=True)
+    assert 'gene_id "FLG00000007"' in gtf.read_text()
+
+
+def test_a_stream_output_is_never_unlinked(tmp_path, monkeypatch):
+    """AtomicFileCreate's failure path unlinks the path it was given, and
+    atomicTmpFile returns a /dev path unchanged, so a failed run as root deleted
+    /dev/stdout"""
+    bed = tmp_path / 'in.bed'
+    bed.write_text(_bed_row(1000, 2000, 1000, 1000))
+    unlinked = []
+    monkeypatch.setattr(os, 'unlink', lambda path: unlinked.append(path))
+    monkeypatch.setattr(bed_to_gtf_module, '_write_gene_records',
+                        lambda *args: (_ for _ in ()).throw(RuntimeError('boom')))
+    with pytest.raises(RuntimeError):
+        bed_to_gtf(query=str(bed), outputfile='/dev/stdout', force=True)
+    assert unlinked == []

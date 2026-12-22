@@ -2,11 +2,12 @@
 import argparse
 import logging
 from flair.cli_help import FlairHelpFormatter
-from flair.marked_isoforms_bed import MarkedIsoformsWriter, bed_column_count
+from flair.marked_isoforms_bed import bed_column_count, marked_isoforms_writer
 from flair.interval_index import IntervalIndex
+from flair.intron_retention import exon_retains_intron, is_retainable_intron
 from flair.io_utils import bed_row_sort_key
 from flair.pycbio.sys import cli, loggingOps
-from flair.retained_introns_tsv import RetainedIntronsWriter
+from flair.retained_introns_tsv import retained_introns_writer
 from flair.pycbio.hgdata.bed import BedReader
 from flair.run_checks import check_input_files
 from flair.run_logging import configure_logging
@@ -21,24 +22,17 @@ def build_parser():
     return parser
 
 
-# an intron shorter than this is not counted: an exon spanning it is an
-# alignment difference, not intron retention
-MIN_RETAINED_INTRON = 100
-# how far an exon may fall short of an intron's ends and still retain it
-RETAINED_INTRON_SLOP = 10
-
-
 def _introns(isoform):
     "the introns of an isoform long enough to count, as (start, end) pairs"
     starts, sizes = isoform['starts'], isoform['sizes']
     ends = [start + size for start, size in zip(starts, sizes)]
     return [(ends[i], starts[i + 1]) for i in range(len(starts) - 1)
-            if starts[i + 1] - ends[i] >= MIN_RETAINED_INTRON]
+            if is_retainable_intron(ends[i], starts[i + 1])]
 
 
 def _retains_intron(isoform, intron_start, intron_end):
     "does an exon of the isoform span the intron"
-    return any((start < intron_start + RETAINED_INTRON_SLOP) and (start + size > intron_end - RETAINED_INTRON_SLOP)
+    return any(exon_retains_intron(start, start + size, intron_start, intron_end)
                for start, size in zip(isoform['starts'], isoform['sizes']))
 
 
@@ -55,8 +49,8 @@ def _chrom_isoform_index(chrom_isoforms):
     was quadratic in the isoforms of a chromosome, where only the overlapping ones
     can retain each other's introns."""
     index = IntervalIndex()
-    for name, iso in chrom_isoforms.items():
-        index.add(iso['range'][0], iso['range'][1], (name, iso))
+    for iso in chrom_isoforms:
+        index.add(iso['range'][0], iso['range'][1], iso)
     index.build()
     return index
 
@@ -64,43 +58,49 @@ def _chrom_isoform_index(chrom_isoforms):
 def _mark_chrom_intron_retention(chrom, chrom_isoforms, introncoords):
     "the isoforms of one chromosome against those overlapping them on the same strand"
     index = _chrom_isoform_index(chrom_isoforms)
-    for name0, iso0 in chrom_isoforms.items():
-        for name1, iso1 in index.overlap(iso0['range'][0], iso0['range'][1]):
-            if (name0 != name1) and (iso0['strand'] == iso1['strand']):
+    for iso0 in chrom_isoforms:
+        for iso1 in index.overlap(iso0['range'][0], iso0['range'][1]):
+            if (iso0 is not iso1) and (iso0['strand'] == iso1['strand']):
                 _mark_retained_introns(chrom, iso0, iso1, introncoords)
 
 
-def mark_intron_retention(isoform_bed, marked_bed, intron_txt):
-    outfilename = marked_bed
-    txtout = intron_txt
+def _read_isoform(bed):
+    "one isoform's blocks, strand and span, with its BED row to write back"
+    return {'entry': bed.toRow(),
+            'sizes': [len(blk) for blk in bed.blocks],
+            'strand': bed.strand,
+            'starts': [blk.start for blk in bed.blocks],
+            'range': (bed.chromStart, bed.chromEnd),
+            'ir': False}   # detection of intron retention event
+
+
+def _read_isoforms(isoform_bed):
+    """The BED's isoforms by chromosome, every row of it.  Kept in a list and
+    compared by identity rather than keyed on the name: a BED may name two rows
+    alike, and keying on the name kept only the last of them, which was then the
+    only one compared and the only one written, leaving the output shorter than
+    the input with nothing reported."""
     isoforms = {}
     for bed in BedReader(isoform_bed, fixScores=True):
-        chrom, name, start, end, strand = bed.chrom, bed.name, bed.chromStart, bed.chromEnd, bed.strand
-        blockstarts = [blk.start for blk in bed.blocks]
-        blocksizes = [len(blk) for blk in bed.blocks]
-        if chrom not in isoforms:
-            isoforms[chrom] = {}
-        isoforms[chrom][name] = {}
-        isoforms[chrom][name]['entry'] = bed.toRow()
-        isoforms[chrom][name]['sizes'] = blocksizes
-        isoforms[chrom][name]['strand'] = strand
-        isoforms[chrom][name]['starts'] = blockstarts
-        isoforms[chrom][name]['range'] = start, end
-        isoforms[chrom][name]['ir'] = False  # detection of intron retention event
+        isoforms.setdefault(bed.chrom, []).append(_read_isoform(bed))
+    return isoforms
 
+
+def mark_intron_retention(isoform_bed, marked_bed, intron_txt):
+    isoforms = _read_isoforms(isoform_bed)
     introncoords = set()
     for chrom, chrom_isoforms in isoforms.items():
         _mark_chrom_intron_retention(chrom, chrom_isoforms, introncoords)
 
-    marked = sorted([(isoforms[chrom][name]['entry'], isoforms[chrom][name]['ir'])
-                     for chrom in isoforms for name in isoforms[chrom]],
+    marked = sorted([(iso['entry'], iso['ir']) for chrom_isoforms in isoforms.values()
+                     for iso in chrom_isoforms],
                     key=lambda entry_ir: bed_row_sort_key(entry_ir[0]))
-    with MarkedIsoformsWriter(outfilename, bed_column_count([e for e, _ in marked], isoform_bed)) as writer:
+    with marked_isoforms_writer(marked_bed, bed_column_count([e for e, _ in marked], isoform_bed)) as writer:
         for entry, retains_intron in marked:
             writer.writeIsoform(entry, retains_intron)
 
     # sorted, since introncoords is a set and an unordered file cannot be diffed
-    with RetainedIntronsWriter(txtout) as writer:
+    with retained_introns_writer(intron_txt) as writer:
         for intron in sorted(introncoords):
             writer.writeRow(intron)
 

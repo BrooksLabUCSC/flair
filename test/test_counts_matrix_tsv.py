@@ -98,6 +98,23 @@ def test_spliceevents_rows_are_grouped_by_event_and_other_is_unreported(tmp_path
     assert grouped.unreported == {event + '|other'}
 
 
+def test_a_repeated_isoform_id_is_refused(tmp_path):
+    # read into a dict keyed on the id, the repeat overwrote the row before it: that
+    # row was dropped from the results and from its gene's total
+    counts = str(tmp_path / 'x.counts.tsv')
+    write_counts_matrix(counts, ['s1', 's2'], list(ROWS) + [CountsRow(ROWS[0].gene_id, ROWS[0].isoform_id, [9, 9])])
+    with pytest.raises(FlairInputDataError, match=f'1 repeated isoform_id: {ROWS[0].isoform_id}'):
+        read_grouped_counts(counts)
+
+
+def test_an_event_alternative_of_two_rows_is_refused(tmp_path):
+    counts = str(tmp_path / 'x.spliceevents.counts.tsv')
+    event = 'es|chr1:101-200(+)|G1'
+    _write_spliceevents_counts(counts, [(event, 'inc', 5, 1), (event, 'inc', 2, 6)])
+    with pytest.raises(FlairInputDataError, match='1 repeated alternative'):
+        read_grouped_counts(counts)
+
+
 def test_a_table_of_psi_values_is_refused(tmp_path):
     psi = str(tmp_path / 'x.spliceevents.psi_junc.tsv')
     _write_spliceevents_counts(psi, [('es|chr1:101-200(+)|G1', 'inc', 0.5, '')])
