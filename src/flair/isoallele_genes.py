@@ -351,12 +351,10 @@ def process_gene(ctx, gene_id, isos, out):
     _count_read_usage(out, coverage, missing, reads_by_sample)
 
     low_depth = [k for k in somatic if ctx.normal is not None and depth[k] < ctx.min_normal_depth]
-    reference_ids = _reference_protein_ids(ctx, isoforms)
     for name, iso in isoforms.items():
         if groups_seen[name]:  # an isoform with no reads gets no sequence
             _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, terminal, sets_by_id,
-                               groups_seen[name], group, read_haplotype, group_reads, low_depth,
-                               reference_ids, out)
+                               groups_seen[name], group, read_haplotype, group_reads, low_depth, out)
 
     _report_variants(ctx, gene_id, isoforms, germline, somatic, set_ids, depth, out)
 
@@ -415,21 +413,8 @@ def _terminal_added(gene_id, name, terminal, wanted, reads_by_sample, group, out
     return added
 
 
-def _reference_protein_ids(ctx, isoforms):
-    """the protein ids of the gene's isoforms, by protein: a variant sequence encoding
-    the protein of another of the gene's isoforms gets its id"""
-    ids = {}
-    for iso in isoforms.values():
-        if iso.aaseq_id:
-            seq, origins, sizes, _ = build_transcript(ctx.genome, iso, [])
-            protein = call_cds(iso, seq, origins, sizes, False)[1]
-            if protein:
-                ids.setdefault(protein, iso.aaseq_id)
-    return ids
-
-
 def _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, terminal, sets_by_id,
-                       groups, group, read_haplotype, group_reads, low_depth, reference_ids, out):
+                       groups, group, read_haplotype, group_reads, low_depth, out):
     """One sequence for each group the isoform's reads show, except the -S? ones,
     whose reads do not cover every site defining their sets."""
     # the groups the reads show, not PHASED_HAPLOTYPES: H1 and H2 were written for an
@@ -470,7 +455,7 @@ def _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, termi
                                              exempt)[1]
         somatic_change = (protein_change(germline_protein[hap], aaseq, frameshift_residue(iso, somatic_applied))
                           if somatic_applied else 'none')
-        pid = protein_id(aaseq, reference_ids) if aaseq else ''
+        pid = protein_id(aaseq) if aaseq else ''
         if aaseq:
             out.proteins.setdefault(pid, (aaseq, []))[1].append(f'{name}|{g}')
         seq_name = f'{name}|{g}'

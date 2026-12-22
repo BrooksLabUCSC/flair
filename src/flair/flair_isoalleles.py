@@ -253,6 +253,9 @@ class Outputs:
             self.counts.writeCountsRow(CountsRow(gene_id, isoform_id, counts))
         self.fasta.writelines(out.fasta)
         self.bed.writelines(out.bed)
+        # one id to a sequence, wherever it was produced: protein_id derives the id
+        # from the sequence, so the same protein from another gene or another worker
+        # writes the same id here and gets the one aaseq.tsv row
         for pid, (aaseq, _) in out.proteins.items():
             self.proteins[aaseq] = pid
         for sample, writer in self.read_maps.items():

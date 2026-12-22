@@ -2,7 +2,8 @@
 
 Columns, in order:
 
-  aaseq_id     the FLP id used in the aaseq_id column of an isoforms BED
+  aaseq_id     the protein id used in the aaseq_id column of an isoforms BED: an
+               FLP id, or the FLPV id flair isoalleles builds from the sequence
   aaseq        the protein sequence itself
 
 One row per distinct sequence; isoforms that translate alike share an id, so the

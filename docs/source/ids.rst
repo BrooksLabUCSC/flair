@@ -23,8 +23,14 @@ defines.  :ref:`file-formats-label` gives the files they are written in.
      - ``FLP00000001``
      - Identifies one protein sequence. Isoforms that translate to the same
        sequence share an id; an isoform with no coding prediction has none.
+   * - amino acid sequence id, ``flair isoalleles``
+     - ``FLPV3b570c9677189539``
+     - Identifies one protein sequence, as ``FLP`` does. ``flair isoalleles``
+       names a protein from the sequence itself, so the id is the same in every
+       run.
 
-Each is a three letter prefix and eight digits.
+Each is a three letter prefix and eight digits. The ``flair isoalleles`` protein id
+is ``FLPV`` and 16 hexadecimal digits.
 
 The numbers are assigned in file order and are unique within one FLAIR run, not
 across runs. Two runs over the same reads can give the same gene or isoform
@@ -32,6 +38,19 @@ different numbers, so an id is only meaningful alongside the output it was writt
 with. ``flair combine`` numbers afresh, so an id in a combined transcriptome is
 unrelated to the id the same isoform had in the per-sample transcriptome it came
 from.
+
+Each output names its own proteins, one id to a sequence: two isoforms of one
+output that translate to the same protein share its id, and an id of one output
+states nothing about another's. ``flair isoalleles`` follows this with ids of its
+own, and reuses none of the ids of the isoform set it was given. It builds each from
+the SHA-1 of the protein, rather than numbering them, because its genes are
+processed in parallel by several workers, which cannot share a counter. So its ids,
+alone among FLAIR's, are the same in every run and across runs: the same protein has
+the same ``FLPV`` id whatever gene, allele group, sample or run produced it. To tell
+whether an allele's protein is the isoform's reference protein, read the
+``protein_change`` column of ``<output>.isoalleles.sequences.tsv``, which is ``none``
+where it is unchanged; to match one against the proteins of the isoform set, join the
+two ``aaseq.tsv`` files on the sequence.
 
 A fusion isoform has an isoform id and a gene id of its own. The genes it joins keep
 their own gene ids, listed in transcript order.

@@ -165,7 +165,8 @@ read by ``flair quantify``, ``flair diffsplice``, ``flair spliceevents``,
      - for an allele, its group, as ``H2-S1``
    * - 25
      - ``aaseq_id``
-     - the FLP id of its protein, empty where there is no coding prediction
+     - the id of its protein, empty where there is no coding prediction: an ``FLP``
+       id, or the ``FLPV`` id ``flair isoalleles`` builds from the sequence
 
 A fusion isoform is written as one row per fragment, each with the same name and a
 ``pos_in_fusion`` of its own.

@@ -9,6 +9,7 @@ on H2, and codon 30 (A31) at chr1:442, a somatic C>T (p.A31V).
 """
 import re
 import gzip
+import hashlib
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -18,7 +19,8 @@ from flair import FlairInputDataError
 from flair.flair_bed import FlairBed
 from flair.flair_isoalleles import check_options, isoalleles
 from flair.isoallele_genes import GUARANTEED, TERMINAL, GeneOutput, process_gene, site_class
-from flair.isoallele_sequences import build_transcript, call_cds, frameshift_residue, protein_change
+from flair.isoallele_sequences import (ID_HASH_DIGITS, build_transcript, call_cds, frameshift_residue,
+                                       protein_change, protein_id)
 from flair.isoallele_variants import (HOMOZYGOUS, PHASED_HET, UNPHASED_HET, ReadAlleles, Variant,
                                       check_variant_in_genome, germline_variants,
                                       parse_variant)
@@ -156,6 +158,15 @@ def test_a_missense_variant_changes_the_protein(genome):
     assert protein_change(ref[1], alt[1]) == 'p.A21D'
 
 
+def test_one_protein_sequence_has_one_id_wherever_it_is_produced():
+    """every FLAIR output numbers its own proteins, one id to a sequence.  The ids
+    came from the gene's own isoforms, looked up per gene, so one sequence took its
+    first gene's id and the hash of its own in the next."""
+    assert protein_id('MAAAK') == protein_id('MAAAK') != protein_id('MAAAR')
+    # derived from the sequence alone, so it is the same in any gene, worker and run
+    assert protein_id('MAAAK') == 'FLPV' + hashlib.sha1(b'MAAAK').hexdigest()[:ID_HASH_DIGITS]
+
+
 def test_a_variant_whose_ref_disagrees_with_the_genome_is_not_applied(genome):
     iso = _isoform()
     assert build_transcript(genome, iso, [Variant('chr1', 412, 'G', 'A')])[3] == [Variant('chr1', 412, 'G', 'A')]
@@ -279,8 +290,11 @@ def test_one_samples_reads_by_haplotype_with_each_haplotypes_protein(tmp_path, g
     # is on H1 or H2 alone, so the untagged sequence has the homozygous variants only
     assert _sequences(out) == {'H1': ('PRO', 'none', 'none'), 'H2': ('PRO', 'p.A21D', 'none'),
                                'untagged': ('PRO', 'none', 'none')}
-    # the unchanged protein keeps the isoform's id
-    assert {row[2]: row[7] for row in out.sequences}['H1'] == 'FLP00000001'
+    # every protein is named from its own sequence, so the two groups whose protein
+    # is the reference one share an id and the changed one has its own
+    ids = {row[2]: row[7] for row in out.sequences}
+    assert ids['H1'] == ids['untagged'] != ids['H2']
+    assert all(pid.startswith('FLPV') for pid in ids.values())
 
 
 def test_a_group_with_no_read_gets_no_sequence(tmp_path, genome):

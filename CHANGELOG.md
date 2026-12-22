@@ -1030,8 +1030,14 @@
     sequence the genome does not have, a position past its end, or a REF that is not
     the genome's bases is an error naming what is there.  Such a variant matched no
     isoform and was reported nowhere.
-  * `flair isoalleles` names a protein FLPV and 16 hex digits of its SHA-1, not 10.
-    Two proteins of a million collided in about one run of three at 40 bits.
+  * `flair isoalleles` names every protein FLPV and 16 hex digits of its sequence's
+    SHA-1, so one sequence has one id whatever gene, allele group, sample or run
+    produced it, which is how every FLAIR output names proteins.  The ids of the
+    isoform set given to `--isoform_bed` are no longer reused: an unchanged protein
+    kept the isoform's own FLP id, which the same protein in another gene did not,
+    and the id the other replaced had no row in `aaseq.tsv` though it was written
+    into `sequences.tsv` and the BED.  The hash is 16 digits, not 10: two proteins
+    of a million collided in about one run of three at 40 bits.
   * `identify_vars` counts each read once: a supplementary alignment is another part
     of a read already counted, and counting it too put the depth, the allele count
     and the VAF above the number of reads.

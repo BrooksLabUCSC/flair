@@ -1023,9 +1023,15 @@ somatic only if it is none of the normal's germline calls.
   somatic site has its terminal ones define the sets.
 - Each sequence's CDS starts at the isoform's annotated start codon and runs to the
   first stop in the variant sequence, so nonsense, frameshift and stop-lost variants
-  move its end. Its productivity follows ``flair transcriptome``'s rules. Its protein
-  keeps the isoform's own id if unchanged, and otherwise is named FLPV and a hash of
-  its sequence, the same in every run.
+  move its end. Its productivity follows ``flair transcriptome``'s rules.
+- Each protein is named ``FLPV`` and 16 hexadecimal digits of its sequence's SHA-1,
+  so one sequence has one id whatever gene, allele group, sample or run produced it,
+  which is how every FLAIR output names proteins (:ref:`ids-label`). The ids of the
+  isoform set given to ``--isoform_bed`` are not reused, so an allele's protein has a
+  new id even where it is the isoform's reference protein. ``protein_change`` in
+  ``<output>.isoalleles.sequences.tsv`` is ``none`` for that case, and
+  ``<output>.isoalleles.aaseq.tsv`` gives the sequence of every id written, to join
+  against the isoform set's own ``aaseq.tsv``.
 - Only isoforms with reads get sequences, and only the groups with reads, so an
   isoform whose reads are all untagged has one ``untagged`` sequence and no H1 or H2.
   Fusion isoforms are left out.
