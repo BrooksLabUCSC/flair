@@ -172,7 +172,16 @@ flair transcriptome and flair spliceevents
    * - ``support_below_threshold``
      - candidate_isoforms
      - The reads of a junction chain, or of a cluster of single-exon reads, are fewer
-       than ``--sjc_support`` or ``--single_exon_support``.
+       than ``--sjc_support`` or ``--single_exon_support``.  A junction chain's reads
+       are passed to the realignment, which counts each of them for an isoform its
+       chain is part of, so they are counted as ``realigned`` rather than named here;
+       the isoforms are counted under this reason.  A single-exon cluster's reads are
+       not realigned, so the cluster takes them with it and they are named.
+   * - ``no_isoform_fits``
+     - realignment
+     - No isoform the run built has the read's junction chain, or has that chain as a
+       run of its own, so there is nothing to realign the read to.  A read of an
+       isoform the filter removed is named by that filter instead.
    * - ``subset_of_another_isoform``
      - isoform_filtering
      - The isoform's junctions are a run of a longer isoform's.  ``--filter``

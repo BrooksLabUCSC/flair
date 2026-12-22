@@ -374,9 +374,18 @@ SINGLE_EXON_EXPRESSION_RATIO = 1.2
 # Transcript end assignment
 ##
 
+# reads in an end group above which get_best_ends scores an end by the number of
+# reads sharing it exactly rather than by the windowed score.  A count of reads: it
+# was --end_window, a distance in bases, so the rule changed with a window option
+EXACT_ENDS_MIN_READS = 100
+
+
 def get_best_ends(curr_group, end_window):
+    """the start and end of the read best supported by the group's other ends.  Above
+    EXACT_ENDS_MIN_READS reads the score is the count of reads sharing each end
+    exactly, the windowed score below it being quadratic in the group."""
     best_ends = []
-    if len(curr_group) > int(end_window):
+    if len(curr_group) > EXACT_ENDS_MIN_READS:
         all_starts = Counter([x.start for x in curr_group])
         all_ends = Counter([x.end for x in curr_group])
         for read_info in curr_group:
@@ -753,9 +762,16 @@ def _generate_candidate_isos(args, isoform, candidates, iso_fh, iso_unfilt_fh, u
     if num_reads < support:
         usage.count(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD,
                     len(these_firstpass), unit=read_usage.ISOFORM)
-        usage.discard_reads(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD,
-                            (read.name for variant in these_firstpass for read in variant.reads),
-                            detail=f'{num_reads} reads of the chain, below {support}')
+        if isoform.juncs != ():
+            # the chain is built from too few reads to be an isoform, but each of
+            # those reads is passed to the realignment, which counts it for an
+            # isoform its chain is part of: that is how a truncated read is counted
+            usage.discard_count(read_usage.CANDIDATE_ISOFORMS, read_usage.REALIGNED, num_reads)
+        else:
+            # single-exon reads are not realigned, so the cluster takes them with it
+            usage.discard_reads(read_usage.CANDIDATE_ISOFORMS, read_usage.SUPPORT_BELOW_THRESHOLD,
+                                (read.name for variant in these_firstpass for read in variant.reads),
+                                detail=f'{num_reads} reads of the cluster, below {support}')
         return len(these_firstpass)
     for variant in these_firstpass:
         candidates.add(variant)
@@ -846,10 +862,12 @@ def group_se_by_overlap(chrom, isoform, se_support, trust_strand, usage, keep_in
                                                   keep_internally_primed):
         # filter out single exon groups that fail stranding
         if new_strand is None:
+            # the group is sorted by (start, end), so the last read to start is not
+            # the last to end: the range is of the group, not of that read
             usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
                                 (read.name for read in read_group),
                                 detail=f'single-exon reads at {chrom}:{read_group[0].start}-'
-                                       f'{read_group[-1].end}')
+                                       f'{max(read.end for read in read_group)}')
         else:
             new_key = (chrom, median([x.start for x in read_group]), median([x.end for x in read_group]), (), new_strand)
             yield new_key, new_strand, read_group
@@ -914,7 +932,8 @@ def process_juncs_to_firstpass_isos(args, temp_prefix, sj_to_ends, annots, regio
     sjc_with_overlap_groups = group_by_overlap(sj_to_ends, args.single_exon_support, args.trust_strand,
                                                usage, args.keep_internally_primed)
     # FIXME everything below here requires confidence in transcript strand
-    build_genes(sjc_with_overlap_groups, annots, region_chrom, sjc_with_overlap_groups, usage)
+    build_genes(sjc_with_overlap_groups, annots, region_chrom, sjc_with_overlap_groups, usage,
+                trust_strand=args.trust_strand)
     grouped_reads = _grouped_reads(sjc_with_overlap_groups)
     usage.left(read_usage.GROUPING, grouped_reads)
 
@@ -933,7 +952,17 @@ def process_juncs_to_firstpass_isos(args, temp_prefix, sj_to_ends, annots, regio
     # closes as the read unit does
     usage.entered(read_usage.CANDIDATE_ISOFORMS, built, unit=read_usage.ISOFORM)
     usage.left(read_usage.CANDIDATE_ISOFORMS, len(candidates.isoforms), unit=read_usage.ISOFORM)
-    return candidates
+    return candidates, _spliced_group_reads(sjc_with_overlap_groups)
+
+
+def _spliced_group_reads(groups):
+    """the reads of the spliced groups, which is what the realignment is offered: a
+    group dropped at this stage, as one of unresolved strand, takes its reads with it
+    and they are not counted for another isoform after being named as discarded.
+    The junction chain is the fourth field of a group's key, empty for single-exon
+    reads, which are not realigned (IsoformOverlapGroups)"""
+    return [read for key, isoform in groups.items() if key[3] != ()
+            for read in isoform.reads]
 
 ####
 # single-exon transcript processing
@@ -1244,12 +1273,14 @@ def _end_variants(isoform, reads, *, max_ends, end_window, support):
 
 def _end_clusters(positions, outer, min_reads):
     """The clusters of read ends: the densest of the read ends left (densest_end),
-    while at least min_reads read ends are within BEST_END_WINDOW of it, which are
-    then left out"""
+    while it is a cluster and at least min_reads read ends are within BEST_END_WINDOW
+    of it, which are then left out.  A single read end is no cluster whatever
+    min_reads is: with --single_exon_support below 2 it would be taken as one, and
+    every distinct pair of read ends would become a one-read isoform."""
     remaining, clusters = sorted(positions), []
     while remaining:
-        pos, _ = _densest_end_clustered(remaining, BEST_END_WINDOW, outer)
-        if sum(1 for p in remaining if abs(p - pos) <= BEST_END_WINDOW) < min_reads:
+        pos, clustered = _densest_end_clustered(remaining, BEST_END_WINDOW, outer)
+        if not clustered or sum(1 for p in remaining if abs(p - pos) <= BEST_END_WINDOW) < min_reads:
             break
         clusters.append(pos)
         remaining = [p for p in remaining if abs(p - pos) > BEST_END_WINDOW]
@@ -1725,14 +1756,13 @@ def _annot_matches(partition, region, annots, genome, bam_file, args):
         fusion_breakpoints=args.fusion_breakpoints)
 
 
-def _directly_assigned(args, partition, firstpass, sj_to_ends):
+def _directly_assigned(args, partition, firstpass, spliced_reads):
     """the reads matching a firstpass isoform exactly, assigned without the realignment,
     and the reads no firstpass isoform can take, which aren't realigned either (see
     direct_assignment).  With fusion_breakpoints, count_sam_transcripts checks that
     reads cover the breakpoint, so every read is realigned"""
     if args.fusion_breakpoints:
         return {}, set()
-    spliced_reads = [read for (chrom, juncs), isoform in sj_to_ends.items() if juncs != () for read in isoform.reads]
     direct = direct_assignments(spliced_reads, firstpass.values(),
                                 read_unique_bounds(partition.output_path('firstpass.uniquebound.tsv')))
     unassignable = unassignable_reads(spliced_reads, firstpass.values(), args.ss_window)
@@ -1741,7 +1771,16 @@ def _directly_assigned(args, partition, firstpass, sj_to_ends):
     return direct, unassignable
 
 
-def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable, usage):
+def _reads_of_removed_isoforms(candidates, firstpass):
+    """the reads the isoform filter named as discarded: those of the candidates it
+    removed that are in no isoform it kept.  Their chain is gone, so the realignment
+    has nothing to align them to, and the reason they were not used is the one the
+    filter gave"""
+    kept = {read.name for isoform in firstpass.values() for read in isoform.reads}
+    return {read.name for isoform in candidates.isoforms.values() for read in isoform.reads} - kept
+
+
+def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable, named_by_filter, usage):
     """the other spliced reads aligned to the spliced firstpass isoforms and counted.
     What the realignment counted a read for no isoform for is merged into usage, from
     the files count_sam_transcripts writes"""
@@ -1750,7 +1789,14 @@ def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignabl
                      if args.generate_map or usage.names_reads() else None)
     num_realigned = _write_reads_subset(partition.output_path('reads.fasta'), partition.output_path('realign.reads.fasta'),
                                         {read.name for read in se_reads} | direct.keys() | unassignable)
-    usage.entered(read_usage.REALIGNMENT, num_realigned)
+    # the stage takes the spliced reads no first-pass isoform has already taken, with
+    # the reads it has nothing to align, which the log line alone reported.  A read
+    # of an isoform the filter removed is not among them: the filter named it, with
+    # the reason that isoform went
+    no_isoform_fits = sorted(unassignable - named_by_filter)
+    usage.entered(read_usage.REALIGNMENT, num_realigned + len(no_isoform_fits))
+    usage.discard_reads(read_usage.REALIGNMENT, read_usage.NO_ISOFORM_FITS, no_isoform_fits,
+                        detail='no first-pass isoform has the chain, or has it in its own')
     if num_realigned > 0 and any(isoform.juncs != () for isoform in firstpass.values()):
         realign_usage = partition.output_path('realign.read_usage.tsv')
         realign_discards = partition.output_path('realign.read_discards.tsv') if usage.names_reads() else None
@@ -1773,7 +1819,7 @@ def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignabl
         # the child counts its reasons and not the stage's ends, which are the
         # caller's: the caller has the count of the reads it sent
         usage.left(read_usage.REALIGNMENT,
-                   num_realigned - usage.reasons_counted(read_usage.REALIGNMENT))
+                   num_realigned + len(no_isoform_fits) - usage.reasons_counted(read_usage.REALIGNMENT))
     else:
         # the reads the realignment would have counted are counted for no isoform:
         # there is no spliced isoform for them to be realigned to
@@ -1782,8 +1828,8 @@ def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignabl
         generate_empty_intermediate_files(partition.file_prefix, ['.isoforms.counts.tsv', '.countsam.read.map.tsv', '.isoforms.ends.tsv'])
 
 
-def _count_firstpass_reads(args, partition, region, firstpass, sj_to_ends, se_reads, iso_to_unique_bound,
-                           annots, genome, usage):
+def _count_firstpass_reads(args, partition, region, firstpass, spliced_reads, se_reads, named_by_filter,
+                           iso_to_unique_bound, annots, genome, usage):
     """the reads of the firstpass isoforms, written to the region's ends and read map
     files: the annotated names and normalized ends of the isoforms first, since the
     assignment is made against them"""
@@ -1794,8 +1840,8 @@ def _count_firstpass_reads(args, partition, region, firstpass, sj_to_ends, se_re
     logging.debug('realigning to firstpass and getting final isoforms')
     write_firstpass(partition.file_prefix, region.name, firstpass, annots, genome, unique_bound=iso_to_unique_bound)
 
-    direct, unassignable = _directly_assigned(args, partition, firstpass, sj_to_ends)
-    _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable, usage)
+    direct, unassignable = _directly_assigned(args, partition, firstpass, spliced_reads)
+    _realign_and_count(args, partition, firstpass, se_reads, direct, unassignable, named_by_filter, usage)
     with open(partition.output_path('isoforms.ends.tsv'), 'a') as ends_fh:
         write_direct_assignments(direct, ReadEndsWriter(None, outFh=ends_fh, writeHeader=False))
 
@@ -1855,8 +1901,8 @@ def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, 
         # redundant ends also separates single exon isoforms from spliced isoforms
         # (because they're processed differently in a future step for identifying
         # annotated gene/isoform names)
-        candidates = process_juncs_to_firstpass_isos(args, partition.file_prefix, sj_to_ends, annots,
-                                                     region.name, usage)
+        candidates, spliced_reads = process_juncs_to_firstpass_isos(args, partition.file_prefix, sj_to_ends,
+                                                                    annots, region.name, usage)
 
         # filter isoforms: remove subsets, generate unique boundary sequences
         removed_subsets = {}
@@ -1864,7 +1910,8 @@ def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, 
                                                                removed_subsets=removed_subsets)
 
         if len(firstpass) > 0:
-            _count_firstpass_reads(args, partition, region, firstpass, sj_to_ends, se_reads,
+            _count_firstpass_reads(args, partition, region, firstpass, spliced_reads, se_reads,
+                                   _reads_of_removed_isoforms(candidates, firstpass),
                                    iso_to_unique_bound, annots, genome, usage)
         else:
             logging.debug('no firstpass isoforms found')

@@ -65,6 +65,9 @@ REALIGNED = 'realigned'
 REALIGNMENT = 'realignment'
 UNMAPPED = 'unmapped'
 ANTISENSE = 'antisense'
+# no first-pass isoform has the read's junction chain, nor one the chain is a part
+# of, so there is nothing for it to be realigned to (direct_assignment)
+NO_ISOFORM_FITS = 'no_isoform_fits'
 CLIPPING_BEYOND_GENOMIC = 'clipping_beyond_genomic'
 EXCESS_CLIPPING = 'excess_clipping'
 NO_TRANSCRIPT_PASSED = 'no_transcript_passed'

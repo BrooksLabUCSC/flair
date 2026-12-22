@@ -592,6 +592,19 @@
       the buffer to be counted.  The alignment selected is checked against it.
 
     None of the four changes the counts of the test data.
+  * A read `flair transcriptome` cannot realign, no first-pass isoform having its
+    junction chain or that chain as a run of its own, is counted in the realignment
+    stage as `no_isoform_fits`.  A log line reported how many there were and nothing
+    else did.  Two reads that were counted as discarded and could still be counted
+    for an isoform are counted once now: a read of a group dropped at grouping, as
+    one of unresolved strand, is not realigned at all, and the reads of a junction
+    chain below `--sjc_support` are passed to the realignment, which is how a
+    truncated read is counted for the isoform its chain is part of.
+  * `flair transcriptome --trust_strand` and `--directRNA` keep the strand of the
+    reads: an annotated gene on the other strand that shares a junction, two genes
+    overlapping with a shared intron, was taken as the isoform's gene and its strand
+    replaced the reads'.  A junction is a pair of coordinates, so it is in both
+    genes; the splice site search already took only genes on the read's strand.
   * Two inputs that differ are reported rather than read: a `--unique_bound` naming
     an isoform the isoforms BED does not have, and a transcript whose sequence and
     whose BED differ in length, which the terminal exon check and the splice site
