@@ -605,6 +605,27 @@
     overlapping with a shared intron, was taken as the isoform's gene and its strand
     replaced the reads'.  A junction is a pair of coordinates, so it is in both
     genes; the splice site search already took only genes on the read's strand.
+  * A GTF whose transcripts the parse would drop or merge is reported rather than
+    read: a transcript id used by two transcripts, exon lines with no transcript line
+    or a transcript line with no exon lines, exons of one transcript that overlap,
+    and a transcript line that does not span its own exons, which the range index and
+    the region filter are built from while the annotation takes the span from the
+    exons.  `gtf_to_bed` wrote the exons of two transcripts of one id as one row, the
+    second's exons on the first's chromosome, and took the end of the row from the
+    last block to start rather than the last to end.
+  * The two GTF attribute parsers read one syntax.  A quoted value is read whole: a
+    `;` or a `transcript_id` inside one was read as the attributes after it, and a
+    `"` ended it.  `bed_to_gtf` escapes a `"` in a gene id or a FLAIR BED column, and
+    both parsers take the escape off.  An attribute written `gene_id="G1"`, which is
+    not GTF, is read by neither, where one read the id with the quotes still on it.
+  * `bed_to_gtf` writes the frame of each CDS record, which a reader needs to
+    translate it and which was always `.`, and chains it through the pieces of a
+    fusion transcript.  Its UTR features are `five_prime_utr` and `three_prime_utr`,
+    the GENCODE names, rather than `5UTR` and `3UTR`, which are in no specification.
+    A start codon split by an intron has a record per piece, where it was written as
+    the one or two bases in the first.  A thick range lying in an intron is no coding
+    region, where it wrote a UTR on each side of nothing.  The count it reports is of
+    isoforms: one two-exon coding row was reported as seven.
   * Two inputs that differ are reported rather than read: a `--unique_bound` naming
     an isoform the isoforms BED does not have, and a transcript whose sequence and
     whose BED differ in length, which the terminal exon check and the splice site

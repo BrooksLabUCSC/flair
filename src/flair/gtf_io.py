@@ -42,7 +42,9 @@ FLAIR_TRANSCRIPT_ATTRS = FLAIR_ATTRS | frozenset(('tag', ))
 
 BASIC_ATTRS = frozenset(('gene_id', 'transcript_id'))
 
-_ALL_ATTR_RE = re.compile(r'(\w+)\s+(?:"([^"]*)"|([^;\s]+))')
+# a quoted value ends at the first quote that is not backslash escaped, so a value
+# containing a quote, which bed_to_gtf writes escaped, is read back whole
+_ALL_ATTR_RE = re.compile(r'(\w+)\s+(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))')
 _TAG_ATTR_RE = re.compile(r'(?:^|[^\w])tag\s+"([^"]*)"')
 
 class GtfAttrsSet(Enum):
@@ -270,24 +272,21 @@ class GtfData:
         return sub
 
 
+def _numeric_attr_value(value: str):
+    "an unquoted attribute value as the number it is, or the string it is not"
+    try:
+        return float(value) if '.' in value else int(value)
+    except ValueError:
+        return value
+
+
 def _parse_attribute_match(match: re.Match) -> tuple[str, str | int | float]:
     """Parse a single attribute match into key-value pair, converting
     unquote values to int or float if possible"""
-
     key, quoted_value, unquoted_value = match.groups()
     if quoted_value is not None:
-        return key, quoted_value
-    else:
-        # It was unquoted - attempt to convert to number
-        try:
-            # Try int first
-            if '.' not in unquoted_value:
-                return key, int(unquoted_value)
-            else:
-                return key, float(unquoted_value)
-        except ValueError:
-            # If conversion fails, keep as string
-            return key, unquoted_value
+        return key, unescape_attr_value(quoted_value)
+    return key, _numeric_attr_value(unquoted_value)
 
 def _parse_tags(attrs_str: str) -> list[str]:
     """The tag attribute values, which may repeat, as a list.  GTF transcripts are
@@ -320,15 +319,25 @@ def _prev_non_space(attrs_str: str, idx: int):
         idx -= 1
     return attrs_str[idx] if idx >= 0 else None
 
+def _inside_quoted_value(attrs_str: str, idx: int) -> bool:
+    """Is idx inside a quoted value: the quotes before it are unbalanced.  An escaped
+    quote is part of a value rather than the end of one."""
+    quotes = attrs_str.count('"', 0, idx) - attrs_str.count('\\"', 0, idx)
+    return (quotes % 2) == 1
+
+
 def _is_attr_key_at(attrs_str: str, idx: int, key: str) -> bool:
     """Is key at idx a whole attribute name?  False for the tail of a longer name
     such as gene_id inside ref_gene_id, for the head of one such as gene_id inside
-    gene_id_version, and for a match inside a quoted value."""
+    gene_id_version, for a name not followed by the white space a GTF attribute puts
+    before its value, as gene_id="G1", and for a match inside a quoted value, as the
+    transcript_id of gene_name "weird; transcript_id BOGUS"."""
     end = idx + len(key)
-    if (end < len(attrs_str)) and _is_name_char(attrs_str[end]):
+    if (end >= len(attrs_str)) or not attrs_str[end].isspace():
         return False
-    else:
-        return _prev_non_space(attrs_str, idx) in (None, ';')
+    if _prev_non_space(attrs_str, idx) not in (None, ';'):
+        return False
+    return not _inside_quoted_value(attrs_str, idx)
 
 def _find_attr_key(attrs_str: str, key: str) -> int:
     "Index of key as a whole attribute name, or -1 when not found."
@@ -342,15 +351,31 @@ def _skip_spaces(attrs_str: str, idx: int) -> int:
         idx += 1
     return idx
 
+def unescape_attr_value(value: str) -> str:
+    "a quoted attribute value with its backslash escapes taken off"
+    return re.sub(r'\\(.)', r'\1', value) if '\\' in value else value
+
+
 def _quoted_attr_value(attrs_str: str, start: int):
-    end = attrs_str.find('"', start)
-    return attrs_str[start:end] if end >= 0 else None
+    "the value from start to the first quote that is not backslash escaped"
+    end = start
+    while end < len(attrs_str):
+        if attrs_str[end] == '\\':
+            end += 2
+        elif attrs_str[end] == '"':
+            return unescape_attr_value(attrs_str[start:end])
+        else:
+            end += 1
+    return None
 
 def _unquoted_attr_value(attrs_str: str, start: int):
+    """an unquoted value, as a number where it is one, which is what
+    _parse_attribute_match makes of it: the two parsers are of one GTF syntax, and an
+    unquoted id is rejected by the same check whichever read it"""
     end = start
     while (end < len(attrs_str)) and (attrs_str[end] != ';') and not attrs_str[end].isspace():
         end += 1
-    return attrs_str[start:end] if end > start else None
+    return _numeric_attr_value(attrs_str[start:end]) if end > start else None
 
 def find_attr_value(attrs_str: str, key: str):
     """The value of one GTF attribute, as a str, or None when the key is absent.
@@ -507,11 +532,18 @@ def _parse_gtf_line(line: str, include_features: StrSetNone, attrs_parser) -> Gt
                frame=_parse_frame(fields[7]),
                attrs=attrs)
 
+def escape_attr_value(value: str) -> str:
+    """a quoted attribute value with its backslashes and quotes escaped, which
+    unescape_attr_value takes off again: a quote in a gene id or in a FLAIR BED column
+    ended the value, and the rest of it was read as further attributes"""
+    return value.replace('\\', '\\\\').replace('"', '\\"')
+
+
 def _format_attr(key, value):
     if isinstance(value, (int, float)):
         return f'{key} {value};'
     else:
-        return f'{key} "{value}";'
+        return f'{key} "{escape_attr_value(str(value))}";'
 
 def _format_attr_key_val(key, value):
     attr_strs = []
@@ -603,13 +635,18 @@ def _overlaps_regions(rec, regions_by_chrom):
 
 
 def _load_gtf_records(gtf_file, gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons, include_features, attrs_parser,
-                      regions_by_chrom=None):
-    "load the records into gtf_data and the dicts; returns the number of transcript records read"
+                      regions_by_chrom=None, transcript_ids_read=None):
+    """load the records into gtf_data and the dicts; returns the number of transcript
+    records read.  transcript_ids_read takes the id of every transcript line, those
+    the region filter drops as well, so that an exon line of a transcript the file
+    never declares can be told from one the filter dropped"""
     chroms = None if regions_by_chrom is None else set(regions_by_chrom)
     transcripts_read = 0
     for rec in _gtf_record_iter(gtf_file, include_features, attrs_parser, chroms):
         if isinstance(rec, GtfTranscript):
             transcripts_read += 1
+            if transcript_ids_read is not None:
+                transcript_ids_read.add(rec.transcript_id)
             if (regions_by_chrom is None) or _overlaps_regions(rec, regions_by_chrom):
                 gtf_data.add_transcript(rec)
         elif isinstance(rec, GtfExon):
@@ -634,7 +671,34 @@ def _five_prime_start_codon(kept, rec):
         return rec if rec.end > kept.end else kept
     return rec if rec.start < kept.start else kept
 
-def _add_children(transcript, exons, cds_recs, start_codon):
+def _check_exon_span(gtf_file, transcript):
+    """A transcript's line must span its exon lines: the range index and the region
+    filter are of the line's own start and end, while the annotation takes the span
+    from the exons, so a line narrower than its exons is dropped from a region it
+    reaches."""
+    exon_start = transcript.exons[0].start
+    exon_end = max(exon.end for exon in transcript.exons)
+    if (exon_start < transcript.start) or (exon_end > transcript.end):
+        raise GtfParseError(
+            f"{gtf_file}: transcript {transcript.transcript_id} is {transcript.start + 1}-"
+            f"{transcript.end} on its transcript line and {exon_start + 1}-{exon_end} over its "
+            "exon lines; the transcript line states the span of the transcript")
+
+
+def _check_exons_disjoint(gtf_file, transcript):
+    """A transcript's exons are the parts of it that are spliced together, so they do
+    not overlap.  An exon inside another gives a junction whose start is past its end,
+    which every step after this takes for a splice site, and which reached a bare
+    AssertionError naming neither the file nor the transcript."""
+    for exon, next_exon in zip(transcript.exons, transcript.exons[1:]):
+        if next_exon.start < exon.end:
+            raise GtfParseError(
+                f"{gtf_file}: transcript {transcript.transcript_id} has exons "
+                f"{exon.start + 1}-{exon.end} and {next_exon.start + 1}-{next_exon.end}, "
+                "which overlap")
+
+
+def _add_children(gtf_file, transcript, exons, cds_recs, start_codon):
     if exons is not None:
         for exon in exons:
             transcript.add_exon(exon)
@@ -644,23 +708,61 @@ def _add_children(transcript, exons, cds_recs, start_codon):
     transcript.start_codon = start_codon
 
     transcript.sort_children()
+    if len(transcript.exons) > 0:
+        _check_exons_disjoint(gtf_file, transcript)
+        _check_exon_span(gtf_file, transcript)
 
-def _resolve_gtf_records(gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons):
-    """add exon and CDS records to transcripts and sort"""
+
+def _resolve_gtf_records(gtf_file, gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons):
+    """add exon and CDS records to transcripts and sort.  The exons of the transcripts
+    the region filter dropped are dropped with them, rather than held until the parse
+    returns: a region of one locus read every exon line of its chromosome"""
+    kept = set()
     for transcript in gtf_data.transcripts:
-        _add_children(transcript,
+        kept.add(transcript.transcript_id)
+        _add_children(gtf_file, transcript,
                       transcript_id_to_exons.get(transcript.transcript_id),
                       transcript_id_to_cds_recs.get(transcript.transcript_id),
                       transcript_id_to_start_codons.get(transcript.transcript_id))
+    for transcript_id in set(transcript_id_to_exons) - kept:
+        del transcript_id_to_exons[transcript_id]
 
-def _check_transcripts_found(gtf_file, transcripts_read, transcript_id_to_exons, include_features):
-    """A GTF containing exons but no transcript features parses to an empty GtfData, and
-    everything downstream then behaves as though the annotation were empty."""
-    wanted_transcripts = (include_features is None) or ('transcript' in include_features)
-    if wanted_transcripts and (len(transcript_id_to_exons) > 0) and (transcripts_read == 0):
-        raise GtfParseError(f"{gtf_file}: {len(transcript_id_to_exons)} transcript ids appear on exon lines "
-                            "but the file has no transcript feature lines; add them, or build the GTF with a "
-                            "tool that writes them")
+
+def _undeclared_transcripts(transcript_id_to_exons, transcript_ids_read):
+    "the ids that appear on exon lines and on no transcript line"
+    return sorted(set(transcript_id_to_exons) - transcript_ids_read)
+
+
+def _transcripts_without_exons(gtf_data):
+    "the transcripts declared by a transcript line with no exon line of their own"
+    return sorted(transcript.transcript_id for transcript in gtf_data.transcripts
+                  if len(transcript.exons) == 0)
+
+
+def _names_some_of(ids, limit=5):
+    "the first few of a list of ids, for an error message"
+    return ', '.join(ids[:limit]) + ('' if len(ids) <= limit else ', ...')
+
+
+def _check_transcripts_found(gtf_file, transcript_id_to_exons, transcript_ids_read, include_features):
+    """A transcript the file declares on one kind of line and not the other is dropped
+    by the parse, so the run reads a shorter annotation than the file states."""
+    if (include_features is not None) and not ({'transcript', 'exon'} <= set(include_features)):
+        return
+    undeclared = _undeclared_transcripts(transcript_id_to_exons, transcript_ids_read)
+    if len(undeclared) > 0:
+        raise GtfParseError(f"{gtf_file}: {len(undeclared)} transcript ids appear on exon lines and on "
+                            f"no transcript line ({_names_some_of(undeclared)}); add the transcript "
+                            "lines, or build the GTF with a tool that writes them")
+
+
+def _check_transcripts_have_exons(gtf_file, gtf_data):
+    "a transcript line with no exon lines, which no output of the run contains"
+    without = _transcripts_without_exons(gtf_data)
+    if len(without) > 0:
+        raise GtfParseError(f"{gtf_file}: {len(without)} transcripts have a transcript line and no exon "
+                            f"lines ({_names_some_of(without)}); a transcript is the exons it is "
+                            "spliced from, so it is left out of the annotation without them")
 
 
 def gtf_data_parser(gtf_file, *, include_features: StrSetNone = None, attrs: GtfAttrsSet = GtfAttrsSet.FLAIR,
@@ -679,10 +781,12 @@ def gtf_data_parser(gtf_file, *, include_features: StrSetNone = None, attrs: Gtf
         regions_by_chrom = defaultdict(list)
         for region in regions:
             regions_by_chrom[region.name].append(region)
-    transcripts_read = _load_gtf_records(gtf_file, gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons,
-                                         include_features, _ATTRS_SET_TO_PARSER[attrs], regions_by_chrom)
-    _check_transcripts_found(gtf_file, transcripts_read, transcript_id_to_exons, include_features)
-    _resolve_gtf_records(gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons)
+    transcript_ids_read = set()
+    _load_gtf_records(gtf_file, gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons,
+                      include_features, _ATTRS_SET_TO_PARSER[attrs], regions_by_chrom, transcript_ids_read)
+    _check_transcripts_found(gtf_file, transcript_id_to_exons, transcript_ids_read, include_features)
+    _resolve_gtf_records(gtf_file, gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons)
+    _check_transcripts_have_exons(gtf_file, gtf_data)
     return gtf_data
 
 def gtf_write_row(gtf_fh, chrom, source, feature, start, end, score, strand, frame, *,

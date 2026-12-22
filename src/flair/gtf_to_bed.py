@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import logging
+from flair import FlairInputDataError
 from flair.cli_help import FlairHelpFormatter
 from flair.gtf_io import gtf_record_parser, GtfAttrsSet
 from flair.pycbio.sys import cli, loggingOps
@@ -36,7 +37,11 @@ def main():
 def write_bed_row(include_gene, name_sep, iso_to_cds, prev_transcript, blockstarts, blocksizes, prev_gene, prev_chrom, prev_strand, fh):
     "one transcript's BED row, its blocks given in position order"
     blockcount = len(blockstarts)
-    tstart, tend = blockstarts[0], blockstarts[-1] + blocksizes[-1]  # target (e.g. chrom)
+    # the last block to start is not the last to end where a transcript has an exon
+    # inside another, which _check_exons rejects; taking its end as the transcript's
+    # wrote a BED whose blocks run past chromEnd
+    tstart = blockstarts[0]
+    tend = max(start + size for start, size in zip(blockstarts, blocksizes))
     if prev_transcript in iso_to_cds:
         cds_start, cds_end = iso_to_cds[prev_transcript]
     else:
@@ -58,11 +63,24 @@ def write_bed_row(include_gene, name_sep, iso_to_cds, prev_transcript, blockstar
         extraCols=extra_cols).write(fh)
 
 
+def _check_one_transcript(gtf, transcript_id, info, rec):
+    """the exons of a transcript id must be of one transcript: the id repeated across
+    genes, or across chromosomes, was written as one BED row with the exons of both,
+    the second transcript's exons placed on the first's chromosome"""
+    was = (info[0], info[1], info[2])
+    now = (rec.chrom, rec.strand, rec.gene_id)
+    if was != now:
+        raise FlairInputDataError(
+            f"{gtf}: transcript_id {transcript_id} is used twice, on "
+            f"{was[0]} {was[1]} in gene {was[2]} and on {now[0]} {now[1]} in gene {now[2]}; "
+            "a transcript id must name one transcript of the GTF")
+
+
 def get_iso_info(gtf):
     iso_to_cds = {}
     iso_to_exons = {}
     iso_to_info = {}
-    for rec in gtf_record_parser(gtf, include_features={'exon', 'CDS'}, attrs=GtfAttrsSet.ALL):
+    for rec in gtf_record_parser(gtf, include_features={'exon', 'CDS'}, attrs=GtfAttrsSet.BASIC):
         if rec.feature == 'CDS':
             # both ends: GTF need not be coordinate sorted and the parser does not
             # sort CDS records, so taking the start from the first record seen put
@@ -76,8 +94,9 @@ def get_iso_info(gtf):
         elif rec.feature == 'exon':
             if rec.transcript_id not in iso_to_exons:
                 iso_to_exons[rec.transcript_id] = []
-                gene_id = rec.gene_id
-                iso_to_info[rec.transcript_id] = (rec.chrom, rec.strand, gene_id)
+                iso_to_info[rec.transcript_id] = (rec.chrom, rec.strand, rec.gene_id)
+            else:
+                _check_one_transcript(gtf, rec.transcript_id, iso_to_info[rec.transcript_id], rec)
             iso_to_exons[rec.transcript_id].append((rec.start, rec.end))
     return iso_to_info, iso_to_exons, iso_to_cds
 
@@ -94,6 +113,19 @@ def iso_info_from_gtf_data(gtf_data):
     return iso_to_info, iso_to_exons, iso_to_cds
 
 
+def check_exons(exons, transcript_id, chrom):
+    """the exons of a transcript, in position order, must not overlap: an exon inside
+    another gives a junction whose start is past its end, which every later step takes
+    as a splice site"""
+    for (start, end), (next_start, next_end) in zip(exons, exons[1:]):
+        if next_start < end:
+            raise FlairInputDataError(
+                f"transcript {transcript_id} on {chrom} has exons {start + 1}-{end} and "
+                f"{next_start + 1}-{next_end}, which overlap; the exons of a transcript are "
+                "the parts of it that are spliced together, so they are separate")
+    return exons
+
+
 def write_bed(outputfile, iso_info, include_gene, name_sep):
     "the transcripts, returning how many rows were written"
     with open_sorted_bed(outputfile) as outfile:
@@ -101,7 +133,7 @@ def write_bed(outputfile, iso_info, include_gene, name_sep):
 
         for transcript in iso_to_exons:
             chrom, strand, gene = iso_to_info[transcript]
-            exons = sorted(iso_to_exons[transcript])
+            exons = check_exons(sorted(iso_to_exons[transcript]), transcript, chrom)
             blockstarts = [x[0] for x in exons]
             blocksizes = [x[1] - x[0] for x in exons]
 
