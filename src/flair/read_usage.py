@@ -76,7 +76,7 @@ LARGE_INDEL = 'large_indel'
 NOT_FULL_LENGTH = 'not_full_length'
 FAILED_SPLICE_CHECK = 'failed_splice_check'
 ALIGNMENT_OUTCOMES = (LARGE_INDEL, NOT_FULL_LENGTH, FAILED_SPLICE_CHECK,
-                      EXCESS_CLIPPING, ANTISENSE)
+                      EXCESS_CLIPPING, ANTISENSE, UNMAPPED)
 
 
 def alignments_label(outcomes):

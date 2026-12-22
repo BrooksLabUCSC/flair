@@ -18,9 +18,10 @@ from flair.annotation_alignment import (_exon_bounds, _write_reads_subset,
                                         identify_good_match_to_annot, normalize_gene_terminal_exons,
                                         transcriptome_align_and_count)
 from flair.count_sam_transcripts import MINIMAP2_SECONDARY_ALIGNMENTS
-from flair.direct_assignment import (covers_unique_bounds, direct_assignments, parse_unique_bounds, read_unique_bounds,
+from flair.direct_assignment import (covers_unique_bounds, direct_assignments, furthest_bounds,
                                      unassignable_reads, write_direct_assignments)
 from flair.partition_runner import PartitionRunner, partition_regions, combine_temp_files_by_suffix
+from flair.unique_bounds_tsv import UniqueBoundsWriter, read_unique_bounds
 from flair.region_spec import REGION_FORMAT_HELP, parse_regions, write_regions, write_regions_bed
 from flair.io_utils import GenomeFasta, make_run_temp_dir, open_sorted_bed, run_program
 from flair.bed_to_gtf import bed_to_gtf
@@ -489,16 +490,15 @@ def _check_internal_exon_overlap(first_exon, last_exon, other_exon, otheriso_sco
 
 def unique_bounds_past(unique_seq_bound, first_exon, last_exon, strand):
     """The unique sequence boundaries, from the subset checks, that a transcript's
-    terminal exons extend past, so it has unique sequence there for reads to
-    cover, in count_sam_transcripts' '<side>_<distance from splice site>' form
-    with side 0 the transcript's 5' end"""
+    terminal exons extend past, so it has unique sequence there for reads to cover,
+    as (side, distance from the splice site) pairs.  unique_seq_bound names the
+    genomic side; the pairs name the transcript's own, as unique_bounds_tsv does"""
     bounds = []
-    for side, dist in sorted(set(unique_seq_bound)):
-        exon = first_exon if side == 0 else last_exon
+    for genomic_side, dist in sorted(set(unique_seq_bound)):
+        exon = first_exon if genomic_side == 0 else last_exon
         if exon.end - exon.start > dist:
-            if strand == '-':
-                side = 1 - side
-            bounds.append(f'{side}_{dist}')
+            side = genomic_side if strand == '+' else 1 - genomic_side
+            bounds.append((side, dist))
     return bounds
 
 def _check_junction_subset(juncs, first_exon, last_exon, otheriso_score, otheriso_juncs, otheriso_exons,
@@ -1114,7 +1114,7 @@ def _filter_spliced_candidate(args, iso_name, isoform, candidates, annots, first
                                          unique_seq)
 
 
-def write_first_pass_isoforms(iso_name, isoform, max_terminal_exons_ends, unique_bound, unique_fh, iso_fh, seq_fh, genome):
+def write_first_pass_isoforms(iso_name, isoform, max_terminal_exons_ends, unique_bound, unique_writer, iso_fh, seq_fh, genome):
     # the exons the subset check compared, with the isoform's best supported ends,
     # before normalization moves them to the gene's furthest
     check_exons = subset_check_exons(isoform)
@@ -1132,9 +1132,8 @@ def write_first_pass_isoforms(iso_name, isoform, max_terminal_exons_ends, unique
         # subset check read them: one past them can only be covered by reads running
         # on past the isoform's end, as to the gene's furthest end, which isn't its
         # own, so it would only take the isoform's reads from it
-        bounds = unique_bounds_past(unique_bound[iso_name], check_exons[0], check_exons[-1], isoform.strand)
-        if len(bounds) > 0:
-            unique_fh.write(isoform.name + '\t' + ','.join(bounds) + '\n')
+        for side, dist in unique_bounds_past(unique_bound[iso_name], check_exons[0], check_exons[-1], isoform.strand):
+            unique_writer.writeBound(isoform.name, side, dist)
 
     convert_to_bed12(isoform).write(iso_fh)
     if len(isoform.exons) > 1:  # single-exon isoforms get their reads without realignment
@@ -1147,10 +1146,10 @@ def write_firstpass(temp_prefix, chrom, firstpass, annots, genome, *, unique_bou
 
     with (open(temp_prefix + '.firstpass.bed', 'w') as iso_fh,
           open(temp_prefix + '.firstpass.fa', 'w') as seq_fh,
-          open(temp_prefix + '.firstpass.uniquebound.tsv', 'w') as unique_fh):
+          UniqueBoundsWriter(temp_prefix + '.firstpass.uniquebound.tsv') as unique_writer):
         for iso_name in firstpass:
             write_first_pass_isoforms(iso_name, firstpass[iso_name], max_terminal_exons_ends,
-                                      unique_bound, unique_fh, iso_fh, seq_fh, genome)
+                                      unique_bound, unique_writer, iso_fh, seq_fh, genome)
 
 
 ####
@@ -1563,7 +1562,7 @@ def _promote_subset(args, name, subset, unique_seq, assigned, passing, final_tra
     # truncated reads of the isoforms it is a subset of, which don't reach its
     # own sequence, aren't its reads
     check_exons = subset_check_exons(subset)
-    bounds = parse_unique_bounds(unique_bounds_past(unique_seq, check_exons[0], check_exons[-1], subset.strand))
+    bounds = furthest_bounds(unique_bounds_past(unique_seq, check_exons[0], check_exons[-1], subset.strand))
     reads = [read for read in subset.reads
              if read.name not in assigned and covers_unique_bounds(subset, bounds, read.start, read.end)]
     if len(reads) >= max(args.sjc_support, args.subset_backup_support):
@@ -1667,13 +1666,13 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
 
 def _run_region(*, partition, gtf_data, junction_corrector, args):
     """One partition's isoforms, and why its reads were used or not.  The discards are
-    written as they are found rather than kept, so a region of many reads holds none
-    of them, and nothing is held at all without --read_discards."""
+    written as they are found rather than kept, so a region of many reads keeps none
+    of them, and a run without --read_discards keeps nothing per read."""
     with ExitStack() as files:
         discards = (files.enter_context(ReadDiscardsWriter(partition.file_prefix + READ_DISCARDS_SUFFIX))
                     if args.read_discards else None)
-        # with --keep_supplementary each alignment of a split read is carried through
-        # on its own, so the stages after the intake count alignments
+        # with --keep_supplementary each alignment of a split read goes through the
+        # run on its own, so the stages after the intake count alignments
         usage = ReadUsage(sample=args.sample_name, region=partition.region, discards=discards,
                           item_unit=ALIGNMENT if args.keep_supplementary else READ)
         _run_region_usage(partition=partition, gtf_data=gtf_data,
@@ -1772,7 +1771,7 @@ def _realign_and_count(args, partition, firstpass, se_reads, direct, unassignabl
         if realign_discards is not None:
             usage.add_discards(ReadDiscardsReader(realign_discards))
         # the child counts its reasons and not the stage's ends, which are the
-        # caller's: it knows how many reads it sent
+        # caller's: the caller has the count of the reads it sent
         usage.left(read_usage.REALIGNMENT,
                    num_realigned - usage.reasons_counted(read_usage.REALIGNMENT))
     else:

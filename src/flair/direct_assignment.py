@@ -31,23 +31,12 @@ from it.
 from flair.count_sam_transcripts import SPLICE_SITE_FLANK
 
 
-def read_unique_bounds(path):
-    """The unique sequence boundaries written with the first-pass isoforms: name ->
-    {side: distance from the terminal splice site}, side 0 the transcript's 5' end,
-    with the largest distance when a side has several"""
-    bounds = {}
-    for line in open(path):
-        name, sides = line.rstrip('\n').split('\t')
-        parse_unique_bounds(sides.split(','), bounds.setdefault(name, {}))
-    return bounds
-
-
-def parse_unique_bounds(side_dists, iso_bounds=None):
-    """'<side>_<distance>' boundaries as {side: distance}, added to iso_bounds if
-    given, with the largest distance when a side has several"""
+def furthest_bounds(side_dists, iso_bounds=None):
+    """(side, distance) boundaries as {side: distance}, added to iso_bounds if given,
+    with the furthest distance where a side has several: that is the one a read has
+    to reach past"""
     iso_bounds = {} if iso_bounds is None else iso_bounds
-    for side_dist in side_dists:
-        side, dist = (int(x) for x in side_dist.split('_'))
+    for side, dist in side_dists:
         iso_bounds[side] = max(iso_bounds.get(side, 0), dist)
     return iso_bounds
 
