@@ -567,11 +567,38 @@
     candidate in `flair fusion`.  The summary line of a run now names what its count
     was of, since `of N reads read` counted neither the input nor, in
     `flair quantify`, the reads it had already dropped.
-  * The 25 `logging.debug` calls that stated why a read was dropped are replaced by
+  * The 31 `logging.debug` calls that stated why a read was dropped are replaced by
     that table.  They were produced only by repeating a whole run at
     `--log-level DEBUG`, one line per read, and cost a formatted string per read at
-    every log level.  The per-alignment reasons of `count_sam_transcripts` remain
-    debug lines: a read has several alignments and one row each would not count.
+    every log level.  What became of each of a read's alignments to a transcript is
+    the detail of the read's own row, `3 transcript alignments: 2 not_full_length,
+    1 failed_splice_check`, since a row per alignment would not count as reads.
+  * Which isoform a read is counted for no longer depends on the order of the SAM,
+    nor on where its alignment to a transcript stops (BrooksLabUCSC/flair#739):
+    * a read's alignments to one transcript were kept by the last one read, so a
+      supplementary alignment, or a second secondary alignment to that transcript,
+      replaced the primary.  The highest scoring one is kept, the first of equals.
+    * an insertion was added to the last covered transcript position whatever that
+      position was, so a deleted position was scored as matched and the insertion
+      dropped with it: `10M 2D 1I 10M` counted one mistake where there are three,
+      and reads passed `--check_splice` that it should have rejected.
+    * the splice site ranking window was clipped to the aligned part of the read, so
+      an alignment stopping a few bases past a junction was scored over those bases
+      alone and ranked level with one that covered the whole window and matched it.
+      The window is the same for every alignment of the read, what an alignment does
+      not reach counted as unmatched, as the `--check_splice` test counts it.
+    * the clipping buffer admitted the read if any of its alignments was lightly
+      clipped, and the checks between could drop that one, leaving one clipped past
+      the buffer to be counted.  The alignment selected is checked against it.
+
+    None of the four changes the counts of the test data.
+  * Two inputs that differ are reported rather than read: a `--unique_bound` naming
+    an isoform the isoforms BED does not have, and a transcript whose sequence and
+    whose BED differ in length, which the terminal exon check and the splice site
+    checks would measure in two coordinate systems.
+  * `OUT.firstpass.uniquebound.tsv`, kept with `--keep_intermediate`, has a header
+    and a row per boundary, `isoform_id`, `side` (5 or 3) and `distance`, in place of
+    `0_100,1_40` tokens packed into one field and parsed by hand in three places.
   * `bed_to_gtf` writes the CDS of a transcript whose coding region covers all of its
     exons.  A thick range equal to the transcript's bounds was taken for an absent
     CDS, which dropped the CDS, start codon and UTR records of a transcript with no

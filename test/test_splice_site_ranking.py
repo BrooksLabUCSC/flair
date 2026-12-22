@@ -61,9 +61,20 @@ def test_indel_at_the_splice_site_fails():
     assert check_splicesites(coverage, EXONS, 0, 200, 't') is None
 
 
-def test_unaligned_positions_are_not_divergence():
-    # a read starting 10 bases before the splice site
-    assert check_splicesites(_coverage([0] * 90 + [1] * 110), EXONS, 90, 200, 't') == 0
+def test_positions_the_alignment_does_not_reach_are_divergence():
+    # a read whose alignment starts 10 bases before the splice site: the 15 positions
+    # of the ranking window it does not reach are counted, so an alignment covering
+    # the whole window and matching it ranks above this one
+    assert check_splicesites(_coverage([0] * 90 + [1] * 110), EXONS, 90, 200, 't') == 15
+
+
+def test_an_alignment_stopping_just_past_a_junction_ranks_below_one_covering_it():
+    # one read aligned to two transcripts: against the first its alignment stops 5
+    # bases past the junction, against the second it covers the whole window.  Scored
+    # over the bases it reached alone, the first ranked equal to the second
+    stops_past = check_splicesites(_coverage([1] * 105), EXONS, 0, 105, 't')
+    covers_window = check_splicesites(_coverage([1] * 200), EXONS, 0, 200, 't')
+    assert (stops_past, covers_window) == (20, 0)
 
 
 def test_read_ending_just_past_the_splice_site_fails():

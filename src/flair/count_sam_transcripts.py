@@ -334,11 +334,10 @@ def check_splicesites(coverage, exonpos, tstart, tend, tname):
     """The read's total divergence from the transcript near the splice sites it
     covers, summed over the sites.  None if any covered site has more than
     MAX_SPLICE_SITE_MISTAKES in its SPLICE_SITE_FLANK window, or the read covers no
-    splice site.  The total, over the wider SPLICE_SITE_RANKING_FLANK window within
-    the aligned part of the read, ranks alignments, so a transcript whose splice
-    sites match the read exactly is ranked above a near-identical one whose sites
-    are a few bases off, wherever the aligner puts the indel that makes up the
-    difference."""
+    splice site.  The total, over the wider SPLICE_SITE_RANKING_FLANK window, ranks
+    alignments, so a transcript whose splice sites match the read exactly is ranked
+    above a near-identical one whose sites are a few bases off, wherever the aligner
+    puts the indel that makes up the difference."""
     currpos = 0
     allerrors = []
     all_ss_res = ['notcov' for x in range(len(exonpos) - 1)]
@@ -350,13 +349,12 @@ def check_splicesites(coverage, exonpos, tstart, tend, tname):
                 all_ss_res[i] = 0
             else:
                 all_ss_res[i] = 1
-            # positions outside the alignment, [tstart, tend), aren't divergence, just
-            # not covered.  An alignment stopping a few bases past the junction is
-            # therefore scored over those few bases alone, and ranks above one that
-            # covers the whole window and matches it: review4-quantify.org, left as
-            # it is, test_unaligned_positions_are_not_divergence being the decision
-            allerrors.append(coverage.divergence(max(tstart, currpos - SPLICE_SITE_RANKING_FLANK),
-                                                 min(tend, currpos + SPLICE_SITE_RANKING_FLANK)))
+            # the same window of the transcript for every alignment of the read, what
+            # one does not reach counted as unmatched, as the check above counts it.
+            # Clipped to the alignment instead, [tstart, tend), an alignment stopping
+            # a few bases past the junction was scored over those few bases alone and
+            # so ranked above one covering the whole window and matching it
+            allerrors.append(coverage.splice_site_divergence(currpos, sum(exonpos), SPLICE_SITE_RANKING_FLANK))
     # Does cover at least one SJ, does not fail to match any junctions it covers
     if 0 not in all_ss_res and 1 in all_ss_res:
         return sum(allerrors)
