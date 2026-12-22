@@ -1,6 +1,8 @@
+from collections import Counter
+
 import pysam
-from flair.count_sam_transcripts import (TranscriptCoverage, check_splicesites, process_cigar,
-                                         return_best_transcript_stringent)
+from flair.count_sam_transcripts import (ReadEnd, TranscriptCoverage, TranscriptFit, check_splicesites,
+                                         process_cigar, return_best_transcript_stringent)
 from flair.read_usage import CLIPPING_BEYOND_GENOMIC
 
 # a transcript of two 100-base exons, its splice site at offset 100.  A coverage has
@@ -86,25 +88,26 @@ def test_read_ending_just_past_the_splice_site_fails():
 def test_read_starting_just_before_the_splice_site_fails():
     assert check_splicesites(_coverage([0] * 99 + [1] * 101), EXONS, 99, 200, 't') is None
 
-def _passing(tname, left_clipping, right_clipping):
-    # an entry of get_best_transcript's passing transcripts: ranking keys, then the name
-    # and each end's (intron index, distance to it, distance to the transcript end, clipping)
-    return [0, -1000, -900, -2, left_clipping + right_clipping, 1500, tname,
-            (0, 100, 5, left_clipping), (1, 100, 5, right_clipping)]
+def _fit(tname, left_clipping, right_clipping, left_end_dist=5):
+    "one alignment of a read to a transcript, as get_best_transcript ranks them"
+    return TranscriptFit(splice_divergence=0, align_score=1000, matched=900, covered_juncs=2,
+                         clipping=left_clipping + right_clipping, tlen=1500, tname=tname,
+                         left_end=ReadEnd(0, 100, left_end_dist, left_clipping),
+                         right_end=ReadEnd(1, 100, 5, right_clipping))
 
 
-def _best_name(passing, **opts):
+def _best_name(fits, **opts):
     "the transcript return_best_transcript_stringent selects, with the reason for none"
-    best, reason = return_best_transcript_stringent(passing, [0, 0], 50, 'r', **opts)
+    best, reason = return_best_transcript_stringent(fits, [0, 0], 50, Counter(), **opts)
     return (None if best is None else best[0][0]), reason
 
 
 def test_no_extra_clipping_rejects_alignments_clipped_at_a_transcript_end():
-    clipped = [_passing('t1', 0, 30)]
+    clipped = [_fit('t1', 0, 30)]
     assert _best_name(clipped) == ('t1', None)
     # the read is counted for no transcript, and the table names the test that dropped it
     assert _best_name(clipped, no_extra_clipping=True) == (None, CLIPPING_BEYOND_GENOMIC)
-    both = [_passing('t1', 0, 30), _passing('t2', 0, 0)]
+    both = [_fit('t1', 0, 30), _fit('t2', 0, 0)]
     assert _best_name(both, no_extra_clipping=True) == ('t2', None)
 
 
@@ -112,13 +115,26 @@ def test_tied_transcripts_chosen_by_name_not_sam_order():
     # two transcripts tied on every ranking criterion, as identical paralogs are: the
     # same one is selected whatever order minimap2 reported them in, so a paralog pair's
     # tied reads all go to one copy rather than being split between them
-    a, b = _passing('paralogB', 0, 0), _passing('paralogA', 0, 0)
+    a, b = _fit('paralogB', 0, 0), _fit('paralogA', 0, 0)
     assert _best_name([a, b]) == ('paralogA', None)
     assert _best_name([b, a]) == ('paralogA', None)
 
 
 def test_name_only_breaks_ties():
     # a better end still takes precedence over a name that sorts first
-    better = _passing('zzz', 0, 0)
-    worse = [0, -1000, -900, -2, 0, 1500, 'aaa', (0, 100, 40, 0), (1, 100, 5, 0)]
+    better = _fit('zzz', 0, 0)
+    worse = _fit('aaa', 0, 0, left_end_dist=40)
     assert _best_name([worse, better]) == ('zzz', None)
+
+
+def test_the_alignment_covering_the_most_junctions_is_selected():
+    # an alignment covering every junction of the read takes precedence over one
+    # covering fewer, whatever its ends
+    fewer = _fit('fewer', 0, 0)._replace(covered_juncs=1)
+    assert _best_name([fewer, _fit('more', 0, 0)]) == ('more', None)
+
+
+def test_the_least_divergence_at_the_splice_sites_is_selected():
+    # of two alignments covering as many junctions, the one matching the read at them
+    off_by_a_few = _fit('off', 0, 0)._replace(splice_divergence=6)
+    assert _best_name([off_by_a_few, _fit('exact', 0, 0)]) == ('exact', None)
