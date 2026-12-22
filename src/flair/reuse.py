@@ -62,12 +62,18 @@ def record_provenance(path, prov):
             fh.write('\n')
 
 
-def reuse_file(path, prov, *, what):
+def reuse_file(path, prov, *, what, beside=()):
     """Whether to reuse the file an earlier run left, reporting what is reused and
     what is made again: a run whose result is partly an earlier run's states which
-    parts, and one that redoes work the user expected to be reused states why."""
+    parts, and one that redoes work the user expected to be reused states why.
+    beside names the suffixes of the files written with it, such as an index: one of
+    them missing is a file the run cannot use, so it is made again."""
     if not os.path.exists(path):
         return False
+    for suffix in beside:
+        if not os.path.exists(path + suffix):
+            logging.info(f'{what}: {path + suffix} is missing, so made again: {path}')
+            return False
     if _recorded_provenance(path) != prov:
         logging.info(f'{what}: from other inputs or options, or from an interrupted run, '
                      f'so made again: {path}')

@@ -21,6 +21,7 @@ import signal
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, FIRST_COMPLETED, wait
 from flair.pycbio import NoStackError
+from flair.run_signals import stop_held
 
 # tasks queued per worker, enough that a worker never waits for the main process
 QUEUED_PER_WORKER = 4
@@ -110,7 +111,11 @@ class ProcessPool:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self._executor.shutdown(cancel_futures=True)
+        # a stop signal arriving here would leave the shutdown half done, the workers
+        # still running and still writing into the temporary directory that the
+        # caller's finally then removes, so it is taken and raised afterwards
+        with stop_held('waiting for the tasks the workers are running'):
+            self._executor.shutdown(cancel_futures=True)
         return False
 
     def imap(self, func, tasks):

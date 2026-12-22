@@ -19,7 +19,6 @@ RETIRED_EVERYWHERE = {
     '--output_prefix': "is now --output",
     '--out_dir_force': "has been removed: --output names a file name base, and its outputs are replaced",
     '--overwrite_output': "has been removed: --output names a file name base, and its outputs are replaced",
-    '-of': "has been removed: --output names a file name base, and its outputs are replaced",
     '--bed_paths': "is now --isoform_beds",
     '--bedisoforms': "is now --isoform_bed",
     '--isoforms': "is now --isoform_bed",
@@ -303,16 +302,38 @@ class RetiredCheckParser(argparse.ArgumentParser):
         check_retired(self, sys.argv[1:] if args is None else list(args))
         return super().parse_args(args, namespace)
 
-def check_tables(parser):
+def _bundled_short_options(retired, parser):
+    """the retired names argparse would read as a live short option with its value,
+    as -of is -o with the value f.  Such a name cannot be told from a command line
+    the parser accepts, and reporting it stops a run that is correct"""
+    return sorted(name for name in retired
+                  if len(name) > 2 and not name.startswith('--')
+                  and name[:2] in parser._option_string_actions)
+
+
+def _check_table_against(name, retired, parser):
+    "report a retired name the parser cannot distinguish from one of its own options"
+    live = sorted(set(retired) & set(parser._option_string_actions))
+    if live:
+        raise FlairError(f"{name} has {', '.join(live)} as both a live and a "
+                         f"retired option; remove it from cli_retired")
+    bundled = _bundled_short_options(retired, parser)
+    if bundled:
+        raise FlairError(f"{name} has {', '.join(bundled)} in cli_retired, which argparse reads "
+                         f"as a short option with its value, so a command line giving that value "
+                         f"would be rejected; remove it from cli_retired")
+
+
+def check_tables(parser, *, programs=()):
     """Report a subcommand with no table of its own, and any retired name that is
     also a live option, which would make the live option unusable.  Called by the
-    tests, over the whole flair parser."""
+    tests, over the whole flair parser and over the parsers of the programs keyed by
+    prog, which have tables of their own and are not subcommands of it."""
     for subcommand, subparser in subcommand_parsers(parser).items():
         if subcommand not in RETIRED_BY_COMMAND:
             raise FlairError(f"flair {subcommand} has no table in cli_retired; add one, empty if "
                              f"the subcommand is new and has dropped no names")
-        retired = RETIRED_EVERYWHERE | RETIRED_BY_COMMAND[subcommand]
-        live = sorted(set(retired) & set(subparser._option_string_actions))
-        if live:
-            raise FlairError(f"flair {subcommand} has {', '.join(live)} as both a live and a "
-                             f"retired option; remove it from cli_retired")
+        _check_table_against(f"flair {subcommand}", RETIRED_EVERYWHERE | RETIRED_BY_COMMAND[subcommand],
+                             subparser)
+    for program in programs:
+        _check_table_against(program.prog, RETIRED_BY_COMMAND.get(program.prog, {}), program)

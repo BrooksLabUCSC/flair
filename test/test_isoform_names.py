@@ -15,7 +15,8 @@ import sys
 import pytest
 from flair import FlairError
 from flair.flair_bed import FlairBed
-from flair.flair_transcriptome import CandidateIsoforms, assign_final_ends, get_new_ids, store_by_name
+from flair.flair_transcriptome import (JOINED_PREFIX, CandidateIsoforms, assign_final_ends,
+                                       get_new_ids, store_by_name)
 from flair.isoform_data import Isoform, Junc
 from flair.read_ends_tsv import COLUMNS as ENDS_COLUMNS
 
@@ -123,7 +124,8 @@ def test_a_candidate_name_that_is_free_is_stored():
     assert len(candidates.isoforms) == 2
 
 
-def _write_isoform_bed(path, names):
+def _write_joined_isoform_bed(path, names):
+    "the isoforms joined from the partitions, named by the hash of their exons"
     with open(path, 'w') as fh:
         for i, name in enumerate(names):
             bed = FlairBed('chr1', 1000 + i, 2000 + i, name, score=3, strand='+', thickStart=1000 + i,
@@ -135,12 +137,12 @@ def _write_isoform_bed(path, names):
 def test_two_isoforms_of_one_name_in_the_bed_stop_the_run(tmp_path):
     "a repeat here would give two isoforms one FLT id, in the BED, the counts and the read map"
     output = str(tmp_path / 'out')
-    _write_isoform_bed(output + '.isoforms.bed', ['12345', '12345'])
+    _write_joined_isoform_bed(output + JOINED_PREFIX + '.isoforms.bed', ['12345', '12345'])
     with pytest.raises(FlairError, match='two isoforms of .* have the name 12345'):
         get_new_ids(output)
 
 
 def test_each_isoform_of_the_bed_takes_the_next_id(tmp_path):
     output = str(tmp_path / 'out')
-    _write_isoform_bed(output + '.isoforms.bed', ['12345', '67890'])
+    _write_joined_isoform_bed(output + JOINED_PREFIX + '.isoforms.bed', ['12345', '67890'])
     assert get_new_ids(output) == {'12345': 'FLT00000001', '67890': 'FLT00000002'}

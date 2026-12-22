@@ -30,7 +30,7 @@ from flair.pycbio.sys import cli
 _COUNT_SAM_TRANSCRIPTS_SCRIPT = os.path.realpath(__file__)
 
 
-def parse_args():
+def build_parser():
     parser = RetiredCheckParser(prog='count_sam_transcripts', description='''for counting transcript abundances after
             aligning reads to transcripts; for multiple mappers, only the best alignment
             for each read is used''')
@@ -89,7 +89,11 @@ def parse_args():
     parser.add_argument('--stranded', action='store_true',
                         help='reads are in their sense orientation, so alignments to the reverse '
                              'complement of a transcript are not used')
-    return cli.parseArgsWithLogging(parser, defaultLevel=logging.INFO)
+    return parser
+
+
+def parse_args():
+    return cli.parseArgsWithLogging(build_parser(), defaultLevel=logging.INFO)
 
 
 def check_args(args):

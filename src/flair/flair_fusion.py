@@ -302,10 +302,12 @@ def make_chimeric_bams(genome, gtf_data, annot_gtf, genome_aligned_bam, output, 
     transcriptchimbam = output + '.transcriptome_aligned.chim.bam'
     genome_prov, transcript_prov = _chimeric_bam_provenances(genome, annot_gtf, genome_aligned_bam,
                                                              min_fragment_size)
-    make_chim = not reuse_file(genomechimbam, genome_prov,
+    # the BAMs are read by region, so one whose index was removed is made again
+    make_chim = not reuse_file(genomechimbam, genome_prov, beside=('.bai',),
                                what="the genome alignment's chimeric reads")
     align_to_transcripts = transcriptome_alignment and not reuse_file(
-        transcriptchimbam, transcript_prov, what='the chimeric alignments to the annotated transcripts')
+        transcriptchimbam, transcript_prov, beside=('.bai',),
+        what='the chimeric alignments to the annotated transcripts')
     transcriptome_reads_fa = work + '.transcriptome_reads.fa'
     transcriptome_reads = None
     if make_chim or transcriptome_alignment:

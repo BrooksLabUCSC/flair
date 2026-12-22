@@ -6,11 +6,13 @@ from flair import FlairInputDataError
 from flair.flair_cli import build_parser
 from flair.flair_transcriptome import parse_filter
 from flair.bed_to_gtf import build_parser as build_bed_to_gtf_parser
+from flair.count_sam_transcripts import build_parser as build_count_sam_transcripts_parser
 from flair.plot_isoform_usage import build_parser as build_plot_isoform_usage_parser
 from flair.cli_retired import (RETIRED_EVERYWHERE, RETIRED_BY_COMMAND, RETIRED_SUBCOMMANDS,
                                check_tables, subcommand_parsers)
 
 PROGRAM_PARSERS = {'bed_to_gtf': build_bed_to_gtf_parser,
+                   'count_sam_transcripts': build_count_sam_transcripts_parser,
                    'plot_isoform_usage': build_plot_isoform_usage_parser}
 
 
@@ -40,7 +42,17 @@ def test_every_retired_subcommand_reports_what_replaced_it(capsys, subcommand):
 
 
 def test_no_retired_name_is_also_a_live_option():
-    check_tables(build_parser())
+    # the programs keyed by prog are checked too: they have tables of their own and
+    # are not subcommands of the flair parser
+    check_tables(build_parser(), programs=[build() for build in PROGRAM_PARSERS.values()])
+
+
+def test_a_short_option_written_with_its_value_is_not_a_retired_name(capsys):
+    # -of is retired, and argparse reads -of as -o f: an output name starting with f
+    # is not the retired name
+    args = build_parser().parse_args(['transcriptome', '-b', 'x.bam', '-g', 'g.fa',
+                                      '--sample_name', 'sample', '-of'])
+    assert args.output == 'f'
 
 
 def test_a_value_given_with_an_equals_sign_is_part_of_the_name(capsys):

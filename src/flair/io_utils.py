@@ -291,9 +291,14 @@ def write_sorted_vcf(path, header, records):
     # in the order the header declares the contigs, which tools reading the file
     # check against it, rather than by name, which puts chr10 before chr2
     order = {line.id: num for num, line in enumerate(header.get_lines('contig'))}
-    with vcfpy.Writer.from_path(out_path, header) as writer:
-        for record in sorted(records, key=lambda rec: (order.get(rec.CHROM, len(order)), rec.CHROM, rec.POS)):
-            writer.write_record(record)
+    # written under a temporary name and installed complete, as every other output
+    # is: a run stopped while writing left a truncated VCF under its final name,
+    # which a reader takes as the whole of it
+    with fileOps.AtomicFileCreate(out_path) as tmp_path:
+        with vcfpy.Writer.from_path(tmp_path, header) as writer:
+            for record in sorted(records, key=lambda rec: (order.get(rec.CHROM, len(order)), rec.CHROM, rec.POS)):
+                writer.write_record(record)
+    # of the installed file: tabix names the index from the file it reads
     if fileOps.isCompressed(out_path):
         pysam.tabix_index(out_path, preset='vcf', force=True)
     return out_path

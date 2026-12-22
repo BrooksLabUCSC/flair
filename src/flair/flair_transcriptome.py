@@ -1922,14 +1922,24 @@ def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, 
 
 TSV_SUFFIXES = ('.isoforms.counts.tsv', '.isoforms.read.map.tsv')
 
+# the joined partition files still have the hash ids of the regions that built them,
+# so they are joined under this prefix and the run's outputs are written from them by
+# fix_iso_labels.  Joined under the output names, a run that stopped between the two
+# left files with hash ids under the names of the run's results, which the next
+# command reads without a word
+JOINED_PREFIX = '.joined'
+
+
 def combine_chunks(args, output, partitions):
-    files_to_combine = ['.isoforms.bed', '.isoforms.fa', '.isoforms.counts.tsv']
+    prefixes = [p.file_prefix for p in partitions]
+    with_hash_ids = ['.isoforms.bed', '.isoforms.fa', '.isoforms.counts.tsv']
     if args.generate_map:
-        files_to_combine.append('.isoforms.read.map.tsv')
+        with_hash_ids.append('.isoforms.read.map.tsv')
+    combine_temp_files_by_suffix(output + JOINED_PREFIX, prefixes, with_hash_ids, headers=TSV_SUFFIXES)
     if args.keep_intermediate:
-        files_to_combine.extend(['.firstpass.reallyunfiltered.bed', '.firstpass.unfiltered.bed', '.firstpass.bed'])
-    combine_temp_files_by_suffix(output, [p.file_prefix for p in partitions], files_to_combine,
-                                 headers=TSV_SUFFIXES)
+        combine_temp_files_by_suffix(output, prefixes,
+                                     ['.firstpass.reallyunfiltered.bed', '.firstpass.unfiltered.bed',
+                                      '.firstpass.bed'], headers=TSV_SUFFIXES)
     # summed rather than joined, so that a reason counted in several regions is one
     # row per region rather than one per partition file
     write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
@@ -1941,14 +1951,18 @@ def combine_chunks(args, output, partitions):
                                      headers=(READ_DISCARDS_SUFFIX,), compress=True)
 
 def get_new_ids(output):
+    """the run's isoform BED, written from the joined one with an id per isoform, gene
+    and protein in place of the hashes, and the map from hash to isoform id for the
+    other files"""
+    joined = output + JOINED_PREFIX + '.isoforms.bed'
     iso_hash_to_id, gene_hash_to_id, aaseq_to_id = {}, {}, {}
     iso_count, gene_count, aaseq_count = 1, 1, 1
-    with open_sorted_bed(compressed_path(output + '.isoforms.newids.bed')) as fh:
-        for bed_rec in BedReader(output + '.isoforms.bed', bedClass=FlairBed):
+    with open_sorted_bed(compressed_path(output + '.isoforms.bed')) as fh:
+        for bed_rec in BedReader(joined, bedClass=FlairBed):
             if bed_rec.name in iso_hash_to_id:
                 # one id on two isoforms, which the counts matrix and the read map
                 # would contain as one; the names are hashes of the exons (store_by_name)
-                raise FlairError(f'two isoforms of {output}.isoforms.bed have the name {bed_rec.name}, '
+                raise FlairError(f'two isoforms of {joined} have the name {bed_rec.name}, '
                                  f'the second at {bed_rec.chrom}:{bed_rec.chromStart}-{bed_rec.chromEnd}; '
                                  'report it at https://github.com/BrooksLabUCSC/flair/issues with this message')
             iso_hash_to_id[bed_rec.name] = f'FLT{iso_count:08d}'
@@ -1993,31 +2007,22 @@ def fix_ids_fa_file(iso_hash_to_id, oldfile, newfile):
             if last:
                 fh.write(line)
 
-def rename_ids_into_place(iso_hash_to_id, joined, final):
-    "rewrite the ids of a joined partition file into its final, maybe compressed, name"
-    fix_ids_txt_file(iso_hash_to_id, joined, final)
-    if final != joined:
-        os.unlink(joined)
-
-def move_into_place(renamed, joined):
-    """Put the file written with the final ids where the joined partition output was.
-    Both names follow the run's compression, so the joined file remains, to be
-    removed here, only when compression gave the final file a different name."""
-    final = compressed_path(joined)
-    os.rename(compressed_path(renamed), final)
-    if final != joined:
-        os.unlink(joined)
-
 def fix_iso_labels(output, generate_map):
+    """The run's isoforms, sequences, counts and read map, written from the joined
+    partition files with an id per isoform in place of the hash of its exons.  The
+    joined files are removed: each of the run's own is written from them complete."""
+    joined = output + JOINED_PREFIX
     iso_hash_to_id = get_new_ids(output)
-    rename_ids_into_place(iso_hash_to_id, output + '.isoforms.counts.tsv',
-                          compressed_path(output + '.isoforms.counts.tsv'))
-    fix_ids_fa_file(iso_hash_to_id, output + '.isoforms.fa', output + '.isoforms.newids.fa')
-    move_into_place(output + '.isoforms.newids.bed', output + '.isoforms.bed')
-    move_into_place(output + '.isoforms.newids.fa', output + '.isoforms.fa')
+    fix_ids_txt_file(iso_hash_to_id, joined + '.isoforms.counts.tsv',
+                     compressed_path(output + '.isoforms.counts.tsv'))
+    fix_ids_fa_file(iso_hash_to_id, joined + '.isoforms.fa', output + '.isoforms.fa')
+    suffixes = ['.isoforms.bed', '.isoforms.fa', '.isoforms.counts.tsv']
     if generate_map:
-        rename_ids_into_place(iso_hash_to_id, output + '.isoforms.read.map.tsv',
-                              compressed_path(output + '.isoforms.read.map.tsv'))
+        fix_ids_txt_file(iso_hash_to_id, joined + '.isoforms.read.map.tsv',
+                         compressed_path(output + '.isoforms.read.map.tsv'))
+        suffixes.append('.isoforms.read.map.tsv')
+    for suffix in suffixes:
+        os.unlink(joined + suffix)
 
 ####
 # main
