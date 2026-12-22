@@ -103,6 +103,16 @@ def test_a_readthroughs_reads_count_with_its_5_gene_for_starts_and_its_3_gene_fo
     assert chain_genes[('+', readthrough.juncs)] == ('A', 'B')
 
 
+def test_both_fragment_chains_of_a_gene_are_counted():
+    # transcripts of a gene that do not overlap are clustered apart, so one partition
+    # can give the gene a fragment chain per cluster.  Keeping them under the one
+    # empty junction key by assignment reported the last of them alone
+    near = ReadChain(('G',), (), '+', [ReadEnds(100, 200)], 'first')
+    far = ReadChain(('G',), (), '+', [ReadEnds(5000, 5100), ReadEnds(5001, 5102)], 'first')
+    views, _, _, _ = group_chains('chr1', ['s1'], [[near, far]], {})
+    assert views['five'] == [{'G': {(): [ReadEnds(100, 200), ReadEnds(5000, 5100), ReadEnds(5001, 5102)]}}]
+
+
 def test_a_gene_nested_in_anothers_intron_is_a_cluster_of_its_own():
     outer = ReadChain(('O',), ((1000, 5000),), '+', [ReadEnds(900, 5100)])
     nested = ReadChain(('N',), ((2000, 2100), (2200, 2300)), '+', [ReadEnds(1900, 2400)])

@@ -135,14 +135,15 @@ def add_subparser(subparsers):
 
 
 # what a run writes, so that an input that is one of them is rejected before the run
-# starts (precheck).  The bigBed and the two chimeric reads bams are the ones that do
-# not take the compression suffix
+# starts (precheck)
 OUTPUT_TEXT_SUFFIXES = ('.fusions.isoforms.bed', '.fusions.isoforms.gtf', '.fusions.isoforms.fa',
                         '.fusions.isoforms.counts.tsv', '.fusions.isoforms.read.map.tsv',
-                        '.fusions.aaseq.tsv', '.fusions.tsv', '.fusions.prelim.bed',
+                        '.fusions.aaseq.tsv', '.fusions.tsv',
                         READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
+# the files written under their plain names, whatever --compress: the preliminary
+# fusions are a text file among them, written and read by name beside the output
 OUTPUT_BINARY_SUFFIXES = ('.fusions.isoforms.bb', '.genome_aligned.chim.bam',
-                          '.transcriptome_aligned.chim.bam')
+                          '.transcriptome_aligned.chim.bam', '.fusions.prelim.bed')
 
 
 def fusion_cmd(args):
@@ -203,15 +204,21 @@ CANONICAL_MOTIFS = {"GT/AG", "GC/AG", "AT/AC"}
 NONCANONICAL_MIN_SHARE = 0.5
 
 
+def _breakpoints_within(fusiontobp, chrom, start, end):
+    "the breakpoints of a fusion contig that lie strictly inside an interval on it"
+    return [bp for bp in fusiontobp.get(chrom, ()) if start < bp < end]
+
+
 def count_breakpoint_reads(bam, fusiontobp):
-    """fusion contig -> the number of reads aligned across its breakpoint"""
-    crossing = {f: 0 for f in fusiontobp}
+    """(fusion contig, breakpoint) -> the number of reads aligned across that
+    breakpoint.  A fusion of three genes has two of them, and a read can cross
+    either or both"""
+    crossing = {(contig, bp): 0 for contig, bps in fusiontobp.items() for bp in bps}
     with pysam.AlignmentFile(bam, 'rb') as aligns:
         for a in aligns:
             if a.is_mapped and not a.is_secondary and not a.is_supplementary:
-                breakpoint = fusiontobp.get(a.reference_name)
-                if breakpoint is not None and a.reference_start < breakpoint < a.reference_end:
-                    crossing[a.reference_name] += 1
+                for bp in _breakpoints_within(fusiontobp, a.reference_name, a.reference_start, a.reference_end):
+                    crossing[(a.reference_name, bp)] += 1
     return crossing
 
 
@@ -230,15 +237,23 @@ def select_junctions(junctions, fusiontobp, crossing):
         # for synthetic alignment, all junctions should be '+'
         if bed.name.split('_')[-1] in CANONICAL_MOTIFS and bed.strand == '+':
             good_sj.append(bed.toRow())
-            breakpoint = fusiontobp.get(bed.chrom)
-            if breakpoint is not None and bed.chromStart < breakpoint < bed.chromEnd:
-                has_canonical_bp.add(bed.chrom)
+            has_canonical_bp.update((bed.chrom, bp) for bp in
+                                    _breakpoints_within(fusiontobp, bed.chrom, bed.chromStart, bed.chromEnd))
     for bed in junctions:
-        breakpoint = fusiontobp.get(bed.chrom)
-        if breakpoint is not None and bed.chrom not in has_canonical_bp and bed.chromStart < breakpoint < bed.chromEnd \
-                and bed.score >= NONCANONICAL_MIN_SHARE * crossing.get(bed.chrom, 0):
+        if _supports_a_breakpoint(bed, fusiontobp, has_canonical_bp, crossing):
             good_sj.append(bed.toRow())
     return good_sj
+
+
+def _supports_a_breakpoint(bed, fusiontobp, has_canonical_bp, crossing):
+    """is this junction the support of a breakpoint no canonical junction crosses:
+    NONCANONICAL_MIN_SHARE of the reads crossing that breakpoint.  A junction
+    crossing two breakpoints of a three gene fusion is written once"""
+    for bp in _breakpoints_within(fusiontobp, bed.chrom, bed.chromStart, bed.chromEnd):
+        if ((bed.chrom, bp) not in has_canonical_bp
+                and bed.score >= NONCANONICAL_MIN_SHARE * crossing.get((bed.chrom, bp), 0)):
+            return True
+    return False
 
 
 Annotation = namedtuple('Annotation', ['genetoinfo', 'genetoname', 'chrom_to_gene_pos', 'gene_to_all_exons',
@@ -497,9 +512,11 @@ def write_synthetic_junctions(work):
                  f'{work}.synthetic_aligned.bam')
         run_program([ipcmd])
 
+    # a fusion of three genes has a row per breakpoint on one contig: keeping one
+    # position per contig left the junction across the first breakpoint unreported
     fusiontobp = {}
     for bed in BedReader(f'{work}.synthetic_breakpoint_loc.bed', numStdCols=3):
-        fusiontobp[bed.chrom] = bed.chromStart
+        fusiontobp.setdefault(bed.chrom, []).append(bed.chromStart)
 
     crossing = count_breakpoint_reads(f'{work}.synthetic_aligned.bam', fusiontobp)
     # rawScores: the score is intron-prospector's read count, kept as it is rather

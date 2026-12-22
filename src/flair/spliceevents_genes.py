@@ -16,14 +16,17 @@ from flair.spliceevents_tables import EventTables, is_expressed
 
 
 class ReadCoverage:
-    """The reads of a strand of a region, per sample, by their spans rounded to 10
-    bases, for the reads covering an event's locus, whatever their gene"""
+    """The reads of a strand of a region, per sample, by their spans, for the reads
+    covering an event's locus, whatever their gene.  Reads sharing a span are one
+    entry of the index, which is what rounding the spans to 10 bases was for: rounded,
+    a read reaching a few bases past a locus rounded inside it and was left out of the
+    locus total while its junction kept it in the event's, which is a PSI above 1."""
     def __init__(self):
         self.spans = {}
         self.index = None
 
     def add(self, start, end, sample):
-        add_reads(self.spans, (round(start, -1), round(end, -1)), sample, 1)
+        add_reads(self.spans, (start, end), sample, 1)
 
     def covering(self, ref):
         "reads per sample whose spans contain ref, (start, end)"
@@ -99,8 +102,13 @@ def _chain_views(sample_chains, chain_genes, cluster_of, key_strand):
         by = {'cluster': {}, 'five': {}, 'three': {}}
         for chain in chains:
             if chain.fragment:
+                # every fragment chain of a gene and kind is under the one empty
+                # junction key, so they are added together: a gene whose transcripts
+                # fall in two clusters of a partition gives one chain per cluster,
+                # and an assignment here reported the last of them alone
                 gene = chain.genes[0]
-                by['five' if chain.fragment == 'first' else 'three'].setdefault(gene, {})[()] = chain.ends
+                ends = by['five' if chain.fragment == 'first' else 'three'].setdefault(gene, {})
+                ends.setdefault((), []).extend(chain.ends)
                 key_strand[gene] = chain.strand
             else:
                 key = (chain.strand, chain.juncs)

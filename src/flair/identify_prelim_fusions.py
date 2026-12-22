@@ -123,9 +123,15 @@ def getCorrectGene(chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, chrom, r
         found_genes = []
         for j in intron_blocks:
             if j in juncs_to_gene[chrom]:
-                found_genes.extend(list(juncs_to_gene[chrom][j]))
+                found_genes.extend(juncs_to_gene[chrom][j])
         if len(found_genes) > 0:
-            my_gene = Counter(found_genes).most_common()[0][0]
+            # the genes of a junction are a set, and most_common broke a tie by the
+            # order it was iterated in, which per-process string hashing makes a
+            # different gene from one run to the next.  The gene id breaks it, so a
+            # piece whose junctions are in a gene and in a readthrough of the same
+            # length is the same gene's in every run
+            counts = Counter(found_genes)
+            my_gene = min(counts, key=lambda gene: (-counts[gene], gene))
         else:
             # a gene on the piece's strand that its aligned blocks overlap the exons of
             # by the most bases.  A piece in a gene's introns, or spliced across its exons
@@ -715,7 +721,10 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
     gene_to_partners = fusion_partners(supported, annot.gene_to_paralogs)
     fusion_to_info = {}
     called = 0
-    for fusion_genes in supported:
+    # in gene order, not the order a set of gene tuples is iterated in: the rows of
+    # the preliminary BED, the contigs of the synthetic genome and the transcript ids
+    # of its annotation follow it, and differed between runs of the same data
+    for fusion_genes in sorted(supported, key=lambda genes: tuple(str(g) for g in genes)):
         fusion_name = '__'.join(str(g) for g in fusion_genes)
         chroms = [annot.genetoinfo[g][0] if g in annot.genetoinfo else g.split(':')[0] for g in fusion_genes]
         if identify_fusion_problems(fusion_genes, gene_to_partners, max_partners, annot.genetoname,

@@ -29,11 +29,15 @@ def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junctio
     intermediates are written in work_dir, removed after"""
     os.makedirs(work_dir, exist_ok=True)
     temp_prefix = osp.join(work_dir, 'reads')
-    # the reads as samtools fasta writes them: primary alignments, in the read's own orientation
+    # the reads as samtools fasta writes them: primary alignments, in the read's own
+    # orientation.  A placed record with no SEQ has none to align to the transcripts,
+    # and get_forward_sequence gives None, which was written as the literal None;
+    # its junctions are corrected from its alignment either way
     with pysam.AlignmentFile(bamfile_name, 'rb') as bam, open(temp_prefix + '.reads.fasta', 'w') as out:
         for read in fetch_reads(bam, region.name, region.start, region.end, windows):
-            if not (read.is_secondary or read.is_supplementary):
-                out.write(f'>{read.query_name}\n{read.get_forward_sequence()}\n')
+            sequence = None if (read.is_secondary or read.is_supplementary) else read.get_forward_sequence()
+            if sequence is not None:
+                out.write(f'>{read.query_name}\n{sequence}\n')
     sj_to_ends = {}
     try:
         with pysam.AlignmentFile(bamfile_name, 'rb') as bam_file:

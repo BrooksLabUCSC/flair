@@ -196,16 +196,28 @@ def convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts, locusboun
         bedinfo.append((genomicchr, chromStart, chromEnd, locusdir, thickStart, thickEnd, blocks))
     return genomicbounds, bedinfo
 
+def _pieces_too_close(first, second, min_dist):
+    """Are two pieces of a fusion, in fusion order, a readthrough: on one chromosome
+    and strand, the later one starting less than min_dist past the earlier one in
+    transcript direction.  A piece joined back into the earlier one, as MYO6--SENP6
+    in MCF7, gives a gap of 0 or less and is kept (test_fusion_readthrough)."""
+    if (first[0] != second[0]) or (first[3] != second[3]):  # chrom and strand are same
+        return False
+    if first[3] == '+':
+        gap = second[1] - first[2]
+    else:
+        # bounds are start < end on either strand: on -, the gap runs from the
+        # downstream piece's end up to the upstream piece's start
+        gap = first[1] - second[2]
+    return 0 < gap < min_dist
+
+
 def check_too_close(numloci, genomicbounds, min_dist):
-    for i in range(numloci - 1):
-        if genomicbounds[i][0] == genomicbounds[i + 1][0] and genomicbounds[i][3] == genomicbounds[i + 1][3]:  # chrom and strand are same
-            if genomicbounds[i][3] == '+' and 0 < genomicbounds[i + 1][1] - genomicbounds[i][2] < min_dist:
-                return True
-            # bounds are start < end on either strand: on -, the gap runs from the
-            # downstream piece's end up to the upstream piece's start
-            elif genomicbounds[i][3] == '-' and 0 < genomicbounds[i][1] - genomicbounds[i + 1][2] < min_dist:
-                return True
-    return False
+    """Is any pair of a fusion's pieces a readthrough (_pieces_too_close).  Every
+    pair, not consecutive ones alone: the first and last loci of a fusion of three
+    genes are the readthrough where its middle gene is on another chromosome."""
+    return any(_pieces_too_close(genomicbounds[i], genomicbounds[j], min_dist)
+               for i in range(numloci - 1) for j in range(i + 1, numloci))
 
 def get_gene_id(gene_og_to_new, gene_og, curr_gene_count):
     if gene_og not in gene_og_to_new:

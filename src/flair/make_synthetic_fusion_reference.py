@@ -1,4 +1,5 @@
 import argparse
+from dataclasses import dataclass
 from flair import FlairInputDataError
 from flair.io_utils import GenomeFasta
 from flair.isoform_data import get_reverse_complement
@@ -11,9 +12,23 @@ from flair.pycbio.sys import fileOps
 # and the breakpoint positions between the loci.
 
 
+@dataclass
+class FusionGene:
+    """A fusion gene's extent over every locus it is in, and over its transcripts
+    (read_transcripts).  The bounds are genomic and in genomic order whatever the
+    gene's strand: a locus of a minus strand gene is reversed, not its gene."""
+    chrom: str
+    start: int
+    end: int
+    strand: str
+
+    def extend(self, start, end):
+        self.start, self.end = min(self.start, start), max(self.end, end)
+
+
 def read_breakpoints(chimbp):
     """From the preliminary fusions bed: fusion -> its loci (gene, chrom, 5' bound, 3' bound)
-    in order, gene -> [chrom, start, end, strand] over all its loci, and gene -> an empty
+    in order, gene -> its FusionGene over all its loci, and gene -> an empty
     transcript dict"""
     allBP, fgenes, transcripts = {}, {}, {}
     # ['fusionName', 'geneName', 'orderInFusion', 'geneChr', 'breakpointCoord', 'outerEdgeCoord', 'readSupport']
@@ -28,10 +43,9 @@ def read_breakpoints(chimbp):
             allBP.setdefault(fusion, []).append((gene, chrom, end, start))
         transcripts.setdefault(gene, {})
         if gene not in fgenes:
-            fgenes[gene] = [chrom, start, end, strand]
+            fgenes[gene] = FusionGene(chrom, start, end, strand)
         else:
-            fgenes[gene][1] = min(start, fgenes[gene][1])
-            fgenes[gene][2] = max(end, fgenes[gene][2])
+            fgenes[gene].extend(start, end)
     return allBP, fgenes, transcripts
 
 
@@ -57,11 +71,8 @@ def read_transcripts(gtf_data, fgenes, transcripts, chrom_sizes):
         genename = transcript.gene_id
         if genename in fgenes:
             # the 500 base padding is contained in the sequence; a gene near either end has less room than that
-            fgenes[genename] = (transcript.chrom,
-                                min([max(0, transcript.start - 500), fgenes[genename][1]]),
-                                max([min(chrom_sizes.get(transcript.chrom), transcript.end + 500),
-                                     fgenes[genename][2]]),
-                                transcript.strand)
+            fgenes[genename].extend(max(0, transcript.start - 500),
+                                    min(chrom_sizes.get(transcript.chrom), transcript.end + 500))
             features = [(exon.start, exon.end, 'exon') for exon in transcript.exons]
             if transcript.start_codon is not None:
                 features.append((transcript.start_codon.start, transcript.start_codon.end, 'start_codon'))
@@ -75,17 +86,17 @@ def read_transcripts(gtf_data, fgenes, transcripts, chrom_sizes):
 def locus_bounds(order, numloci, gene, leftbound, rightbound, fgenes, chrom_size):
     """A locus's 5' and 3' bounds on its chromosome, the 5' gene's taken to the gene's 5'
     end and the 3' gene's to its 3' end"""
-    # the breakpoint BED is padded by 1000 and clamped only at the low end, so a
-    # bound can run past the chromosome.  genome.fetch then returns a short
-    # sequence while startLoc advances by the nominal distance, which shifts every
-    # later locus and the breakpoint offsets against the FASTA actually written
-    leftbound = max(0, min(leftbound, chrom_size))
-    rightbound = max(0, min(rightbound, chrom_size))
     if order == 0:  # 5' gene, correct end to 5' end of gene
-        leftbound = fgenes[gene][1] if leftbound < rightbound else fgenes[gene][2]
+        leftbound = fgenes[gene].start if leftbound < rightbound else fgenes[gene].end
     elif order == numloci - 1:
-        rightbound = fgenes[gene][2] if leftbound < rightbound else fgenes[gene][1]
-    return leftbound, rightbound
+        rightbound = fgenes[gene].end if leftbound < rightbound else fgenes[gene].start
+    # the breakpoint BED is padded by 1000 and clamped only at the low end, and a
+    # gene's extent is taken over those bounds, so either can run past the
+    # chromosome.  genome.fetch then returns a short sequence while the locus is
+    # taken to be the nominal length, which shifts every later locus and every
+    # breakpoint against the FASTA written.  Clamped after the gene's own end is
+    # taken, which is where the bound past the chromosome came back in
+    return max(0, min(leftbound, chrom_size)), max(0, min(rightbound, chrom_size))
 
 
 def synthetic_exons(exons, order, leftbound, rightbound, startLoc):
@@ -119,7 +130,9 @@ def build_fusion(loci, fgenes, transcripts, genome, chrom_sizes):
         allisochunks.append({tname: synthetic_exons(exons, order, leftbound, rightbound, startLoc)
                              for tname, exons in transcripts[gene].items()})
         allstartloc.append(startLoc)
-        startLoc = startLoc + abs(rightbound - leftbound)
+        # the sequence written, not the nominal span, so the breakpoint offsets state
+        # where the loci are in the contig whatever the genome returned
+        startLoc = startLoc + len(sequence[-1])
     return labels, sequence, allstartloc, allisochunks
 
 

@@ -31,8 +31,11 @@ def _event_positions(event):
 
 def gene_junction_span(juncs):
     """The span of a gene's junctions, its annotated ones, or a novel gene's of its
-    reads, from the first one's start to the last one's end"""
-    return (min(j[0] for j in juncs), max(j[1] for j in juncs))
+    reads, from the first one's start to the last one's end.  None where the gene has
+    none: an annotation of one exon whose reads in the region are all unspliced
+    fragments, which --annot_basic can name as the terminal exons of a gene the -f
+    GTF has as single-exon"""
+    return (min(j[0] for j in juncs), max(j[1] for j in juncs)) if juncs else None
 
 
 def event_in_regions(event, regions, gene_span):
@@ -44,9 +47,11 @@ def event_in_regions(event, regions, gene_span):
     spliced, so nearly all have a junction in the region and were fetched.  The
     gene's first and last exons may run past the region.  No read crosses a
     partition, so an event is found by the one partition containing its reads"""
-    if event.eventtype in GENE_WIDE_EVENTS:
+    if event.eventtype in GENE_WIDE_EVENTS and gene_span is not None:
         low, high = gene_span
     else:
+        # a gene with no junctions has no span of them: the event's own positions
+        # bound it, as for an event that is not of the whole gene
         positions = _event_positions(event)
         low, high = min(positions), max(positions)
     return any(region.name == event.chrom and region.start <= low and high <= region.end for region in regions)

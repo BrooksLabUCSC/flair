@@ -34,3 +34,14 @@ def test_backward_junction_is_kept():
 def test_different_strand_or_chromosome_is_kept():
     assert not check_too_close(2, [('chr1', 1000, 2000, '+'), ('chr1', 5000, 6000, '-')], MIN_DIST)
     assert not check_too_close(2, [('chr1', 1000, 2000, '+'), ('chr2', 5000, 6000, '+')], MIN_DIST)
+
+
+def test_every_pair_of_a_three_gene_fusion_is_compared():
+    # the readthrough is between the first and last loci, the middle one being on
+    # another chromosome: consecutive pairs alone did not compare them
+    bounds = [('chr14', 37564218, 37579204, '+'), ('chr3', 1000, 2000, '+'),
+              ('chr14', 37595576, 37596008, '+')]
+    assert check_too_close(3, bounds, MIN_DIST)
+    far = [('chr14', 37564218, 37579204, '+'), ('chr3', 1000, 2000, '+'),
+           ('chr14', 38595576, 38596008, '+')]
+    assert not check_too_close(3, far, MIN_DIST)
