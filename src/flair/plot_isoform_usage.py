@@ -25,13 +25,15 @@ def build_parser():
     parser.add_argument('counts_matrix', type=str, action='store',
                         help='isoform counts')
     parser.add_argument('gene_name', type=str, action='store',
-                        help='''name of gene, must correspond with the gene names in the
-    isoform and counts matrix files''')
+                        help='the gene to plot, as the gene_id column of the counts matrix names '
+                             'it. The isoform BED is searched by isoform name, not by gene, so it '
+                             'need not name the gene at all')
     parser.add_argument('-o', '--output', type=str,
                         help='prefix used for output files (default: the gene name)')
     parser.add_argument('--min_reads', type=int, default=6,
-                        help='minimum number of total supporting reads for an isoform to be plotted '
-                             '(default: %(default)s)')
+                        help='an isoform is plotted on its own when some sample has at least this '
+                             'many of its reads; one below it in every sample goes into the gray '
+                             'minor-isoform bar (default: %(default)s)')
     parser.add_argument('--palette',
                         help='a palette file, to plot more than 7 isoforms at once or to change the '
                              'colors used: a line of one hex color for each isoform')
@@ -272,7 +274,7 @@ def _plot_isoform_structures(args, keepiso, prefix):
     plt.figure()
     panel = plt.axes([0.005, 0.015, .99, 0.97], frameon=True)  # annotation
     isoforms, lower, upper, strand, names = parse_bed(args.isoforms, keepiso)
-    # productivity is empty in a BED not run through predictProductivity
+    # productivity is empty in a BED whose productivity column was never filled in
     isoforms = sorted(isoforms, key=lambda x: x[3] or '', reverse=True)
     packed = pack(isoforms, rev=False, tosort=False)
     plot_blocks(packed, panel, names, upper, lower, strand, l=1)

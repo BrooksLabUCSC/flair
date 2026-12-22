@@ -856,8 +856,9 @@ def quantify(*, manifest, genome, isoform_bed, output, threads,
             if total == 0:
                 logging.warning(f'sample {sample} has no reads counted for any isoform; its CPM are 0')
         report_result_count('read counted', sum(totals), plural_what='reads counted',
-                            remedy='check that the reads are aligned to the genome given and that the isoforms '
-                            'are of the same assembly, or raise --quality')
+                            remedy='check that the reads are aligned to the genome given and that the '
+                            'isoforms are of the same assembly, and read <output>.read_usage.tsv for '
+                            'what became of the reads')
         report_reads_used(sum(totals), 'counted for an isoform',
                           'read over the isoforms', 'reads over the isoforms')
         write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),

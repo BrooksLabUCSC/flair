@@ -78,8 +78,9 @@ def add_subparser(subparsers):
                              'similar ends and their read support\n'
                              '- above 1: each group of similar ends gives an isoform of its own, when the '
                              'group passes --frac_support and --min_reads on its own, so ends are more '
-                             'precise and the support of a group that fails them is dropped.  Any value '
-                             'above 1 gives the same result\n'
+                             'precise and the support of a group that fails them is dropped.  Where no '
+                             'group passes, the group with the longest ends is kept, so the chain still '
+                             'gives one isoform.  Any value above 1 gives the same result\n'
                              '(default: %(default)s)')
     parser.add_argument('--min_reads', type=int, default=3,
                         help='min reads from all samples to call isoform; taken from read_support, column 16 of the '

@@ -29,7 +29,9 @@ All commands
    * - ``--genomealignedbam``, ``--conditionA`` and other run-together or camelCase
        names
      - ``--genome_aligned_bam``, ``--condition_a``
-     - Option names are snake_case.  Each one is listed under its command below.
+     - Option names are snake_case, except the four logging options two rows below,
+       which come from the logging library and keep its hyphens.  Each one is listed
+       under its command below.
    * -
      - ``-z``, ``--compress``
      - gzips the text files a run writes, adding ``.gz`` to their names, and bgzips
@@ -46,6 +48,15 @@ All commands
    * - ``--quiet``
      - ``--log-level``, ``--log-stderr``, ``--log-conf``, ``--log-debug``
      - Logging is set by these global options.
+   * -
+     - ``<output>.read_usage.tsv``
+     - Every subcommand writes what became of what it was given, ``flair diffsplice``
+       only when it tests.  See :ref:`read-usage-label`.
+   * -
+     - ``--read_discards``
+     - ``flair transcriptome``, ``flair quantify``, ``flair spliceevents`` and
+       ``flair fusion`` also write ``<output>.read_discards.tsv``, a row per read
+       that went no further.
 
 Commands replaced or removed
 ----------------------------
@@ -70,6 +81,11 @@ Commands replaced or removed
      - Allele calling from reads is replaced by haplotyping with an upstream tool,
        such as WhatsHap, whose haplotagged reads ``flair isoalleles`` takes.  See
        :ref:`isoalleles-label`.
+   * -
+     - ``flair spliceevents``
+     - New in 3.1: it calls alternative splicing events from the corrected reads of
+       one or more samples and reports the PSI of each.  3.0 had no such command.
+       See :ref:`spliceevents-label`.
 
 ``flair transcriptome`` and ``flair fusion`` take a BAM of all the reads aligned to
 the genome:
@@ -175,7 +191,9 @@ flair transcriptome
        of reads and transcripts that overlap it.
    * -
      - ``--temp_dir``
-     - ``--keep_intermediate`` now requires it.
+     - The run's own directory, which ``--keep_intermediate`` keeps, is made in it
+       rather than beside the output.  Without it the directory is made in
+       ``$TMPDIR``.
    * -
      - ``--generate_map``, ``--fusion_breakpoints``, ``--subset_backup_support``
      -
@@ -452,6 +470,38 @@ flair diffsplice
      - An event type that called nothing, or whose events DRIMSeq found nothing
        significant in, leaves a file of only its header.
 
+flair isoalleles
+----------------
+
+``flair isoalleles`` replaces ``flair variants``, whose five options map as below.
+It takes reads already haplotagged by a phasing tool rather than calling alleles
+itself, so the rest of its options are new; see :ref:`isoalleles-label`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 30 40
+
+   * - 3.0
+     - 3.1
+     - Comment
+   * - ``-m``, ``--manifest``
+     - removed
+     - One sample a run: its reads are ``--bam``, its read map ``--read_map`` and its
+       name ``--sample_name``.
+   * - ``-i``, ``--isoforms``
+     - removed
+     - The transcript FASTA is not read; the isoforms are the BED.
+   * - ``-b``, ``--bedisoforms``
+     - ``--isoform_bed``
+     - A FLAIR isoform BED, as ``flair transcriptome`` writes it.
+   * - ``-o``, ``--output_prefix``
+     - ``-o``, ``--output``
+     - A file name base, as in every other subcommand.
+   * - ``-f``, ``--gtf``
+     - removed
+     - No annotation is read: the variants come from ``--phased_vcf`` and the
+       germline and somatic options.
+
 Standalone programs
 -------------------
 
@@ -495,10 +545,11 @@ Standalone programs
        ``--junction_bed``, or use STAR's ``SJ.out.tab`` with ``--junction_star``.
    * - ``bed_to_gtf --dontuseCDS``
      - ``bed_to_gtf --no_cds``
-     - ``--add_reference_transcript_id`` is removed, and ``--is_flair_bed`` turns the
-       extra BED columns into GTF attributes.  A BED not from FLAIR is rejected
-       unless given ``--force``, which uses each name as its gene id too: names are
-       no longer split into a transcript and gene at an underscore.  A thick range
+     - ``--add_reference_transcript_id`` is removed.  ``--is_flair_bed`` reads a FLAIR
+       BED's gene column and turns its extra columns into GTF attributes; without it
+       every BED is rejected unless given ``--force``, which uses each name as its
+       gene id too: names are no longer split into a transcript and gene at an
+       underscore.  A thick range
        is a coding region whenever ``thickStart`` is below ``thickEnd``, as the BED
        convention has it, so a transcript with no UTR keeps its CDS.  FLAIR before
        3.1 wrote a thick range covering the whole transcript for a transcript with

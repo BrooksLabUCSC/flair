@@ -5,8 +5,8 @@ Columns, in order:
   the columns of the input BED, unchanged.  That is twelve for a plain BED and
   twenty five for a FLAIR BED, so the width is taken from the input rather than
   fixed here
-  retains_intron   1 when another isoform has an exon where this one has an
-                   intron, 0 otherwise
+  retains_intron   1 when this isoform has an exon spanning an intron of another
+                   isoform of the locus, 0 otherwise
 
 Coordinates are zero based and half open, as they come from a BED.
 

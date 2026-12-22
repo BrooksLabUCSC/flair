@@ -21,8 +21,8 @@ options:
                         --sample_name. The chimeric reads bams
                         OUTPUT.genome_aligned.chim.bam and
                         OUTPUT.transcriptome_aligned.chim.bam from an earlier
-                        run with this -o are reused, whatever -b and
-                        --min_fragment_size are
+                        run with this -o are reused when that run was given
+                        the same -b, -g, -f and --min_fragment_size
   -t, --threads THREADS
                         number of threads for minimap2 and for flair
                         transcriptome on the synthetic fusion genome (default:
@@ -128,9 +128,10 @@ required named arguments:
                         finds partner pieces the genome alignment leaves
                         clipped. The chimeric reads taken from it are kept as
                         OUTPUT.genome_aligned.chim.bam and
-                        OUTPUT.transcriptome_aligned.chim.bam, and reused if
-                        they exist: with a different bam, use a new -o or
-                        remove them first
+                        OUTPUT.transcriptome_aligned.chim.bam, which a later
+                        run with this -o reuses when they were made from the
+                        same bam, genome, annotation and --min_fragment_size,
+                        and makes again otherwise
   --sample_name SAMPLE_NAME
                         name of the sample, written as metadata in the output
                         files

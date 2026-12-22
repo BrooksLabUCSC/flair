@@ -21,7 +21,7 @@
 
 .. option:: --condition_a CONDITION_A
 
-   the reference condition, as named in the counts matrix columns; fold changes are reported for --condition_b relative to this. With neither this nor --condition_b given, the two conditions are taken in sorted order
+   the reference condition, as named in the sample info; fold changes are reported for --condition_b relative to this. The matrix must name exactly two conditions, so this selects which of them is the reference, not which pair of several to compare. With neither this nor --condition_b given, the two conditions are taken in sorted order
 
 .. option:: --condition_b CONDITION_B
 

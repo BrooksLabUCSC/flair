@@ -999,6 +999,11 @@
     stabilizing transformation that failed, usually too few genes, stopped the run
     after the gene tables were written and before the isoform ones, which were never
     written; it now warns and writes the QC plots it has.
+  * `flair fusion` rejects a fusion whose locus is on a UCSC unplaced, unlocalized or
+    alt sequence, `chrUn_GL000195v1`, `chr1_KI270706v1_random` or
+    `chr6_GL000251v2_alt`, as it already rejected those named the RefSeq and Ensembl
+    way.  Every name starting with `chr` passed, so the analysis-set genome the
+    documentation recommends, which uses exactly those names, called fusions on them.
   * `flair diffsplice` counts events rather than table rows.  Each event has a row for
     each of its two sides, so the events called of each type, the events reported with
     differential usage, and the read usage table were all doubled.

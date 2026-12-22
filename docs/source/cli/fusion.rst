@@ -20,7 +20,7 @@
 
 .. option:: -o, --output OUTPUT
 
-   output file name base for FLAIR isoforms, defaults to --sample_name. The chimeric reads bams OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam from an earlier run with this -o are reused, whatever -b and --min_fragment_size are
+   output file name base for FLAIR isoforms, defaults to --sample_name. The chimeric reads bams OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam from an earlier run with this -o are reused when that run was given the same -b, -g, -f and --min_fragment_size
 
 .. option:: -t, --threads THREADS
 
@@ -90,7 +90,7 @@
 
 .. option:: -b, --genome_aligned_bam GENOME_ALIGNED_BAM
 
-   BAM file of reads aligned to the genome with minimap2 -ax splice. All reads, not only the chimeric ones: reads are also aligned to annotated transcripts, which finds partner pieces the genome alignment leaves clipped. The chimeric reads taken from it are kept as OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam, and reused if they exist: with a different bam, use a new -o or remove them first
+   BAM file of reads aligned to the genome with minimap2 -ax splice. All reads, not only the chimeric ones: reads are also aligned to annotated transcripts, which finds partner pieces the genome alignment leaves clipped. The chimeric reads taken from it are kept as OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam, which a later run with this -o reuses when they were made from the same bam, genome, annotation and --min_fragment_size, and makes again otherwise
 
 .. option:: --sample_name SAMPLE_NAME
 

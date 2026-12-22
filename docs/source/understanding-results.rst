@@ -8,7 +8,7 @@ the counts of ``flair quantify``.  It also writes a table of what became of the 
 that are not in that output: ``OUTPUT.read_usage.tsv``, where ``OUTPUT`` is the file
 name base given to ``-o``.
 
-Every subcommand writes it.
+Every subcommand writes it; ``flair diffsplice`` only when it tests.
 
 The subcommands that read tables rather than reads count what those tables are of:
 ``flair combine`` the isoforms of each sample, and the reads supporting them, ``flair
@@ -47,10 +47,13 @@ The columns are in :ref:`file-formats-label`.  Reading one stage:
 * a stage that discards isoforms counts both: the isoforms and the reads they
   contained, which the run drops with them.  Above, 5 of the region's 13 candidate
   isoforms were subsets of another, and 6 reads went with them.
-* the first stage counts alignments.  A read has several, and the secondary and
+* the intake stage of ``flair transcriptome``, ``flair spliceevents`` and ``flair
+  quantify`` counts alignments.  A read has several, and the secondary and
   supplementary ones are left out there, so a count of them is not a count of reads
   dropped.  Every stage after it counts reads, each of which reached it as one
-  primary alignment.
+  primary alignment.  ``flair fusion`` starts at ``chimera_intake``, which counts
+  reads, and ``flair combine``, ``flair diffexp`` and ``flair diffsplice`` start by
+  counting isoforms, genes or events.
 * the rows are per region, so a count for the whole run is a sum over the regions,
   and a region with an unexpected count can be run on its own.
 
@@ -93,9 +96,11 @@ run reports, so the detail names its place rather than an id that nothing else h
 option: ``flair transcriptome``, ``flair quantify``, ``flair spliceevents`` and
 ``flair fusion``.
 
-The subcommands that read tables rather than reads do not: what they drop is named
-in their own outputs, such as the variants of
-``<output>.isoalleles.excluded.tsv``.
+The other four do not.  ``flair combine``, ``flair diffexp`` and ``flair diffsplice``
+read tables rather than reads, and what they drop is named in their own outputs.
+``flair isoalleles`` does read a BAM, and counts reads at its ``allele_grouping``
+stage, but names no read: what it leaves out is in its own outputs, such as the
+variants of ``<output>.isoalleles.excluded.tsv``.
 
 To find one read::
 
@@ -128,6 +133,12 @@ The reasons
 
 flair transcriptome and flair spliceevents
 ------------------------------------------
+
+``flair spliceevents`` reads and corrects reads as ``flair transcriptome`` does, so
+it has the ``intake``, ``correction`` and ``grouping`` stages and their reasons.  It
+builds no isoforms, so the ``candidate_isoforms``, ``realignment``,
+``isoform_filtering``, ``backup_subsets`` and ``final_support`` stages below, and the
+reasons under them, are ``flair transcriptome`` alone.
 
 .. list-table::
    :header-rows: 1
@@ -245,8 +256,11 @@ by neither stage.
      - The reads of the gene pair are fewer than ``--min_support``.
    * - ``too_many_partners``
      - fusion_grouping
-     - A gene of the fusion is in more than ``--max_partners`` fusions, or the two
-       genes are paralogs, so the pieces are as likely a misalignment.
+     - The fusion is as likely a misalignment, for any of: a gene of it is in more
+       than ``--max_partners`` fusions in the same role, a gene appears in it twice,
+       its genes are paralogs or share a name, one of them is an immunoglobulin gene
+       (``IGK``, ``IGH``, ``IGL``, ``IGF``), or one of its loci is not on a nuclear
+       chromosome.
    * - ``no_fusion_called``
      - fusion_grouping
      - The reads of the pair gave no breakpoint, such as when none of them reaches
@@ -267,9 +281,11 @@ flair combine
      - A single-exon isoform, where ``--remove_single_exon`` was given.
    * - ``support_below_threshold``
      - combining
-     - The isoform's reads are fewer than ``--min_reads``, or its share of its gene's
-       reads is below ``--frac_support``, in every sample it is in.  With
-       ``--max_ends`` above 1 the test is of each group of similar ends on its own.
+     - The isoform's reads, summed over the samples it is in, are fewer than
+       ``--min_reads``, or its share of its gene's reads is below ``--frac_support``
+       in every one of them.  With ``--max_ends`` above 1 each group of similar ends
+       is then tested on its own, except that the group with the longest ends is kept
+       when no group passes.
 
 flair isoalleles
 ----------------
@@ -326,6 +342,10 @@ flair quantify
    * - Reason
      - Stage
      - What it is, and what changes it
+   * - ``secondary_alignment``, ``supplementary_alignment``
+     - batch_intake
+     - Not the read's primary alignment.  ``--keep_supplementary`` keeps the
+       supplementary ones.
    * - ``over_no_isoform``
      - batch_intake
      - The alignment overlaps none of the isoforms given with ``--isoform_bed``.  A
@@ -333,6 +353,10 @@ flair quantify
    * - ``no_sequence``
      - batch_intake
      - The BAM record has no read sequence, so the read cannot be realigned.
+   * - ``in_an_earlier_batch``, ``counted_for_a_fusion``
+     - batch_intake
+     - Not reads dropped: another batch of genes, or the counting of fusions, counts
+       them.
    * - ``no_single_exon_isoform``
      - direct_assignment
      - An unspliced read over no single-exon isoform.  Unspliced reads are never

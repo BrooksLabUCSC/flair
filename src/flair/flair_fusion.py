@@ -51,14 +51,16 @@ def add_subparser(subparsers):
                                'not only the chimeric ones: reads are also aligned to annotated transcripts, which '
                                'finds partner pieces the genome alignment leaves clipped.  The chimeric reads taken '
                                'from it are kept as OUTPUT.genome_aligned.chim.bam and '
-                               'OUTPUT.transcriptome_aligned.chim.bam, and reused if they exist: with a different '
-                               'bam, use a new -o or remove them first')
+                               'OUTPUT.transcriptome_aligned.chim.bam, which a later run with this -o reuses '
+                               'when they were made from the same bam, genome, annotation and '
+                               '--min_fragment_size, and makes again otherwise')
     required.add_argument('--sample_name', required=True,
                           help='name of the sample, written as metadata in the output files')
     parser.add_argument('-o', '--output',
                         help='output file name base for FLAIR isoforms, defaults to --sample_name.  The chimeric '
                              'reads bams OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam '
-                             'from an earlier run with this -o are reused, whatever -b and --min_fragment_size are')
+                             'from an earlier run with this -o are reused when that run was given the same -b, '
+                             '-g, -f and --min_fragment_size')
     parser.add_argument('-t', '--threads', type=int, default=12,
                         help='number of threads for minimap2 and for flair transcriptome on the synthetic '
                              'fusion genome (default: %(default)s)')

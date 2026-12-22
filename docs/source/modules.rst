@@ -115,7 +115,10 @@ basecaller names each read with a UUID, and a PacBio HiFi read is named
 reads are merged in twice, or when a step between the instrument and FLAIR renames or
 renumbers reads.
 
-FLAIR stops with an error naming a repeated id rather than counting two reads as one.
+``flair quantify --generate_map`` stops with an error naming the repeated ids: every
+read of a sample passes through its read map, so that check covers the whole sample.
+Elsewhere a repeat is detected only where both reads fall in one partition or batch,
+so label the reads rather than relying on the check.
 Labelling the reads of a BAM leaves its sort order alone, so only the index is
 remade::
 
@@ -272,11 +275,12 @@ sample.fusions.prelim.bed
     The preliminary fusions' loci, with their reads and distances to a TSS
 sample.genome_aligned.chim.bam, sample.transcriptome_aligned.chim.bam
     The chimeric reads of the genome alignment and of the alignment to annotated
-    transcripts, reused by a later run with the same output name when its reads,
-    genome, annotation and options are those the files were made from, which is
-    recorded in a .provenance.json beside each of them.  A run that was given other
-    reads or other options makes them again, and reports which it reuses and which
-    it makes again
+    transcripts, reused by a later run with the same output name when the inputs it
+    was given are those the file was made from, which is recorded in a
+    .provenance.json beside it: ``-b`` and ``--min_fragment_size`` for the
+    genome-aligned one, and those with ``-g`` and ``-f`` for the transcriptome
+    one.  A run given anything else makes the file again, and reports which it
+    reuses and which it makes again
 
 The intermediate files, the synthetic fusion genome (sample.synthetic_fusion_genome.fa),
 its annotation, the reads aligned to it (sample.synthetic_aligned.bam) and the flair
@@ -351,7 +355,8 @@ on every sample against the combined transcriptome.
  - ``<output>.combined.isoforms.counts.tsv``, each sample's reads for each combined
    isoform, as that sample's transcriptome counted them
  - ``<output>.combined.isoforms.map.tsv`` and ``<output>.combined.genes.map.tsv``,
-   each combined id against the sample ids it came from, ``sample:id``
+   each combined id against the sample ids it came from, ``samples:id`` with the
+   samples comma separated
  - ``<output>.combined.aaseq.tsv``, the proteins, numbered anew; written with ``-f``
 
 Options
@@ -393,8 +398,8 @@ in, not the manifest's directory, so absolute paths are safest.
 
 ``--isoform_bed`` is a FLAIR isoform BED, the 25 columns ``flair transcriptome``,
 ``flair combine`` and ``flair fusion`` write: an isoform's gene id is its 13th column.
-A gene's isoforms must be on one chromosome and strand, and an isoform's name used
-once on a chromosome.  A set from an older ``flair combine`` can have a gene on both
+A gene's isoforms must be on one chromosome and strand, and each isoform's name must
+be unique in the set.  A set from an older ``flair combine`` can have a gene on both
 strands: combine its samples again.  The pieces of a fusion isoform, sharing its name,
 are counted as the fusion.
 
@@ -461,8 +466,11 @@ named ``sample_condition_batch``, is still read by taking the fields back out of
 column name.
 
 The sample info file is found beside the counts matrix, by the matrix's name, so the
-two are moved, renamed and copied together.  A matrix of this FLAIR without its sample
-info file is an error naming the file that is missing.
+two are moved, renamed and copied together.  A matrix without one is read as a matrix
+written before FLAIR 3.1, taking the condition and the batch from each column name,
+and the error naming the missing file is reported only when some column name has no
+underscore.  A sample id containing an underscore is split there, so keep the sample
+info with the matrix.
 
 ``<output>.isoforms.cpm.tsv`` has the counts as counts per million: each count over the
 sample's counted reads, times a million, so each column sums to a million.  A sample
@@ -538,8 +546,9 @@ and then a line per sample column, in the order of the columns:
 
 Without it, the sample columns must be named ``sample_condition_batch``.
 
-With more than two conditions in the matrix, name the two to compare, or split the
-matrix beforehand.
+The matrix must name exactly two conditions: ``--condition_a`` and ``--condition_b``
+select which of them is the reference, not which pair of several to compare.  With
+more than two, cut the matrix and its sample info down to the two to compare.
 
 **Outputs**
 
@@ -600,8 +609,8 @@ Gene A averages 1 read in group s and 2 in group v, and its counts range from 0 
 4.  Gene B varies by as much, from 99 to 104, and is not called differentially
 expressed, because that variation is small beside its counts.
 
-FLAIR does not drop low count genes as long as they are expressed in every sample of
-one group, so a gene of a few reads can be reported as significant.
+FLAIR keeps a gene whose reads, summed over the samples of one group, reach
+``--min_expression``, so a gene of a few reads can be reported as significant.
 
 The results tables are filtered to rows below p 0.05 and ordered by p-value.  The
 tables before filtering are in the run's own directory, which
@@ -738,9 +747,10 @@ optionally short-read junctions, as ``flair transcriptome`` corrects them, and a
 genes as ``flair transcriptome`` assigns them: to annotated genes, a read through two genes
 to both, and reads of no annotated gene, over all samples, to novel genes named for
 their locus.  Unspliced reads count only as fragments, for starts and ends: one
-whose 5' end lies in an annotated last exon, or within 100 bases before it, is a 3'
-fragment, whose end counts as one of the gene's transcript ends, and one whose 3' end
-lies in an annotated first exon is a 5' fragment, whose start counts as a start.  A
+whose 5' end lies in an annotated last exon, or within 100 bases past its splice
+site, is a 3' fragment, whose end counts as one of the gene's transcript ends, and
+one whose 3' end lies in an annotated first exon, or within the same 100 bases of its
+splice site, is a 5' fragment, whose start counts as a start.  A
 read overlapping several genes' exons is the fragment of the one whose exons share the
 most bases with it, if it's at that gene's first or last exon; a tie leaves it out.
 Without ``--trust_strand``, the genes of both strands count, as an unspliced read's
@@ -791,7 +801,7 @@ exon and end with the gene it ends in.
 An event is named ``TYPE|CHROM:START-END(STRAND)|GENE``, its locus being its skipped
 exon for es, and otherwise the outer bounds of its introns, in BED coordinates written
 5' to 3' as ``flair diffsplice`` writes them, so on the minus strand the first number
-is the larger, and its gene, as the ``gene`` column, the genes
+is the larger, and its gene, as the ``gene_id`` column, the genes
 comma-separated if tied, so the events of two genes of one locus, as the ends of a gene
 and a readthrough of it, are distinguished.  Each row is one alternative of its event, named by
 what sets it apart from the event's other rows: ``inc`` and ``exc`` for es and
@@ -855,7 +865,7 @@ Every line has the same number of fields; a manifest of both forms is an error.
 **Outputs**
 
  - ``OUTPUT.spliceevents.counts.tsv``, the reads of each event row in each sample,
-   with the row's ``event``, ``alternative``, ``event_type``, ``gene`` and
+   with the row's ``event``, ``alternative``, ``event_type``, ``gene_id`` and
    ``gene_name``, the annotation's name of the gene, empty if it has none,
    ``additional_genes`` and ``additional_gene_names``, the other annotated genes
    sharing an intron or splice site with a splicing event, best scoring first, to
@@ -880,8 +890,9 @@ directory of the run's own in ``--temp_dir``, by default ``$TMPDIR`` or the syst
 temporary directory, which is best on a local disk, and removed when the run ends,
 even on failure.  With ``--keep_intermediate`` they are kept in
 ``OUTPUT.intermediate`` instead, where a rerun with ``--keep_intermediate`` reads the
-corrected reads it finds rather than correcting those samples again; the two options
-are not given together.
+corrected reads it finds rather than correcting those samples again.  Given both, the
+run reports that ``--temp_dir`` is not used and keeps the files in
+``OUTPUT.intermediate``.
 
 A sample's corrected reads are reused only where the sample's BAM, the genome, the
 annotations, the junction files and the correction options are those they were

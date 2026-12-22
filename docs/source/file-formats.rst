@@ -121,8 +121,10 @@ read by ``flair quantify``, ``flair diffsplice``, ``flair spliceevents``,
      - the BED12 columns
      - the isoform's position and exons.  ``name`` is its FLT id, ``score`` is
        ``read_support`` clamped to the 0 to 1000 a genome browser shades, and
-       ``itemRgb`` colors an isoform by its productivity, or red for a fusion and
-       purple for a readthrough
+       ``itemRgb`` is red for a fusion, purple for a readthrough, and otherwise the
+       isoform's productivity colour.  With no productivity call it is the strand
+       colour, green for plus and orange for minus, and gray for a single-exon
+       isoform, whose strand a read does not give
    * - 13
      - ``gene_id``
      - the FLG id of its gene
@@ -267,9 +269,10 @@ that read reads, with ``--read_discards``.
        the stage was given and what it passed on
    * - ``unit``
      - what is counted: ``alignment`` at an intake stage, ``read`` after it,
-       ``isoform`` where a stage discards isoforms.  With ``--keep_supplementary``
-       every stage counts alignments, since each alignment of a split read goes
-       through the run on its own
+       ``isoform`` where a stage discards isoforms, ``gene`` in ``flair diffexp``
+       and ``event`` in ``flair diffsplice``.  With ``--keep_supplementary`` every
+       stage counts alignments, since each alignment of a split read goes through
+       the run on its own
    * - ``count``
      - how many
    * - ``gene``
@@ -318,7 +321,7 @@ PSItot divides by.  ``.spliceevents.bed`` has a row per alternative, named
 the regions the events were called in.
 
 ``spliceevents_outliers`` writes the samples whose PSI is far from the median of
-the others; see :ref:`spliceevents-outliers-label`.  Its ``dev_from_median`` is
+the event's samples, that sample included; see :ref:`spliceevents-outliers-label`.  Its ``dev_from_median`` is
 ``inf`` where the other samples' PSIs are identical, so the spread the difference
 is divided by is zero.
 

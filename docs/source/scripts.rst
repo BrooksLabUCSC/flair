@@ -7,9 +7,14 @@ A ``conda install`` or ``pip install`` of FLAIR puts these programs on ``PATH``.
 The options of each are generated from the program itself, so they are what the
 program accepts.
 
-Each reads a gzipped input and writes a gzipped output when the file name ends in
-``.gz``, reports a missing input by naming it, and takes the logging options of
-``flair`` itself, so ``--log-level`` and ``--log-debug`` work as they do there.
+Each reads a gzipped input, reports a missing input by naming it, and takes the
+logging options of ``flair`` itself, so ``--log-level`` and ``--log-debug`` work as
+they do there.  The ones that name their output file, ``mark_intron_retention``,
+``gtf_to_bed``, ``diff_iso_usage``, ``diffsplice_fishers_exact`` and
+``fasta_seq_lengths``, write it gzipped when the name ends in ``.gz``.
+``bed_to_gtf`` writes to standard output, and ``spliceevents_outliers`` and
+``plot_isoform_usage`` build fixed names from a prefix, so none of those three
+gzips.
 
 bed_to_gtf
 ==========
@@ -20,11 +25,13 @@ Convert isoforms in BED12 format to a GTF, written to standard output.
 
 **Output**
 
-A GTF of a ``gene`` record per gene and a ``transcript`` and ``exon`` record per
-isoform, with ``CDS`` records from each isoform's thick range unless ``--no_cds``.
-The gene of an isoform is the BED's ``gene_id`` column, which only a FLAIR BED has:
-another BED needs ``--force``, which uses each isoform's name as its gene.  The
-isoforms converted are reported, and a BED with none of them is a warning.
+A GTF of a ``transcript`` and ``exon`` record per isoform, with ``CDS``,
+``five_prime_utr``, ``three_prime_utr`` and ``start_codon`` records from each
+isoform's thick range unless ``--no_cds``, and a ``gene`` record for each chromosome
+and strand a gene id appears on, which is more than one for a fusion gene.  The gene
+of an isoform is the BED's ``gene_id`` column, which only a FLAIR BED has: another
+BED needs ``--force``, which uses each isoform's name as its gene.  The isoforms
+converted are reported, and a BED with none of them is a warning.
 
 .. _diff-iso-usage-label:
 
@@ -129,9 +136,10 @@ with its exons as blocks and its CDS as the thick range.
 
 A BED12 in position order, the transcript id as the name.  With ``--include_gene``,
 a thirteenth column of the gene id, which is how FLAIR writes a gene rather than
-joining it to the transcript id.  The transcripts converted are reported, and a GTF
-with none of them is a warning: a file that is not a GTF of transcript and exon
-records converts to an empty BED.
+joining it to the transcript id.  Only ``exon`` and ``CDS`` records are read; a
+transcript's span comes from its exons, so a GTF needs no ``transcript`` records.
+The transcripts converted are reported, and a GTF with no ``exon`` records is a
+warning: it converts to an empty BED.
 
 Convert a GTF to a BED12 file.
 
@@ -144,9 +152,9 @@ Requires the BED to have the correct strand information.
 
 **Outputs**
 
- - the input BED with a ``retains_intron`` column added, 1 when another isoform of the
-   locus has an exon where this one has an intron, 0 otherwise.  A header line names the
-   columns, so the file is a TSV rather than a BED.
+ - the input BED with a ``retains_intron`` column added, 1 when this isoform has an exon
+   spanning an intron of another isoform of the locus, 0 otherwise.  A header line names
+   the columns, so the file is a TSV rather than a BED.
  - a TSV of the retained introns, with columns ``chrom``, ``start``, ``end`` and
    ``strand``.  An intron appears once however many isoforms retain it.
 
@@ -156,14 +164,16 @@ plot_isoform_usage
 .. include:: cli/plot_isoform_usage.rst
 
 Plots the isoform structures of one gene and the percent usage of each of its
-isoforms in each sample.  The gene name given must be one of the gene names in the
-isoform file and the counts file.  Given the isoforms.bed of
-``predictProductivity``, each isoform is filled according to its predicted
-productivity: solid for ``PRO``, hatched for ``PTC``, faded for ``NGO`` or ``NST``.
+isoforms in each sample.  The gene given must be named in the ``gene_id`` column of
+the counts matrix; the isoform BED is searched by isoform name, so it need not name
+the gene.  Where the BED has a ``productivity`` call, as a FLAIR BED from
+``flair transcriptome`` does, each isoform is filled according to it: solid for
+``PRO``, hatched for ``PTC``, faded for ``NGO`` or ``NST``.
 
 The isoforms plotted are the most highly expressed across all the samples; the minor
-ones are aggregated into a gray bar.  ``--min_reads`` and ``--palette`` plot more of
-them.
+ones are aggregated into a gray bar.  An isoform goes into that bar when it has fewer
+than ``--min_reads`` reads in every sample, so raising ``--min_reads`` plots fewer of
+them separately and ``--palette`` plots more.
 
 **Outputs**
 
@@ -199,8 +209,9 @@ strong overall events.
  - ``OUTPUT.spliceevents.outliers.tsv``, every outlier
  - ``OUTPUT.spliceevents.outliers.filtered.tsv``, the outliers more than 6
    deviations from the median that a simpler event of the same junctions does not
-   explain as well: a complex exon skip by an exon skip, and an alternative
-   splice site by an exon skip or a complex exon skip
+   explain as well: a complex exon skip by an exon skip, and an alternative splice
+   site by an exon skip, by a first or last exon alternative (afe, ale), or by a
+   complex exon skip that nothing explains itself
 
 .. note::
 

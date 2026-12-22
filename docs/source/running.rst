@@ -22,7 +22,7 @@ level.
 At the default level a run reports its version and command line, each stage as it
 starts, each partition or batch as it finishes, and what it produced::
 
-   2026-11-19 15:28:57 FLAIR 3.0.0: flair transcriptome -b reads.bam -g genome.fa ...
+   2026-11-19 15:28:57 FLAIR 3.1.0: flair transcriptome -b reads.bam -g genome.fa ...
    2026-11-19 15:28:57 loading annotation GTF
    2026-11-19 15:28:57 running partitions
    2026-11-19 15:29:41 partition 1 of 3: chr20:35542020-35557634, 34 items, 43.9 s
@@ -37,8 +37,8 @@ work and not of the genome.
 prints only the warnings and the error that ends a run, ``DEBUG`` prints every
 program FLAIR runs with its arguments and the diagnostics of the FLAIR programs a
 run starts.  Why the reads of a run were used or not is not logged: it is the
-table :ref:`read-usage-label` covers.  ``--log-debug`` is a
-short form of ``--log-level DEBUG``, and its output is what to send with a bug
+table :ref:`read-usage-label` covers.  ``--log-debug`` sets both
+``--log-level DEBUG`` and ``--log-stderr``, and its output is what to send with a bug
 report::
 
    flair --log-debug transcriptome ... 2> run.log
@@ -83,15 +83,18 @@ bgzip compressed and indexed::
    samtools faidx genome.fa.gz
 
 With ``--compress``, or ``-z``, the files FLAIR writes gain a ``.gz`` suffix: the
-TSVs, the isoform BED, the GTF, the FASTA and the VCF.  The FASTA is bgzip, so
-``samtools faidx`` can index it, and the VCF is bgzip with a ``.tbi`` beside it.
+TSVs, the isoform BED, the GTF and the FASTA.  The FASTA is bgzip, so
+``samtools faidx`` can index it.  BAM, bigBed and PDF files are not gzipped.
 
 Reading and writing are independent: a run may read gzipped input and write plain
 output, or the reverse.
 
-The additional programs name their output file rather than a prefix, so they take no
-option: end the name in ``.gz`` and the output is gzipped, as with
-``gtf_to_bed ANNOTATION.gtf ANNOTATION.bed.gz``.  ``bed_to_gtf`` is the exception.  It
-writes to standard output, so redirect it through ``gzip``::
+Most of the additional programs name their output file rather than a prefix, so they
+take no option: end the name in ``.gz`` and the output is gzipped, as with
+``gtf_to_bed ANNOTATION.gtf ANNOTATION.bed.gz``.  Three cannot be gzipped this way.
+``bed_to_gtf`` writes to standard output, so redirect it through ``gzip``::
 
    bed_to_gtf ISOFORMS.bed | gzip > ISOFORMS.gtf.gz
+
+``spliceevents_outliers`` and ``plot_isoform_usage`` take ``-o`` as an output prefix
+and build fixed names from it.

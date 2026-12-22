@@ -66,5 +66,6 @@ a counts matrix names an isoform, since that is what the row counts.
 Releases before FLAIR 3 joined the two with an underscore,
 ``ENST00000225792.10_ENSG00000108654.15``. That cannot be split reliably, since gene
 ids contain underscores of their own, so FLAIR no longer writes or reads it.
-``bed_to_gtf`` rejects a BED that FLAIR did not write, which has no gene column,
-unless given ``--force``, which uses each isoform name as its gene id too.
+``bed_to_gtf`` reads the gene column only with ``--is_flair_bed``; without it, every
+BED is rejected unless given ``--force``, which uses each isoform name as its gene id
+too.

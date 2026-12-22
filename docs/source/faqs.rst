@@ -43,9 +43,12 @@ off; the annotation is what names a gene, not what restricts the output to one.
 
 4. Do my reads need unique ids?
 --------------------------------
-Within each BAM, yes: an id must name one read, and FLAIR stops with an error naming a
-repeated one.  Between samples ids may repeat, since each sample's BAM is counted on its
-own.  Running ``flair transcriptome`` on each replicate and combining the transcriptomes
+Within each BAM, yes: an id must name one read.  ``flair quantify --generate_map``
+stops with an error naming the repeated ids, since every read of a sample passes
+through its read map; without it, and in the other subcommands, a repeat is detected
+only where both reads fall in one partition or batch, so two reads of a name are
+counted as one.  Between samples ids may repeat, since each sample's BAM is counted
+on its own.  Running ``flair transcriptome`` on each replicate and combining the transcriptomes
 requires nothing of the ids; merging replicates into one BAM first means labelling
 each run's reads.  :ref:`alignment-label` has the rule and a command that labels them.
 

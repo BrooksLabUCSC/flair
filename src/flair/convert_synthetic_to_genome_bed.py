@@ -69,7 +69,11 @@ def is_reference_chromosome(chrom):
     (GL000009.2, KI270706.1, RefSeq's NT_ and NW_)"""
     if chrom in MITOCHONDRIA:
         return False
-    return chrom.startswith('chr') or chrom.startswith('NC_') or chrom.isdigit() or chrom in ('X', 'Y')
+    # a UCSC unplaced or unlocalized sequence has an underscore, chrUn_GL000195v1 and
+    # chr1_KI270706v1_random; a primary chromosome has none
+    if chrom.startswith('chr'):
+        return '_' not in chrom
+    return chrom.startswith('NC_') or chrom.isdigit() or chrom in ('X', 'Y')
 
 
 NONGENIC_LOCUS = re.compile(r'.+:\d+-\d+$')
