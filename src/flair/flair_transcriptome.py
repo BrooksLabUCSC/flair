@@ -956,7 +956,7 @@ def process_juncs_to_firstpass_isos(args, temp_prefix, sj_to_ends, annots, regio
 
 
 def _spliced_group_reads(groups):
-    """the reads of the spliced groups, which is what the realignment is offered: a
+    """the reads of the spliced groups, which is what the realignment is given: a
     group dropped at this stage, as one of unresolved strand, takes its reads with it
     and they are not counted for another isoform after being named as discarded.
     The junction chain is the fourth field of a group's key, empty for single-exon
