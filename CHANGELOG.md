@@ -39,8 +39,8 @@
     listed in `src/flair/cli_retired.py`, with the standalone programs' old names,
     `bed_to_gtf --noCDS` and the three `count_sam_transcripts` options.
   * `--region` gives a region on the command line, wherever `--region_bed` takes a BED
-    of them: flair transcriptome, flair spliceevents, flair_partition and
-    identify_vars.  A region is written either one-based and closed, as a genome
+    of them: flair transcriptome, flair spliceevents and flair_partition.  A region
+    is written either one-based and closed, as a genome
     browser writes it, `chr12:25,205,001-25,210,000`, or zero-based and half-open, as
     a BED line, `chr12 25205000 25210000`.  The option may be repeated, and its
     regions are added to those of `--region_bed`.
@@ -156,9 +156,8 @@
     fusions and reported nothing; -1 remains the way to leave the distance unchecked.
   * Invalid input is reported as one line rather than a Python traceback: every
     installed command now reports errors this way, and the errors for mismatched
-    annotation fasta and isoform names, alignments without AS or MD tags, and the
-    option and input problems in junctions_from_sam and identify_vars state what to
-    do about them.
+    annotation fasta and isoform names, and alignments without AS or MD tags state
+    what to do about them.
   * `flair diffsplice` fails when a counts matrix isoform id has no record in
     `--isoform_bed`.  That combination used to produce empty results silently.
   * `flair diffexp` gained `--condition_a` and `--condition_b`, matching
@@ -1128,15 +1127,6 @@
     and the id the other replaced had no row in `aaseq.tsv` though it was written
     into `sequences.tsv` and the BED.  The hash is 16 digits, not 10: two proteins
     of a million collided in about one run of three at 40 bits.
-  * `identify_vars` counts each read once: a supplementary alignment is another part
-    of a read already counted, and counting it too put the depth, the allele count
-    and the VAF above the number of reads.
-  * `identify_vars` measures an SNV against the coverage of its own base.  One
-    coverage was selected over the variant's position and the next and used for
-    SNVs and indels both, so an SNV's VAF could be computed against the next base.
-  * `identify_vars` compares an SNV's position with the splice junctions on the same
-    base as an indel's.  The SNV's went in 0-based against 1-based introns, which
-    moved `--min_sj_dist` one base on each side.
 * Incompatibles
   * `gtf_to_bed --include_gene` adds a column naming the gene instead of appending
     it to the isoform name.  The annotation BED and FASTA that flair transcriptome

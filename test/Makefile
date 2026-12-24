@@ -1412,8 +1412,7 @@ ${BASIC_LONGSHOT}: ${GENOME_FA} ${BASIC_ALIGN_BAM}
 	longshot --force_overwrite --bam ${BASIC_ALIGN_BAM} --ref ${GENOME_FA} --out ${BASIC_LONGSHOT} --min_cov 3 --min_alt_count 3 --strand_bias_pvalue_cutoff 0.000001
 
 isoalleles_tests = test-isoalleles test-isoalleles-pair test-isoalleles-compress test-isoalleles-help
-variants-tests: test-identifyvars-snvs test-identifyvars-indels test-identifyvars-snvsindels \
-	test-identifyvars-thresholds ${isoalleles_tests}
+variants-tests: ${isoalleles_tests}
 
 ##
 # flair isoalleles: the test reads' longshot variants phased by whatshap, which
@@ -1553,25 +1552,6 @@ test-protocol-haplotype: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT
 	test -s $O/$@.isoalleles/P2T.isoalleles.counts.tsv
 	test -s $O/$@.stats/P1.P1T.isoalleles.usage.tsv
 	head -1 $O/$@.isoalleles/P1T.isoalleles.counts.tsv | grep -q 'P1T	P1N'
-
-test-identifyvars-snvs: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs yes --identify_indels no --output $O/$@
-	$(call cmp_expect,$@.vcf)
-
-test-identifyvars-indels: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs no --identify_indels yes --output $O/$@
-	$(call cmp_expect,$@.vcf)
-
-test-identifyvars-snvsindels: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs yes --identify_indels yes --output $O/$@
-	$(call cmp_expect,$@.vcf)
-
-# every call filter at a value of its own, which keeps 23 of the 51 calls of
-# test-identifyvars-snvsindels
-test-identifyvars-thresholds: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs yes --identify_indels yes --output $O/$@ \
-	   --min_var_reads 6 --min_vaf_pct 25 --min_sj_dist 15 --min_read_end_dist 20 --density_dist 50 --density_count 2 --num_repeats_for_filtering 4
-	$(call cmp_expect,$@.vcf)
 
 ###
 # flair fusion

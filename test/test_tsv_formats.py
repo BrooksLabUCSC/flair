@@ -12,7 +12,6 @@ from flair.drimseq_counts_tsv import DrimSeqCountsReader, drimseq_counts_writer
 from flair.es_events_tsv import EsEventsReader, EsEventsWriter
 from flair.event_quant_tsv import EventQuantReader, columns as event_quant_columns, event_quant_writer
 from flair.formula_matrix_tsv import FormulaMatrixReader, FormulaRow, write_formula_matrix
-from flair.indel_vars_tsv import IndelVarsReader, IndelVarsWriter
 from flair.iso_usage_change_tsv import IsoUsageChangeReader, iso_usage_change_writer
 from flair.isoalleles_tsv import TABLES as ISOALLELES_TABLES, IsoallelesTableReader, isoalleles_table_writer
 from flair.iso_usage_tsv import IsoUsageReader, iso_usage_writer
@@ -140,11 +139,6 @@ def test_diffsplice_fishers_round_trip(tmp_path):
     with DiffspliceFishersReader(path) as reader:
         assert reader.pval_column == 's1-s2_pval'
         assert [r.isoform_ids for r in reader] == [['isoA', 'isoB']]
-
-def test_indel_vars_round_trip(tmp_path):
-    path = written(IndelVarsWriter, tsv_path(tmp_path, 'indels.tsv'),
-                   [('chr1', 100, 'insertion', 'A', 'AT', 3, 10, ['dn'])])
-    assert [r.filters for r in IndelVarsReader(path)] == [['dn']]
 
 def test_iso_usage_change_round_trip(tmp_path):
     path = tsv_path(tmp_path, 'usage.tsv')
