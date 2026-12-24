@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Copy a FASTA to stdout, then add reads whose 3' end is at an internal priming site.
+
+A read is internally primed when oligo-dT primed on genomic A rather than on the
+transcript's poly(A) tail: flair removes such reads and --keep_internally_primed
+keeps them (internally_primed_end in src/flair/isoform_data.py).  The basic test
+reads have no such read, so the option changed nothing and the targets that pass it
+compared byte-identical files against the default run's.
+
+Each added read is the genome up to a position whose following bases are A-rich, with
+no poly(A) tail, which is what the check reads.  The sites are given as
+CHROM:START-END, one per line, in a sites file; the reads of one site are identical,
+which is enough for --single_exon_support to keep the isoform they form.
+"""
+import argparse
+import sys
+import pysam
+
+# bases of genome after a read's 3' end that flair reads (INTPRIM_SEARCH_WINDOW), and
+# the fraction of them that must be A for the end to be internally primed
+WINDOW = 20
+MIN_A_FRAC = 0.6
+
+
+def parse_args():
+    desc = "copy a FASTA, adding reads that end at an internal priming site"
+    parser = argparse.ArgumentParser(description=desc)
+    parser.add_argument('genome', help="genome FASTA, indexed")
+    parser.add_argument('sites_file', help="file of CHROM:START-END sites, one per line")
+    parser.add_argument('--reads_per_site', type=int, default=4,
+                        help="reads added for each site (default: %(default)s)")
+    return parser.parse_args()
+
+
+def read_sites(sites_file):
+    "the sites as (chrom, start, end), ignoring blank lines and comments"
+    sites = []
+    for line in open(sites_file):
+        text = line.split('#')[0].strip()
+        if text:
+            where, span = text.split(':')
+            start, end = span.split('-')
+            sites.append((where, int(start), int(end)))
+    return sites
+
+
+def check_site_is_internally_primed(genome, chrom, end, sites_file):
+    "the genome after the read's 3' end is A-rich, so flair reads the end as primed there"
+    after = genome.fetch(chrom, end, end + WINDOW).upper()
+    if after.count('A') < MIN_A_FRAC * WINDOW:
+        raise SystemExit(f"{sites_file}: the {WINDOW} bases after {chrom}:{end} are {after}, "
+                         f"under {MIN_A_FRAC:.0%} A, so a read ending there is not internally "
+                         f"primed; give a site whose following bases are an A run")
+
+
+def write_site_reads(out, genome, site, reads_per_site, sites_file):
+    chrom, start, end = site
+    check_site_is_internally_primed(genome, chrom, end, sites_file)
+    seq = genome.fetch(chrom, start, end).upper()
+    for num in range(reads_per_site):
+        out.write(f'>intprim-{chrom}-{end}-{num}\n{seq}\n')
+
+
+def main():
+    args = parse_args()
+    sys.stdout.write(sys.stdin.read())
+    genome = pysam.FastaFile(args.genome)
+    for site in read_sites(args.sites_file):
+        write_site_reads(sys.stdout, genome, site, args.reads_per_site, args.sites_file)
+
+
+main()

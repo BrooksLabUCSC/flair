@@ -1,0 +1,5 @@
+# Sites for bin/fasta-add-internally-primed: CHROM:START-END of a read whose 3' end
+# is at genomic A, which flair reads as oligo-dT mispriming.  The 20 bases after
+# chr12:25210958 are AAAAGAAAAATATAAATAAA, so a read ending there is removed by
+# default and kept by --keep_internally_primed.
+chr12:25210508-25210958

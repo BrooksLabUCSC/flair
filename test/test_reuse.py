@@ -37,14 +37,40 @@ def test_another_input_file_is_not_reused(made_file, tmp_path):
     assert not reuse_file(made, other, what='the chimeric reads')
 
 
-def test_an_input_written_again_is_not_reused(made_file):
-    "the input is the same path, with other contents: its size and time are recorded"
+def test_an_input_of_another_size_is_not_reused(made_file):
+    "the same path with contents of another length, at the time it already had"
     source, made, _ = made_file
+    when = os.stat(source).st_mtime
     with open(source, 'w') as fh:
         fh.write('other reads, of another length')
+    os.utime(source, (when, when))
+    remade = provenance(files=(source,), options={'min_fragment_size': 40})
+    assert not reuse_file(made, remade, what='the chimeric reads')
+
+
+def test_an_input_written_again_at_another_time_is_not_reused(made_file):
+    "the same path and the same length, written a second later"
+    source, made, _ = made_file
+    with open(source, 'w') as fh:
+        fh.write('spaer')             # 'reads' reordered: the same five bytes
     os.utime(source, (0, 0))
     remade = provenance(files=(source,), options={'min_fragment_size': 40})
     assert not reuse_file(made, remade, what='the chimeric reads')
+
+
+def test_an_input_of_the_same_size_and_time_is_reused(made_file):
+    """A file is stamped by its path, size and modification time to the second, so
+    one replaced by another of that size within the same second is reused.  This
+    states that limit rather than approving of it: a stamp that read the contents
+    would cost a pass over every input of every run."""
+    source, made, prov = made_file
+    when = os.stat(source).st_mtime
+    with open(source, 'w') as fh:
+        fh.write('spaer')
+    os.utime(source, (when, when))
+    remade = provenance(files=(source,), options={'min_fragment_size': 40})
+    assert remade == prov
+    assert reuse_file(made, remade, what='the chimeric reads')
 
 
 def test_a_file_of_an_interrupted_run_is_not_reused(made_file):

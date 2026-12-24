@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Copy a FASTQ to stdout, then add a 5' truncated copy of each named read.
+
+A fusion's reads are often truncated at the 5' end, and the isoform such a read
+gives has a junction chain that is a subset of the full one: --filter nosubset drops
+it and --filter comprehensive keeps it.  Every simulated fusion read is full length,
+so the two values gave the same isoforms and neither --filter nor --frac_support was
+tested by the fusion targets.  The truncated copies give an isoform that one value
+keeps and the other drops.
+
+The named reads are listed one per line in the names file; a name it does not find
+is an error, since silently adding nothing would leave the test passing on data that
+does not exercise what it is for.
+"""
+import argparse
+import sys
+
+
+def parse_args():
+    desc = "copy a FASTQ, adding a 5' truncated copy of each named read"
+    parser = argparse.ArgumentParser(description=desc)
+    parser.add_argument('names_file', help="file of read names, one per line")
+    parser.add_argument('--trim', type=int, default=200,
+                        help="bases to remove from the 5' end (default: %(default)s)")
+    parser.add_argument('--name_suffix', default='-trunc5',
+                        help="added to the name of each copy (default: %(default)s)")
+    return parser.parse_args()
+
+
+def read_records(fh):
+    "the FASTQ records, each (name, header line, sequence, quality)"
+    while True:
+        header = fh.readline()
+        if not header:
+            return
+        seq, _, qual = fh.readline(), fh.readline(), fh.readline()
+        yield header[1:].split()[0], header, seq.rstrip('\n'), qual.rstrip('\n')
+
+
+def truncated(record, trim, name_suffix):
+    "the record with its first trim bases removed, under a name of its own"
+    name, _, seq, qual = record
+    return f'@{name}{name_suffix}\n{seq[trim:]}\n+\n{qual[trim:]}\n'
+
+
+def check_all_named_were_found(names, found, names_file):
+    missing = sorted(names - found)
+    if missing:
+        raise SystemExit(f"{names_file}: the input FASTQ has no read named "
+                         f"{', '.join(missing)}; the names are of reads it contains")
+
+
+def main():
+    args = parse_args()
+    with open(args.names_file) as fh:
+        names = {line.split('#')[0].strip() for line in fh}
+    names.discard('')
+    found, copies = set(), []
+    for record in read_records(sys.stdin):
+        sys.stdout.write(record[1] + record[2] + '\n+\n' + record[3] + '\n')
+        if record[0] in names:
+            found.add(record[0])
+            copies.append(truncated(record, args.trim, args.name_suffix))
+    check_all_named_were_found(names, found, args.names_file)
+    sys.stdout.write(''.join(copies))
+
+
+main()

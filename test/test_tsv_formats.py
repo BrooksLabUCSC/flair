@@ -4,6 +4,7 @@ reads back as the same values.  Most of these readers have no caller yet, so
 this is the only test that runs them.
 """
 import pytest
+from flair import FlairInputDataError
 from flair.aaseq_tsv import AaSeqReader, write_aaseqs
 from flair.combined_map_tsv import CombinedMapReader, CombinedMapWriter
 from flair.deseq2_counts_tsv import Deseq2CountsReader, write_deseq2_counts
@@ -121,13 +122,13 @@ def test_event_quant_rejects_other_columns(tmp_path):
     path = tsv_path(tmp_path, 'bad.tsv')
     with open(path, 'w') as fh:
         fh.write('a\tb\tc\n')
-    with pytest.raises(Exception, match="event quant TSV must have the columns"):
+    with pytest.raises(FlairInputDataError, match="event quant TSV must have the columns"):
         EventQuantReader(path)
 
 def test_event_quant_rejects_a_sample_named_like_a_fixed_column(tmp_path):
     "R selects the matrix columns by name, and would take such a column twice"
     path = tsv_path(tmp_path, 'events.quant.tsv')
-    with pytest.raises(Exception, match="sample coordinate cannot name a column"):
+    with pytest.raises(FlairInputDataError, match="sample coordinate cannot name a column"):
         with event_quant_writer(path, ['s1', 'coordinate']):
             pass
 
