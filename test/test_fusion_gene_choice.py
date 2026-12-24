@@ -4,7 +4,8 @@ one it was assigned, so a readthrough annotation gives way to the gene it contai
 The layout follows 9p21 in MCF7: a readthrough lncRNA starting with MTAP's exons and
 running into CDKN2B-AS1, so reads of the MTAP--CDKN2B-AS1 fusion went to either.
 """
-from flair.identify_prelim_fusions import exonic_overlap, exon_sharing_genes, prefer_shorter_gene, is_foldback, getCorrectGene
+from flair.identify_prelim_fusions import (exonic_overlap, exon_sharing_genes, prefer_shorter_gene,
+                                           is_foldback, getCorrectGene, PieceEnd, ReadPiece)
 
 GENES = {  # gene -> (chrom, start, end, strand), as genetoinfo without the TSS list
     'MTAP': ('chr9', 1000, 16000, '+'),
@@ -60,8 +61,8 @@ def test_readthrough_kept_where_only_it_has_the_exons():
 def _piece(qstart, qend, start, end, strand, chrom='chr16'):
     "an id_chimeras piece: read and genome positions in the read's direction"
     if strand == '+':
-        return [(qstart, start), (qend, end), 'gene', strand, chrom]
-    return [(qstart, end), (qend, start), 'gene', strand, chrom]
+        return ReadPiece(PieceEnd(qstart, start), PieceEnd(qend, end), 'gene', strand, chrom)
+    return ReadPiece(PieceEnd(qstart, end), PieceEnd(qend, start), 'gene', strand, chrom)
 
 
 def test_foldback_reads_are_detected():

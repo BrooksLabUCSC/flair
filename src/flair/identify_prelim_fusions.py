@@ -6,11 +6,30 @@ from collections import Counter, defaultdict
 from contextlib import ExitStack
 from functools import partial
 from statistics import median
+from typing import NamedTuple, Union
 from flair import FlairInputDataError
 from flair import read_usage
 from flair.run_logging import plural
 from flair.convert_synthetic_to_genome_bed import identify_fusion_problems, fusion_role
 from flair.pycbio.sys import fileOps
+
+
+class PieceEnd(NamedTuple):
+    "one end of a piece: its offset in the read and the genome position aligned there"
+    qpos: int
+    refpos: int
+
+
+class ReadPiece(NamedTuple):
+    """One piece of a chimeric read: its 5' and 3' ends in read coordinates, the gene it
+    was assigned or the (chrom, start, end) of a non-genic locus, and where it aligned.
+    The field order is also the sort order, so sorting a read's pieces puts them in read
+    order."""
+    start: PieceEnd
+    end: PieceEnd
+    gene: Union[str, tuple]
+    strand: str
+    chrom: str
 
 
 def binarySearch(arr, t):
@@ -243,9 +262,9 @@ def is_foldback(pieces):
     chromosome overlapping or within FOLDBACK_MAX_DIST.  cDNA that folds back on
     itself gives a read of a region joined to its own reverse complement, and the
     piece on the other strand would be assigned to an antisense gene there, as
-    SLC7A5--SLC7A5-AS1 in MCF7.  pieces are id_chimeras' pieces, [(qstart, refpos),
-    (qend, refpos), gene, strand, chrom]."""
-    spans = [(piece[4], piece[3], min(piece[0][1], piece[1][1]), max(piece[0][1], piece[1][1])) for piece in pieces]
+    SLC7A5--SLC7A5-AS1 in MCF7.  pieces are a read's ReadPieces."""
+    spans = [(piece.chrom, piece.strand, min(piece.start.refpos, piece.end.refpos),
+              max(piece.start.refpos, piece.end.refpos)) for piece in pieces]
     for i, (chrom, strand, start, end) in enumerate(spans):
         for chrom2, strand2, start2, end2 in spans[i + 1:]:
             if chrom2 == chrom and strand2 != strand and max(start, start2) - min(end, end2) <= FOLDBACK_MAX_DIST:
@@ -347,8 +366,7 @@ def query_span(read):
 
 
 def genomic_piece(read, chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, sharing, genetoinfo):
-    """[(read 5' end, its position), (read 3' end, its position), gene, strand, chrom] of
-    a piece of a read aligned to the genome, in read coordinates"""
+    "the ReadPiece of a read aligned to the genome, its ends in read coordinates"
     refstart, refend = read.reference_start, read.reference_end
     readdir = '-' if read.is_reverse else '+'
     qstart, qend = query_span(read)
@@ -358,9 +376,10 @@ def genomic_piece(read, chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, sha
     if type(genename) is not tuple:  # tuples are non-genic loci
         genename = prefer_shorter_gene(genename, readblocks[1], sharing, genetoinfo, gene_to_all_exons)
     if readdir == '+':
-        return [(qstart, refstart), (qend, refend), genename, readdir, refchr]
+        return ReadPiece(PieceEnd(qstart, refstart), PieceEnd(qend, refend), genename, readdir, refchr)
     readlen = read.infer_read_length()
-    return [(readlen - qend, refend), (readlen - qstart, refstart), genename, readdir, refchr]
+    return ReadPiece(PieceEnd(readlen - qend, refend), PieceEnd(readlen - qstart, refstart),
+                     genename, readdir, refchr)
 
 
 def transcriptomic_piece(read, genetoinfo, intronLocs, intronToGenome, sharing, gene_to_all_exons):
@@ -374,8 +393,8 @@ def transcriptomic_piece(read, genetoinfo, intronLocs, intronToGenome, sharing, 
     refstart, refend = min(refstart, refend), max(refstart, refend)
     genename = prefer_shorter_gene(genename, [(refstart, refend)], sharing, genetoinfo, gene_to_all_exons)
     if genedir == '+':
-        return [(qstart, refstart), (qend, refend), genename, readdir, refchr]
-    return [(qstart, refend), (qend, refstart), genename, genedir, refchr]
+        return ReadPiece(PieceEnd(qstart, refstart), PieceEnd(qend, refend), genename, readdir, refchr)
+    return ReadPiece(PieceEnd(qstart, refend), PieceEnd(qend, refstart), genename, genedir, refchr)
 
 
 def read_pieces(mode, bam, piece_of, min_mapq, only_reads):
@@ -423,8 +442,9 @@ def _locus_extents(reads, read_to_pieces):
     extents = []
     for i in range(len(read_to_pieces[reads[0]])):
         pieces = [sorted(read_to_pieces[read])[i] for read in reads]
-        extents.append((pieces[0][4], pieces[0][3], min(min(p[0][1], p[1][1]) for p in pieces),
-                        max(max(p[0][1], p[1][1]) for p in pieces)))
+        extents.append((pieces[0].chrom, pieces[0].strand,
+                        min(min(p.start.refpos, p.end.refpos) for p in pieces),
+                        max(max(p.start.refpos, p.end.refpos) for p in pieces)))
     return extents
 
 
@@ -471,17 +491,19 @@ def reads_by_genes(read_to_pieces, gene_to_all_exons, max_loci):
     of the same sequence its reads were divided between at random.  A merged fusion's
     genes are its reads' consensus (consensus_gene).  Reads of 2 to max_loci genes, in
     fusions with an annotated 5' gene; overlapping non-genic loci are named as one."""
-    nongenic_loci = sorted(piece[2] for pieces in read_to_pieces.values() for piece in pieces if type(piece[2]) is tuple)
+    nongenic_loci = sorted(piece.gene for pieces in read_to_pieces.values() for piece in pieces
+                           if type(piece.gene) is tuple)
     nongenic_to_locus = group_nongenic_loci(nongenic_loci)
     by_genes = defaultdict(list)
     for read in read_to_pieces:
-        read_genes = tuple(nongenic_to_locus.get(piece[2], piece[2]) for piece in sorted(read_to_pieces[read]))
+        read_genes = tuple(nongenic_to_locus.get(piece.gene, piece.gene)
+                           for piece in sorted(read_to_pieces[read]))
         if 2 <= len(set(read_genes)) <= max_loci:
             by_genes[read_genes].append(read)
     genes_to_reads = defaultdict(list)
     for reads in _merge_same_loci(list(by_genes.values()), read_to_pieces):
         pieces = [sorted(read_to_pieces[r]) for r in reads]
-        genes = tuple(consensus_gene([nongenic_to_locus.get(p[i][2], p[i][2]) for p in pieces])
+        genes = tuple(consensus_gene([nongenic_to_locus.get(p[i].gene, p[i].gene) for p in pieces])
                       for i in range(len(pieces[0])))
         if genes[0] in gene_to_all_exons:  # 5' gene is annotated
             genes_to_reads[genes].extend(reads)
@@ -511,10 +533,10 @@ def fusion_read_positions(reads, read_to_pieces, num_loci):
             good_reads.append(read)
             for i in range(num_loci - 1):
                 # positive where the pieces overlap in the read, negative where bases between them are unaligned
-                read_gaps[i].append(pieces[i][1][0] - pieces[i + 1][0][0])
+                read_gaps[i].append(pieces[i].end.qpos - pieces[i + 1].start.qpos)
             for i in range(num_loci):
-                piece_ends[i][0].append(pieces[i][0][1])
-                piece_ends[i][1].append(pieces[i][1][1])
+                piece_ends[i][0].append(pieces[i].start.refpos)
+                piece_ends[i][1].append(pieces[i].end.refpos)
     return good_reads, read_gaps, piece_ends
 
 
@@ -623,11 +645,11 @@ def call_fusion(fusion_genes, reads, read_to_pieces, genetoinfo, chroms, max_dis
 
 def _num_genes(pieces):
     "the number of distinct genes or non-genic loci of a read's pieces"
-    return len({piece[2] for piece in pieces})
+    return len({piece.gene for piece in pieces})
 
 
 def _query_span(piece):
-    return min(piece[0][0], piece[1][0]), max(piece[0][0], piece[1][0])
+    return min(piece.start.qpos, piece.end.qpos), max(piece.start.qpos, piece.end.qpos)
 
 
 def _singly_aligned(pieces):
