@@ -57,7 +57,13 @@ Options to consider:
     fusion does not report: to find those, align with a smaller ``-G`` and lower flair
     fusion's ``--min_dist_between_breakpoints`` to match.
 ``--MD``
-    Adds the MD tags that ``identify_vars.py`` needs to find the reads' mismatches.
+    Adds the MD tag, which records the reference base at each mismatch, so a program
+    reading the BAM can find the mismatches without the genome FASTA.  No FLAIR
+    subcommand reads it from the genome alignment; FLAIR adds ``--MD`` to the
+    transcriptome alignments it makes itself.  It is here because the other tools run
+    over this BAM may use it: the variant caller and the phasing tool that prepare
+    ``flair isoalleles``' input, and samtools.  Dropping it makes a smaller BAM that
+    FLAIR reads just the same.
 ``--secondary=no``
     Leaves out secondary alignments.  FLAIR uses each read's primary alignment, and
     ``flair fusion`` its supplementary ones.
