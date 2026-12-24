@@ -117,6 +117,10 @@
     flair unless given `--force`, which uses each name as its gene id too.
     `identify_gene_isoform`, `annotate_aaseq_with_uniprot`, the uninstalled
     `predict_aaseq_withvar.py` and `plot_isoform_usage --vcf` are gone.
+  * `flair transcriptome --read_discards` failed with a KeyError on every run that
+    reached the final support filter: a spliced isoform that filter drops has no row
+    in the realignment's read map, which the option read to name the reads.  The
+    reads counted for such an isoform are its own.
   * fixed problems with some diffsplice_fishers_exact, and other
     auxiliary console script installs
   * flair now uses real subcommands, so `flair <subcommand> --help` and the

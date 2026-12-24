@@ -1632,8 +1632,10 @@ def unpadded_exons(exons, unpadded_ends, name=None):
 def _isoform_read_names(isoform, tname, transcript_to_reads):
     """The names of the reads counted for an isoform: a single-exon or promoted subset
     isoform has its own, and the reads of the other spliced ones are in the read map
-    the realignment wrote"""
-    if isoform.juncs == () or isoform.backup_subset:
+    the realignment wrote.  A spliced isoform the final support filter drops has no row
+    in that map; the reads counted for it are its own, as iso_to_counts records the
+    same number."""
+    if isoform.juncs == () or isoform.backup_subset or tname not in transcript_to_reads:
         return [read.name for read in isoform.reads]
     return transcript_to_reads[tname]
 

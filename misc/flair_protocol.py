@@ -378,7 +378,7 @@ def spliceevents_steps(args, samples):
     manifest = _out(args, 'spliceevents', 'manifest.tsv')
     steps = [Step('spliceevents.manifest', None, [manifest],
                   _write_lines(manifest, ['\t'.join([s['sample'], s['bam']]) for s in samples])),
-             Step('spliceevents', [args.flair, 'spliceevents', '-m', manifest, '-g', args.genome, '-f', args.gtf,
+             Step('spliceevents', [args.flair, 'spliceevents', '--manifest', manifest, '-g', args.genome, '-f', args.gtf,
                                    *_junction_options(args), '-o', _out(args, 'spliceevents', PREFIX),
                                    '-t', str(args.threads)],
                   [spliceevents_counts(args)])]

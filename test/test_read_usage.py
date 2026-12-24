@@ -148,6 +148,17 @@ def _stage_totals(path):
             for key, both in ends.items() if ENTERED in both and LEFT in both}
 
 
+def usage_table(name):
+    """The run's own output if the suite has produced it, and otherwise the committed
+    expected file.  lib-tests runs after the targets that write these, so make test
+    checks what the current code produces; run alone the tests check the committed
+    files, which the suite's own diffs tie to a run.  Beside this file either way, so
+    the tests pass wherever pytest is run from."""
+    here = os.path.dirname(__file__)
+    produced = os.path.join(here, 'output', name)
+    return produced if os.path.exists(produced) else os.path.join(here, 'expected', name)
+
+
 @pytest.mark.parametrize('table', ('test-transcriptome.read_usage.tsv',
                                    'test-quantify.read_usage.tsv',
                                    'test-spliceevents.read_usage.tsv',
@@ -159,8 +170,7 @@ def _stage_totals(path):
                                    'test-diffsplice.read_usage.tsv',
                                    'test-isoalleles.read_usage.tsv'))
 def test_every_stage_of_a_run_closes(table):
-    # beside this file, so the test passes wherever pytest is run from
-    totals = _stage_totals(os.path.join(os.path.dirname(__file__), 'expected', table))
+    totals = _stage_totals(usage_table(table))
     assert len(totals) > 0
     assert {key: total for key, total in totals.items()
             if total[0] - total[1] != total[2]} == {}
@@ -193,9 +203,8 @@ def _read_unit_counts(path):
 @pytest.mark.parametrize('run', ('test-transcriptome', 'test-spliceevents', 'test-quantify',
                                  'test-fusion'))
 def test_the_named_reads_count_the_same_as_the_counts(run):
-    here = os.path.dirname(__file__)
-    discards, named = _discard_counts(os.path.join(here, f'expected/{run}.read_discards.tsv'))
-    counted = _read_unit_counts(os.path.join(here, f'expected/{run}.read_usage.tsv'))
+    discards, named = _discard_counts(usage_table(f'{run}.read_discards.tsv'))
+    counted = _read_unit_counts(usage_table(f'{run}.read_usage.tsv'))
     assert discards == counted
     # one row per read per stage.  A name repeats across samples and regions, and
     # across stages: a read whose junction correction failed is still given to the

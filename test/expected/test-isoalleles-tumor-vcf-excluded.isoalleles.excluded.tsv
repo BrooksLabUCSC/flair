@@ -1,0 +1,2 @@
+gene_id	variant	normal_reads	isoform_ids	reason
+FLG00000002	chr17:64499700:G>A	1	FLT00000003,FLT00000004	tumor-only call with 1 normal reads (< 100000): germline can't be ruled out

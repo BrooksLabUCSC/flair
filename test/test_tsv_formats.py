@@ -254,3 +254,52 @@ def test_isoalleles_tables_round_trip(tmp_path, table):
         writer.writeRow(row)
     with IsoallelesTableReader(path, table) as reader:
         assert [list(r) for r in reader] == [row]
+
+
+##
+# The header lines of the four modules R reads, asserted literally.  The round trip
+# tests above pass on a renamed or reordered column, as the writer and the reader
+# change together; the R scripts name these columns themselves, so a change there
+# breaks diffexp or diffsplice rather than any test.
+##
+
+def header_of(path):
+    "the file's first line, split on tabs"
+    with open(path) as fh:
+        return fh.readline().rstrip('\n').split('\t')
+
+
+def test_deseq2_counts_header_starts_blank_for_r_row_names(tmp_path):
+    # diffExp_deseq2.R reads it with row.names = 1, which requires the first header
+    # cell to be empty; naming that column would shift every sample column in R
+    path = tsv_path(tmp_path, 'x.genes.counts.tsv')
+    write_deseq2_counts(path, ['s1', 's2'], ['g1'], [[3, 4]])
+    assert header_of(path) == ['', 's1', 's2']
+
+
+def test_drimseq_counts_header_is_the_three_id_columns_and_the_samples(tmp_path):
+    # flair_drimseq.R selects feature_id, coordinate and the sample columns by name,
+    # and renames coordinate to gene_id
+    path = tsv_path(tmp_path, 'x.drimseq.counts.tsv')
+    with drimseq_counts_writer(path, ['s1', 's2']) as writer:
+        writer.writeRow(['1', 'g1', 'i1', 2, 3])
+    assert header_of(path) == ['irow', 'gene_id', 'feature_id', 's1', 's2']
+
+
+def test_formula_matrix_header_names_the_sample_and_the_condition(tmp_path):
+    # the R scripts read formulaDF$sample_id and build the design from condition
+    path = tsv_path(tmp_path, 'x.formula.tsv')
+    write_formula_matrix(path, [FormulaRow('s1', 'a', None)], with_batch=False)
+    assert header_of(path) == ['sample_id', 'condition']
+    batched = tsv_path(tmp_path, 'x.formula.batch.tsv')
+    write_formula_matrix(batched, [FormulaRow('s1', 'a', 'b1')], with_batch=True)
+    assert header_of(batched) == ['sample_id', 'condition', 'batch']
+
+
+def test_iso_usage_header_is_the_eleven_columns_in_order(tmp_path):
+    path = tsv_path(tmp_path, 'x.iso_usage.tsv')
+    with iso_usage_writer(path, 'a', 'b') as writer:
+        writer.writeRow(['g1', 'i1', 0.5, 0.5, 1, 1, 1, 1, 0.5, 0.5, 0.0])
+    assert header_of(path) == ['gene_id', 'isoform_id', 'fisher_pval', 'fisher_adj_pval',
+                               'this_iso_a_count', 'this_iso_b_count', 'other_isos_a_count',
+                               'other_isos_b_count', 'a_PSI', 'b_PSI', 'delta_PSI']

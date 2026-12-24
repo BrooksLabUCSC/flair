@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Write reads of an in-frame fusion transcript, so the fusion has a predicted protein.
+
+Every fusion isoform of the simulated reads is PTC or NGO, so both expected
+fusions.aaseq.tsv files are header lines and no fusion target checks a predicted
+protein.  The reads here are of a transcript built from the annotation's own CDS
+exons, joined where the reading frame continues, so the fusion isoform is PRO and an
+amino acid sequence is written.
+
+The exons are given as a spec file, one line per piece:
+
+    CHROM STRAND START-END,START-END,...
+
+listed 5' to 3' along the transcript, the 5' gene's piece first.  Coordinates are
+1-based and inclusive, as a GTF gives them; a piece on the - strand is reverse
+complemented.  The lengths before the last piece must be a multiple of 3, or the
+frame breaks at the join and the isoform is PTC again.
+
+The reads include substitutions, deletions and insertions.  Reads of the exact genomic
+sequence are rejected at the realignment stage, every read counted as
+no_transcript_passed, and the run reports no fusion at all.
+"""
+import argparse
+import random
+import sys
+
+import pysam
+
+COMPLEMENT = str.maketrans('ACGTN', 'TGCAN')
+
+
+def parse_args():
+    desc = "write reads of an in-frame fusion transcript built from annotated CDS exons"
+    parser = argparse.ArgumentParser(description=desc)
+    parser.add_argument('genome', help="genome FASTA, indexed")
+    parser.add_argument('spec_file', help="file of CHROM STRAND START-END,... pieces, 5' to 3'")
+    parser.add_argument('--reads', type=int, default=16,
+                        help="reads written (default: %(default)s)")
+    parser.add_argument('--error_rate', type=float, default=0.03,
+                        help="per-base error rate (default: %(default)s)")
+    parser.add_argument('--seed', type=int, default=23,
+                        help="random seed, so the reads are the same each run (default: %(default)s)")
+    return parser.parse_args()
+
+
+def read_spec(spec_file):
+    "the pieces as (chrom, strand, [(start, end), ...]), ignoring blank lines and comments"
+    pieces = []
+    for line in open(spec_file):
+        text = line.split('#')[0].strip()
+        if text:
+            chrom, strand, spans = text.split()
+            pieces.append((chrom, strand, [tuple(int(p) for p in span.split('-'))
+                                           for span in spans.split(',')]))
+    return pieces
+
+
+def exon_sequence(genome, chrom, strand, start, end):
+    "one exon, 5' to 3' along the transcript"
+    seq = genome.fetch(chrom, start - 1, end).upper()
+    return seq.translate(COMPLEMENT)[::-1] if strand == '-' else seq
+
+
+def piece_sequence(genome, chrom, strand, spans):
+    """The piece's exons joined in the order given, each reverse complemented when it is
+    on the - strand.  Reverse complementing the concatenation instead would also reverse
+    the exon order, which the spans already give 5' to 3'."""
+    return ''.join(exon_sequence(genome, chrom, strand, start, end) for start, end in spans)
+
+
+def check_frame(pieces, lengths, spec_file):
+    "the pieces before the last are each a multiple of 3, so the frame continues at the join"
+    for (chrom, _, spans), length in zip(pieces[:-1], lengths[:-1]):
+        if length % 3 != 0:
+            raise SystemExit(f"{spec_file}: the piece {chrom}:{spans[0][0]}-{spans[-1][1]} is "
+                             f"{length} bases, which is not a multiple of 3, so the reading frame "
+                             f"breaks at the join and the isoform is PTC; drop or add an exon to "
+                             f"make its length a multiple of 3")
+
+
+def with_errors(seq, error_rate, rand):
+    "the sequence with substitutions, deletions and insertions, which realignment requires"
+    out = []
+    for base in seq:
+        roll = rand.random()
+        if roll < error_rate * 0.6:
+            out.append(rand.choice('ACGT'))
+        elif roll < error_rate * 0.8:
+            pass
+        elif roll < error_rate:
+            out.extend([base, rand.choice('ACGT')])
+        else:
+            out.append(base)
+    return ''.join(out)
+
+
+def write_reads(out, seq, num_reads, error_rate, rand):
+    "reads of the transcript, their ends varied, as end clustering groups identical ends"
+    for num in range(num_reads):
+        trimmed = seq[rand.randint(0, 20):len(seq) - rand.randint(0, 50)]
+        read = with_errors(trimmed, error_rate, rand)
+        out.write(f'@inframe-fusion-read{num}\n{read}\n+\n{"I" * len(read)}\n')
+
+
+def main():
+    args = parse_args()
+    pieces = read_spec(args.spec_file)
+    genome = pysam.FastaFile(args.genome)
+    seqs = [piece_sequence(genome, chrom, strand, spans) for chrom, strand, spans in pieces]
+    check_frame(pieces, [len(seq) for seq in seqs], args.spec_file)
+    write_reads(sys.stdout, ''.join(seqs), args.reads, args.error_rate, random.Random(args.seed))
+
+
+main()
