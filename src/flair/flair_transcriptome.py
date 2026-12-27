@@ -559,6 +559,48 @@ def _juncs_outside_gene(juncs, gene, annots):
     spans = [_gene_span(g, annots) for g in gene_ids]
     return juncs[0].start < min(s for s, e in spans) or juncs[-1].end > max(e for s, e in spans)
 
+def _contained_in_novel_iso(novel_iso_id, name, support, all_isoforms, juncs, first_exon,
+                            last_exon, unique_seq_bound):
+    """Is this candidate contained in novel_iso_id, with the boundaries that isoform gives
+    it added to unique_seq_bound.
+
+    Only a superset with enough support to be reported itself can make this a subset.  A
+    full-length isoform still removes its truncated subsets however many reads they have,
+    but one with too few reads to keep can't take a well-supported isoform with it: its
+    reads, which don't cover the superset's extra exons, would be left unassigned.
+
+    It is contained only in an isoform holding both its first and its last exon: with the
+    two from different isoforms, no one isoform contains it.  Unique sequence boundaries
+    come from any isoform with its junctions, whose truncated reads could otherwise look
+    like this one's."""
+    if novel_iso_id == name or all_isoforms[novel_iso_id].score < support:
+        return False
+    terminal_exon_is_subset = [0, 0]  # first exon is a subset, last exon is a subset
+    _check_novel_iso_subset(novel_iso_id, all_isoforms, juncs, first_exon, last_exon,
+                            terminal_exon_is_subset, [], unique_seq_bound)
+    return sum(terminal_exon_is_subset) == 2
+
+
+def _record_containing_iso(otheriso, isoform, novel_iso_id, juncs, truncated, superset_support,
+                           supersets, any_gene_superset):
+    """One isoform containing this candidate: whether it truncates either end, and its
+    support when it counts against the candidate.
+
+    An isoform within its gene's junctions isn't taken to be a fragment of another gene's
+    isoform, as of a readthrough or of an overlapping gene containing it, while one
+    reaching past them, as a fragment spanning a readthrough junction, is.  A subset kept
+    or promoted (promote_backup_subsets) keeps the gene it was assigned."""
+    # its junctions are a contiguous run of the other's: a side short of the other's
+    # first or last junction has an internal exon there
+    first = otheriso.juncs.index(juncs[0])
+    truncated[0] |= first > 0
+    truncated[1] |= first + len(juncs) < len(otheriso.juncs)
+    if any_gene_superset or otheriso.gene_id == isoform.gene_id:
+        superset_support.append(otheriso.score)
+        if supersets is not None:
+            supersets.append(novel_iso_id)
+
+
 def filter_spliced_iso(filter_type, support, juncs, exons, name, score, annots,
                        junc_to_names, all_isoforms,
                        strand, end_window=0, ss_window=0, supersets=None):
@@ -579,37 +621,11 @@ def filter_spliced_iso(filter_type, support, juncs, exons, name, score, annots,
     truncated = [False, False]  # its first or last exon is inside a containing isoform's internal exon
     unique_seq_bound = []
     for novel_iso_id in novel_isos:
-        # only a superset with enough support to be reported itself can make this
-        # a subset.  A full-length isoform still removes its truncated subsets
-        # however many reads they have, but one with too few reads to keep can't
-        # take a well-supported isoform with it: its reads, which don't cover the
-        # superset's extra exons, would be left unassigned
-        if novel_iso_id != name and all_isoforms[novel_iso_id].score >= support:
-            # this is a subset only of an isoform containing both its first and its
-            # last exon: with the two from different isoforms, no one isoform
-            # contains it.  Unique sequence boundaries come from any isoform with its
-            # junctions, whose truncated reads could otherwise look like this one's
-            terminal_exon_is_subset = [0, 0]  # first exon is a subset, last exon is a subset
-            _check_novel_iso_subset(novel_iso_id, all_isoforms,
-                                    juncs, first_exon, last_exon, terminal_exon_is_subset,
-                                    [], unique_seq_bound)
-            if sum(terminal_exon_is_subset) == 2:
-                otheriso = all_isoforms[novel_iso_id]
-                contained = True
-                # its junctions are a contiguous run of the other's: a side short
-                # of the other's first or last junction has an internal exon there
-                first = otheriso.juncs.index(juncs[0])
-                truncated[0] |= first > 0
-                truncated[1] |= first + len(juncs) < len(otheriso.juncs)
-                # an isoform within its gene's junctions isn't taken to be a fragment
-                # of another gene's isoform, as of a readthrough or of an overlapping
-                # gene containing it, while one reaching past them, as a fragment
-                # spanning a readthrough junction, is.  A subset kept or promoted
-                # (promote_backup_subsets) keeps the gene it was assigned
-                if any_gene_superset or otheriso.gene_id == isoform.gene_id:
-                    superset_support.append(otheriso.score)
-                    if supersets is not None:
-                        supersets.append(novel_iso_id)
+        if _contained_in_novel_iso(novel_iso_id, name, support, all_isoforms, juncs, first_exon,
+                                   last_exon, unique_seq_bound):
+            contained = True
+            _record_containing_iso(all_isoforms[novel_iso_id], isoform, novel_iso_id, juncs,
+                                   truncated, superset_support, supersets, any_gene_superset)
     # the transcript's ends aren't known yet, so these are all the boundaries,
     # for unique_bounds_past to choose from once they are
     unique_seq_bound = sorted(set(unique_seq_bound))
@@ -968,30 +984,36 @@ def _spliced_group_reads(groups):
 ####
 # single-exon transcript processing
 ####
+def _single_exon_contained_in(exon, single_exon, isoform, all_isoforms):
+    """Does exon of the overlap group contain single_exon, within
+    SINGLE_EXON_OVERLAP_MARGIN?  The end variants of one cluster of reads aren't
+    compared with each other: they were selected as its ends (_end_variants)."""
+    same_cluster = (isoform.end_variant_cluster is not None and exon.name != ''
+                    and all_isoforms[exon.name].end_variant_cluster == isoform.end_variant_cluster)
+    return (not same_cluster and exon != single_exon
+            and (exon.start - SINGLE_EXON_OVERLAP_MARGIN) <= single_exon.start
+            and single_exon.end <= (exon.end + SINGLE_EXON_OVERLAP_MARGIN))
+
+
+def _above_containing_single_exon(args, exon, isoform, all_isoforms):
+    "is the isoform expressed above the single-exon isoform containing it, by the --filter ratio"
+    other_score = all_isoforms[exon.name].score
+    ratio = subset_support_ratio(args.filter) or SINGLE_EXON_EXPRESSION_RATIO
+    return isoform.score >= args.single_exon_support and other_score * ratio < isoform.score
+
+
 def filter_single_exon_iso(args, single_exon, curr_group, all_isoforms):
-    """Check if a single-exon isoform passes filtering against its overlap group.
-    The end variants of one cluster of reads aren't compared with each other: they
-    were selected as its ends (_end_variants)."""
+    "Check if a single-exon isoform passes filtering against its overlap group."
     isoform = all_isoforms[single_exon.name]
     expression_comp_with_superset = []
-    is_contained = False
     for exon in curr_group:
-        same_cluster = (isoform.end_variant_cluster is not None and exon.name != ''
-                        and all_isoforms[exon.name].end_variant_cluster == isoform.end_variant_cluster)
-        if (not same_cluster) and exon != single_exon:
-            if ((exon.start - SINGLE_EXON_OVERLAP_MARGIN) <= single_exon.start and
-                    single_exon.end <= (exon.end + SINGLE_EXON_OVERLAP_MARGIN)):
-                if exon.name == '' or args.filter == 'nosubset':  # is exon from spliced transcript
-                    is_contained = True
-                    break  # filter out
-                else:  # is other single exon - check relative expression, by the --filter ratio
-                    other_score = all_isoforms[exon.name].score
-                    ratio = subset_support_ratio(args.filter) or SINGLE_EXON_EXPRESSION_RATIO
-                    if isoform.score >= args.single_exon_support and other_score * ratio < isoform.score:
-                        expression_comp_with_superset.append(True)
-                    else:
-                        expression_comp_with_superset.append(False)
-    return not is_contained and all(expression_comp_with_superset)
+        if _single_exon_contained_in(exon, single_exon, isoform, all_isoforms):
+            if exon.name == '' or args.filter == 'nosubset':  # is exon from spliced transcript
+                return False  # contained in a spliced transcript's exon: filter out
+            # is other single exon - check relative expression, by the --filter ratio
+            expression_comp_with_superset.append(
+                _above_containing_single_exon(args, exon, isoform, all_isoforms))
+    return all(expression_comp_with_superset)
 
 
 def filter_single_exon_group(args, curr_group, all_isoforms, firstpass, utr_fragment, usage):

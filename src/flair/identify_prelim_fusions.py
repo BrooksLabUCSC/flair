@@ -147,42 +147,58 @@ def get_exon_intron_blocks(read):
     return intron_blocks, exon_blocks
 
 
+def _junction_gene(juncs_to_gene, chrom, intron_blocks):
+    """The gene most of the piece's junctions are in, or None when none of them is in a
+    gene.  The genes of a junction are a set, and most_common broke a tie by the order it
+    was iterated in, which per-process string hashing makes a different gene from one run
+    to the next.  The gene id breaks it, so a piece whose junctions are in a gene and in a
+    readthrough of the same length is the same gene's in every run."""
+    found_genes = []
+    for j in intron_blocks:
+        if j in juncs_to_gene[chrom]:
+            found_genes.extend(juncs_to_gene[chrom][j])
+    if len(found_genes) == 0:
+        return None
+    counts = Counter(found_genes)
+    return min(counts, key=lambda gene: (-counts[gene], gene))
+
+
+def _gene_exonic_overlaps(gene_positions, gene_to_all_exons, exon_blocks, thisdir):
+    "(overlapping bases, gene) for each gene on thisdir whose exons the blocks overlap"
+    s, e = exon_blocks[0][0], exon_blocks[-1][1]
+    overlaps = []
+    for start, end, strand, gene in gene_positions:
+        if start > e:  # requires sorted
+            break
+        if strand == thisdir and min(e, end) > max(start, s):  # require strand match
+            totoverlap = exonic_overlap(exon_blocks, gene_to_all_exons.get(gene, ()))
+            if totoverlap > 0:
+                overlaps.append((totoverlap, gene))
+    return overlaps
+
+
+def _exon_overlapping_gene(chrom_to_gene_pos, gene_to_all_exons, chrom, exon_blocks, thisdir):
+    """The gene on the piece's strand whose exons its aligned blocks overlap by the most
+    bases, or None when none does.  A piece in a gene's introns, or spliced across its
+    exons without aligning to them, is not the gene's: it's a non-genic locus."""
+    gene_overlaps = _gene_exonic_overlaps(chrom_to_gene_pos[chrom], gene_to_all_exons, exon_blocks,
+                                          thisdir)
+    if len(gene_overlaps) == 0:
+        return None
+    gene_overlaps.sort(reverse=True)
+    return gene_overlaps[0][1]
+
+
 def getCorrectGene(chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, chrom, readblocks, thisdir):
     intron_blocks, exon_blocks = readblocks
+    non_genic = (chrom, exon_blocks[0][0], exon_blocks[-1][1])  # chrom + ':' + str(round(exon_blocks[0][0], -4))
     if chrom not in chrom_to_gene_pos:
-        my_gene = (chrom, exon_blocks[0][0], exon_blocks[-1][1])  # chrom + ':' + str(round(exon_blocks[0][0], -4))
-    else:
-        found_genes = []
-        for j in intron_blocks:
-            if j in juncs_to_gene[chrom]:
-                found_genes.extend(juncs_to_gene[chrom][j])
-        if len(found_genes) > 0:
-            # the genes of a junction are a set, and most_common broke a tie by the
-            # order it was iterated in, which per-process string hashing makes a
-            # different gene from one run to the next.  The gene id breaks it, so a
-            # piece whose junctions are in a gene and in a readthrough of the same
-            # length is the same gene's in every run
-            counts = Counter(found_genes)
-            my_gene = min(counts, key=lambda gene: (-counts[gene], gene))
-        else:
-            # a gene on the piece's strand that its aligned blocks overlap the exons of
-            # by the most bases.  A piece in a gene's introns, or spliced across its exons
-            # without aligning to them, is not the gene's: it's a non-genic locus
-            s, e = exon_blocks[0][0], exon_blocks[-1][1]
-            gene_overlaps = []
-            for start, end, strand, gene in chrom_to_gene_pos[chrom]:
-                if start > e:  # requires sorted
-                    break
-                if strand == thisdir and min(e, end) > max(start, s):  # require strand match
-                    totoverlap = exonic_overlap(exon_blocks, gene_to_all_exons.get(gene, ()))
-                    if totoverlap > 0:
-                        gene_overlaps.append((totoverlap, gene))
-            if len(gene_overlaps) > 0:
-                gene_overlaps.sort(reverse=True)
-                my_gene = gene_overlaps[0][1]
-            else:
-                my_gene = (chrom, exon_blocks[0][0], exon_blocks[-1][1])  # chrom + ':' + str(round(exon_blocks[0][0], -4))
-    return my_gene
+        return non_genic
+    my_gene = _junction_gene(juncs_to_gene, chrom, intron_blocks)
+    if my_gene is None:
+        my_gene = _exon_overlapping_gene(chrom_to_gene_pos, gene_to_all_exons, chrom, exon_blocks,
+                                         thisdir)
+    return non_genic if my_gene is None else my_gene
 
 
 def name_nongenic_group(ognongenic_to_genes, group, chrom, start, end):

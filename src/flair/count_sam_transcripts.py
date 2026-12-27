@@ -698,6 +698,44 @@ def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_
         return None, read_usage.EXCESS_CLIPPING
     return [best.assignment(), ], None
 
+def _clipping_within_buffer(stringent, genomicclipping, query_clipping, soft_clipping_buffer,
+                            no_extra_clipping):
+    """Is the alignment's soft clipping within the buffer?  Only without stringent is it
+    checked here: a stringent assignment takes the clipping into the ends and checks it
+    there, with them.  With the genomic clipping known, the clipping past it must be
+    within the buffer, or be none with no_extra_clipping; without it, the buffer is
+    doubled."""
+    if stringent:
+        return True
+    if genomicclipping is None:
+        return (query_clipping[0] < soft_clipping_buffer * 2
+                and query_clipping[1] < soft_clipping_buffer * 2)
+    if no_extra_clipping:
+        return query_clipping[0] <= 0 and query_clipping[1] <= 0
+    return query_clipping[0] < soft_clipping_buffer and query_clipping[1] < soft_clipping_buffer
+
+
+def _add_passing_transcript(passing_transcripts, outcomes, tname, exoninfo, thist, tendpos, gtstrand,
+                            output_endpos, query_clipping, matchvals, splice_divergence, stringent):
+    "the alignment's fit to the transcript, unless stringent requires junctions it doesn't span"
+    left_end_info, right_end_info = identify_corrected_ends(exoninfo, thist.startpos, tendpos, gtstrand,
+                                                            tname, output_endpos, thist.tlen, query_clipping)
+    # a read inside one exon of a spliced transcript covers no junction, and leaves one
+    # or both indexes None
+    covered_sj = _covered_splice_junctions(left_end_info.junction_index, right_end_info.junction_index)
+    # stringent assignments must span all of a spliced transcript's junctions, which
+    # calc_final_iso_support relies on.  The end checks should ensure it; this keeps a
+    # gap in them from reaching there
+    if stringent and len(exoninfo) > 1 and covered_sj != len(exoninfo) - 1:
+        outcomes[read_usage.NOT_FULL_LENGTH] += 1
+        return
+    passing_transcripts.append(
+        TranscriptFit(splice_divergence=splice_divergence, align_score=thist.alignscore,
+                      matched=sum(matchvals), covered_juncs=covered_sj,
+                      clipping=sum(query_clipping), tlen=thist.tlen, tname=tname,
+                      left_end=left_end_info, right_end=right_end_info))
+
+
 def filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel_detected, exoninfo, thist,
                                      coverage, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
                                      fusion_breakpoints, trust_ends, genomicclipping, soft_clipping_buffer,
@@ -708,43 +746,22 @@ def filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel
     its alignments is the detail of that row (read_usage.alignments_label)."""
     if indel_detected:
         outcomes[read_usage.LARGE_INDEL] += 1
-    else:
-        splice_divergence = check_stringent_and_splice(exoninfo, thist.name, coverage, thist.tlen, blockstarts, blocksizes,
-                                                       thist.startpos, tendpos, info.transcript_to_bp_ss_index,
-                                                       info.transcript_to_unique_bounds,
-                                                       stringent=stringent, check_splice=check_splice,
-                                                       fusion_breakpoints=fusion_breakpoints,
-                                                       trust_ends=trust_ends)
-        if splice_divergence is not None:
-            # if not stringent, check soft clipping here, otherwise clipping gets incorporated into ends and checked later
-            # not stringent, has genomic clipping info: clipping beyond the genomic
-            #   clipping less than the buffer, or none with no_extra_clipping
-            # not stringent, no genomic clipping info: check clipping with extended buffer (double buffer)
-            # stringent: clipping is checked later, with the ends
-            if (not stringent and genomicclipping is not None
-                and ((query_clipping[0] <= 0 and query_clipping[1] <= 0) if no_extra_clipping
-                     else (query_clipping[0] < soft_clipping_buffer and query_clipping[1] < soft_clipping_buffer))) \
-                    or (not stringent and genomicclipping is None and (query_clipping[0] < soft_clipping_buffer * 2 and query_clipping[1] < soft_clipping_buffer * 2)) \
-                    or stringent:
-                left_end_info, right_end_info = identify_corrected_ends(exoninfo, thist.startpos, tendpos, gtstrand, tname, output_endpos, thist.tlen, query_clipping)
-                # a read inside one exon of a spliced transcript covers no junction, and
-                # leaves one or both indexes None
-                covered_sj = _covered_splice_junctions(left_end_info.junction_index, right_end_info.junction_index)
-                # stringent assignments must span all of a spliced transcript's
-                # junctions, which calc_final_iso_support relies on.  The end checks
-                # should ensure it; this keeps a gap in them from reaching there
-                if stringent and len(exoninfo) > 1 and covered_sj != len(exoninfo) - 1:
-                    outcomes[read_usage.NOT_FULL_LENGTH] += 1
-                    return
-                passing_transcripts.append(
-                    TranscriptFit(splice_divergence=splice_divergence, align_score=thist.alignscore,
-                                  matched=sum(matchvals), covered_juncs=covered_sj,
-                                  clipping=sum(query_clipping), tlen=thist.tlen, tname=tname,
-                                  left_end=left_end_info, right_end=right_end_info))
-            else:
-                outcomes[read_usage.EXCESS_CLIPPING] += 1
-        else:
-            outcomes[read_usage.FAILED_SPLICE_CHECK] += 1
+        return
+    splice_divergence = check_stringent_and_splice(exoninfo, thist.name, coverage, thist.tlen, blockstarts, blocksizes,
+                                                   thist.startpos, tendpos, info.transcript_to_bp_ss_index,
+                                                   info.transcript_to_unique_bounds,
+                                                   stringent=stringent, check_splice=check_splice,
+                                                   fusion_breakpoints=fusion_breakpoints,
+                                                   trust_ends=trust_ends)
+    if splice_divergence is None:
+        outcomes[read_usage.FAILED_SPLICE_CHECK] += 1
+        return
+    if not _clipping_within_buffer(stringent, genomicclipping, query_clipping, soft_clipping_buffer,
+                                   no_extra_clipping):
+        outcomes[read_usage.EXCESS_CLIPPING] += 1
+        return
+    _add_passing_transcript(passing_transcripts, outcomes, tname, exoninfo, thist, tendpos, gtstrand,
+                            output_endpos, query_clipping, matchvals, splice_divergence, stringent)
 
 
 def get_best_transcript(tinfo, info, genomicclipping,
