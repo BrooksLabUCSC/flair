@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import logging
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.cli_help import FlairHelpFormatter
 from flair.gtf_io import gtf_record_parser, GtfAttrsSet
@@ -67,16 +68,23 @@ def write_bed_row(include_gene, name_sep, iso_to_cds, prev_transcript, blockstar
         extraCols=extra_cols).write(fh)
 
 
-def _check_one_transcript(gtf, transcript_id, info, rec):
+class TranscriptInfo(NamedTuple):
+    "where a transcript of the GTF is and the gene it belongs to"
+    chrom: str
+    strand: str
+    gene_id: str
+
+
+def _check_one_transcript(gtf, transcript_id, was, rec):
     """the exons of a transcript id must be of one transcript: the id repeated across
     genes, or across chromosomes, was written as one BED row with the exons of both,
     the second transcript's exons placed on the first's chromosome"""
-    was = (info[0], info[1], info[2])
-    now = (rec.chrom, rec.strand, rec.gene_id)
+    now = TranscriptInfo(rec.chrom, rec.strand, rec.gene_id)
     if was != now:
         raise FlairInputDataError(
             f"{gtf}: transcript_id {transcript_id} is used twice, on "
-            f"{was[0]} {was[1]} in gene {was[2]} and on {now[0]} {now[1]} in gene {now[2]}; "
+            f"{was.chrom} {was.strand} in gene {was.gene_id} and on "
+            f"{now.chrom} {now.strand} in gene {now.gene_id}; "
             "a transcript id must name one transcript of the GTF")
 
 
@@ -98,7 +106,7 @@ def get_iso_info(gtf):
         elif rec.feature == 'exon':
             if rec.transcript_id not in iso_to_exons:
                 iso_to_exons[rec.transcript_id] = []
-                iso_to_info[rec.transcript_id] = (rec.chrom, rec.strand, rec.gene_id)
+                iso_to_info[rec.transcript_id] = TranscriptInfo(rec.chrom, rec.strand, rec.gene_id)
             else:
                 _check_one_transcript(gtf, rec.transcript_id, iso_to_info[rec.transcript_id], rec)
             iso_to_exons[rec.transcript_id].append((rec.start, rec.end))
@@ -109,7 +117,8 @@ def iso_info_from_gtf_data(gtf_data):
     iso_to_cds, iso_to_exons, iso_to_info = {}, {}, {}
     for transcript in gtf_data.transcripts:
         if len(transcript.exons) > 0:
-            iso_to_info[transcript.transcript_id] = (transcript.chrom, transcript.strand, transcript.gene_id)
+            iso_to_info[transcript.transcript_id] = TranscriptInfo(transcript.chrom, transcript.strand,
+                                                                   transcript.gene_id)
             iso_to_exons[transcript.transcript_id] = [(exon.start, exon.end) for exon in transcript.exons]
             if len(transcript.cds_recs) > 0:
                 iso_to_cds[transcript.transcript_id] = [min(cds.start for cds in transcript.cds_recs),

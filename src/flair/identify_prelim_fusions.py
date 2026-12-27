@@ -598,12 +598,27 @@ def outer_bound(positions, low):
     return max(0, outpos)
 
 
+class LocusBounds(NamedTuple):
+    """A locus's padded outer bounds in the direction of its reads, so pos5 is above pos3
+    on the minus strand: their order is what the strand is read from."""
+    pos5: int
+    pos3: int
+
+
+class GenePiece(NamedTuple):
+    "where a preliminary fusion's piece of one gene lies, its bounds in read direction"
+    chrom: str
+    pos5: int
+    pos3: int
+
+
 def locus_bounds(piece_ends):
     "per locus, its padded outer 5' and 3' bounds in the direction of its reads"
     bounds = []
     for starts, ends in piece_ends:
         strand = '+' if median(ends) > median(starts) else '-'
-        bounds.append([outer_bound(starts, strand == '+'), outer_bound(ends, strand == '-')])
+        bounds.append(LocusBounds(outer_bound(starts, strand == '+'),
+                                  outer_bound(ends, strand == '-')))
     return bounds
 
 
@@ -614,9 +629,11 @@ def tss_check(gene_info, bounds5, median5, max_dist_to_tss):
     gene_strand, gene_tss = gene_info.strand, gene_info.tss
     # the most upstream 5' end, shared by 2 or more reads, which with 5' truncated
     # reads is the one near the promoter, or the median one: either counts
-    end5 = bounds5[0] - LOCUS_PADDING if bounds5[0] > bounds5[1] else bounds5[0] + LOCUS_PADDING
+    end5 = (bounds5.pos5 - LOCUS_PADDING if bounds5.pos5 > bounds5.pos3
+            else bounds5.pos5 + LOCUS_PADDING)
     tss_dist = fusion_tss_distance((end5, median5), gene_strand, gene_tss)
-    forward = (gene_strand == '+' and bounds5[0] < bounds5[1]) or (gene_strand == '-' and bounds5[0] > bounds5[1])
+    forward = ((gene_strand == '+' and bounds5.pos5 < bounds5.pos3)
+               or (gene_strand == '-' and bounds5.pos5 > bounds5.pos3))
     if not forward or (max_dist_to_tss is not None and (tss_dist is None or tss_dist > max_dist_to_tss)):
         return False, None
     return True, -1 if tss_dist is None else tss_dist
@@ -674,7 +691,7 @@ def call_fusion(fusion_genes, reads, read_to_pieces, genetoinfo, chroms, max_dis
         return None
     info = {'reads': set(good_reads), 'disttostart': [tss_dist], 'read_gaps': read_gaps}
     for i in range(num_loci):
-        info[fusion_genes[i]] = [chroms[i], bounds[i][0], bounds[i][1]]
+        info[fusion_genes[i]] = GenePiece(chroms[i], bounds[i].pos5, bounds[i].pos3)
     return info
 
 

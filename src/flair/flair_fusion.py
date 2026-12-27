@@ -3,6 +3,7 @@
 import os
 import pysam
 import logging
+from typing import NamedTuple
 from collections import namedtuple
 from flair import FlairInputDataError
 from flair.gtf_to_bed import gtf_data_to_bed
@@ -392,20 +393,28 @@ def gene_exons_and_junctions(genetoexons, genetoinfo, juncs_to_gene):
     return gene_to_all_exons
 
 
+class SpliceSiteLoc(NamedTuple):
+    "a splice site or transcript end, at tpos in the transcript, with the genomic interval around it"
+    tpos: int
+    start: int
+    end: int
+
+
 def intron_locs(exons, strand):
     """transcript positions of a transcript's splice sites, with its two ends, each with
     the genomic interval around it: the intron, or 500 bases past an end"""
     myexons = sorted(exons)
-    mylocs = [[0, myexons[0][0] - 500, myexons[0][0]]]  # add start of transcript
+    mylocs = [SpliceSiteLoc(0, myexons[0][0] - 500, myexons[0][0])]  # add start of transcript
     runningtot = 0
     for i in range(len(myexons) - 1):
         runningtot += myexons[i][1] - myexons[i][0]  # add size of last exon
-        mylocs.append([runningtot, myexons[i][1], myexons[i + 1][0]])  # add intron
+        mylocs.append(SpliceSiteLoc(runningtot, myexons[i][1], myexons[i + 1][0]))  # add intron
     runningtot += myexons[-1][1] - myexons[-1][0]
-    mylocs.append([runningtot, myexons[-1][1], myexons[-1][1] + 500])
+    mylocs.append(SpliceSiteLoc(runningtot, myexons[-1][1], myexons[-1][1] + 500))
     if strand == '-':
-        mylocs = [[runningtot - mylocs[x][0], mylocs[x][1], mylocs[x][2]] for x in range(len(mylocs))]
-    return sorted([x[0] for x in mylocs]), {x[0]: (x[1], x[2]) for x in mylocs}
+        # transcript positions are from the transcript's own 5' end
+        mylocs = [loc._replace(tpos=runningtot - loc.tpos) for loc in mylocs]
+    return sorted([loc.tpos for loc in mylocs]), {loc.tpos: (loc.start, loc.end) for loc in mylocs}
 
 
 def read_annotation(gtf_data):
@@ -434,9 +443,10 @@ def write_prelim_fusions(combchim, bedfile):
             genes = f.split('__')
             startdiststr = ','.join([str(x) for x in combchim[f]['disttostart']])
             for g in genes:
-                strand = '+' if combchim[f][g][1] < combchim[f][g][2] else '-'
-                positions = sorted(combchim[f][g][1:])
-                Bed(combchim[f][g][0], positions[0], positions[1],
+                piece = combchim[f][g]
+                strand = '+' if piece.pos5 < piece.pos3 else '-'
+                positions = sorted((piece.pos5, piece.pos3))
+                Bed(piece.chrom, positions[0], positions[1],
                     name=g + '__' + '--'.join(genes), score=len(combchim[f]['reads']), strand=strand,
                     # the reads again, as a BED score is capped at 1000
                     extraCols=[startdiststr, str(len(combchim[f]['reads']))]).write(bedout)

@@ -4,6 +4,7 @@ read counts, its isoforms, and its best supported breakpoint and isoform, sorted
 final reads.
 """
 from collections import defaultdict
+from typing import NamedTuple
 from flair.output_compress import compressed_path, open_output
 from flair.read_map_tsv import ReadMapReader
 from flair.pycbio.sys import fileOps
@@ -36,23 +37,31 @@ def isoform_read_counts(read_map):
     return {row.isoform_id: len(row.reads) for row in ReadMapReader(read_map)}
 
 
+class FusionPiece(NamedTuple):
+    """One piece of a fusion isoform, from a row of the fusion isoforms BED.  The field
+    order is also the fusion order, so sorting a fusion's pieces puts them 5' to 3'."""
+    pos_in_fusion: int
+    chrom: str
+    start: int
+    end: int
+    strand: str
+
+
 def isoform_pieces(fusion_isoforms_bed):
-    "isoform -> its pieces as (position in fusion, chrom, start, end, strand)"
+    "isoform -> its FusionPieces"
     pieces = defaultdict(list)
     for line in fileOps.iterLines(fusion_isoforms_bed):
         f = line.split('\t')
-        pieces[f[3]].append((int(f[20]), f[0], int(f[1]), int(f[2]), f[5]))
+        pieces[f[3]].append(FusionPiece(int(f[20]), f[0], int(f[1]), int(f[2]), f[5]))
     return pieces
 
 
 def piece_junction(piece5, piece3):
     """the junction of a 5' piece and the 3' piece after it, as chrom:pos(strand) of the
     5' piece's last base and of the 3' piece's first base, 1-based, joined by --"""
-    _, chrom5, start5, end5, strand5 = piece5
-    _, chrom3, start3, end3, strand3 = piece3
-    donor = end5 if strand5 == '+' else start5 + 1
-    acceptor = start3 + 1 if strand3 == '+' else end3
-    return f'{chrom5}:{donor}({strand5})--{chrom3}:{acceptor}({strand3})'
+    donor = piece5.end if piece5.strand == '+' else piece5.start + 1
+    acceptor = piece3.start + 1 if piece3.strand == '+' else piece3.end
+    return f'{piece5.chrom}:{donor}({piece5.strand})--{piece3.chrom}:{acceptor}({piece3.strand})'
 
 
 def isoform_breakpoints(pieces):

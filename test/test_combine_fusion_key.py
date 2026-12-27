@@ -4,7 +4,7 @@ its splice sites at the fusion junctions, so isoforms are taken for one only if 
 share their fusion junctions too.
 """
 from flair.flair_bed import FlairBed
-from flair.flair_combine import organize_isos_by_junc_chain
+from flair.flair_combine import organize_isos_by_junc_chain, IsoformRecord
 
 
 def _piece(name, chrom, strand, exons, pos):
@@ -19,7 +19,8 @@ def _chains(*fusions):
     "fusions as name -> pieces, keyed as load_isos_by_id keys them, by junction chain"
     isotoinfo = {}
     for name, pieces in fusions:
-        isotoinfo[name] = [((bed.pos_in_fusion, bed.chrom, bed.strand, bed.getGaps()), bed) for bed in pieces]
+        isotoinfo[name] = [IsoformRecord((bed.pos_in_fusion, bed.chrom, bed.strand, bed.getGaps()), bed)
+                           for bed in pieces]
     chains = {}
     organize_isos_by_junc_chain(isotoinfo, chains)
     return sorted(sorted(beds[0].name for beds in groups) for groups in chains.values())

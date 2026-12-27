@@ -8,6 +8,8 @@ import itertools
 import logging
 from bisect import bisect_right
 from contextlib import ExitStack
+from dataclasses import dataclass
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.counts_matrix_tsv import CountsRow, write_counts_matrix
 from flair import read_usage
@@ -278,28 +280,45 @@ def make_batches(gene_data, num_batches):
     batches = []
     for chrom, genes in by_chrom.items():
         genes.sort(key=lambda g: (g.left_bound, g.right_bound))
-        loci = []   # [start, end, gene ids, weight]
-        for gene_info in genes:
-            if loci and gene_info.left_bound < loci[-1][1]:
-                loci[-1][1] = max(loci[-1][1], gene_info.right_bound)
-                loci[-1][2].append(gene_info.gene_id)
-                loci[-1][3] += gene_weight(gene_info)
-            else:
-                loci.append([gene_info.left_bound, gene_info.right_bound, [gene_info.gene_id], gene_weight(gene_info)])
         chrom_batches = []
-        for locus in loci:
+        for locus in _overlapping_loci(genes):
             if chrom_batches and chrom_batches[-1]['weight'] < per_batch:
                 batch = chrom_batches[-1]
-                batch['end'] = locus[1]
-                batch['loci'].append((locus[0], locus[1]))
-                batch['gene_ids'].extend(locus[2])
-                batch['weight'] += locus[3]
+                batch['end'] = locus.end
+                batch['loci'].append((locus.start, locus.end))
+                batch['gene_ids'].extend(locus.gene_ids)
+                batch['weight'] += locus.weight
             else:
-                chrom_batches.append({'chrom': chrom, 'start': locus[0], 'end': locus[1], 'loci': [(locus[0], locus[1])],
+                chrom_batches.append({'chrom': chrom, 'start': locus.start, 'end': locus.end,
+                                      'loci': [(locus.start, locus.end)],
                                       'prev_end': chrom_batches[-1]['end'] if chrom_batches else None,
-                                      'gene_ids': list(locus[2]), 'weight': locus[3]})
+                                      'gene_ids': list(locus.gene_ids), 'weight': locus.weight})
         batches.extend(chrom_batches)
     return batches
+
+@dataclass(slots=True)
+class _Locus:
+    """A run of overlapping genes of one chromosome, which a batch never splits.  It is
+    widened and added to as each further gene is merged into it (_overlapping_loci)."""
+    start: int
+    end: int
+    gene_ids: list
+    weight: int
+
+
+def _overlapping_loci(genes):
+    "the genes of one chromosome, in position order, merged into runs that overlap"
+    loci = []
+    for gene_info in genes:
+        if loci and gene_info.left_bound < loci[-1].end:
+            loci[-1].end = max(loci[-1].end, gene_info.right_bound)
+            loci[-1].gene_ids.append(gene_info.gene_id)
+            loci[-1].weight += gene_weight(gene_info)
+        else:
+            loci.append(_Locus(gene_info.left_bound, gene_info.right_bound, [gene_info.gene_id],
+                               gene_weight(gene_info)))
+    return loci
+
 
 def _overlaps_loci(loci, start, end):
     "does start-end overlap any of loci, sorted (start, end) not overlapping each other"
@@ -368,32 +387,44 @@ def is_realigned_to(bed):
     intron as a deletion"""
     return len(bed.blocks) > 1
 
+class SingleExonIsoform(NamedTuple):
+    """A single-exon isoform an unspliced read can be assigned to (single_exon_isoform).
+    The field order is also the tie-break order of that assignment, which sorts the
+    record whole after the distance from the read's ends."""
+    start: int
+    end: int
+    name: str
+    gene_id: str
+
+
 def single_exon_index(gene_data):
-    """The single-exon isoforms of every gene, by chromosome, as (start, end, name,
-    gene id), that unspliced reads are assigned to (single_exon_isoform)"""
+    """The single-exon isoforms of every gene, by chromosome, that unspliced reads are
+    assigned to (single_exon_isoform)"""
     index = {}
     for gene_info in gene_data.values():
         for bed in gene_info.isoform_beds:
             if not is_realigned_to(bed):
                 index.setdefault(bed.chrom, IntervalIndex()).add(
-                    bed.chromStart, bed.chromEnd, (bed.chromStart, bed.chromEnd, bed.name, gene_info.gene_id))
+                    bed.chromStart, bed.chromEnd,
+                    SingleExonIsoform(bed.chromStart, bed.chromEnd, bed.name, gene_info.gene_id))
     for chrom_index in index.values():
         chrom_index.build()
     return index
 
 def single_exon_isoform(read, se_index):
-    """The single-exon isoform an unspliced read is assigned to, as (start, end, name,
-    gene id), or None, without the realignment, as flair transcriptome assigns its
-    unspliced reads: of the single-exon isoforms the read covers more than half of,
-    the one whose ends are nearest the read's, then the leftmost.  Strand isn't
-    known.  The isoforms of every gene are candidates, whatever batch the read is in."""
+    """The SingleExonIsoform an unspliced read is assigned to, or None, without the
+    realignment, as flair transcriptome assigns its unspliced reads: of the single-exon
+    isoforms the read covers more than half of, the one whose ends are nearest the
+    read's, then the leftmost.  Strand isn't known.  The isoforms of every gene are
+    candidates, whatever batch the read is in."""
     chrom_index = se_index.get(read.reference_name)
     if chrom_index is None:
         return None
     start, end = read.reference_start, read.reference_end
     covered = [iso for iso in chrom_index.overlap(start, end)
-               if covers_single_exon(min(iso[1], end) - max(iso[0], start), iso[1] - iso[0])]
-    return min(covered, key=lambda iso: (abs(start - iso[0]) + abs(end - iso[1]),) + iso, default=None)
+               if covers_single_exon(min(iso.end, end) - max(iso.start, start), iso.end - iso.start)]
+    return min(covered, key=lambda iso: (abs(start - iso.start) + abs(end - iso.end),) + iso,
+               default=None)
 
 def _batch_intake_reason(read, loci, prev_end, fusion_reads):
     """Why this batch does not count the alignment, and None where it does: the batch
@@ -451,7 +482,7 @@ def _assign_unspliced_read(read, direct, se_index, usage):
     if iso is None:
         usage.discard(read_usage.DIRECT_ASSIGNMENT, read_usage.NO_SINGLE_EXON_ISOFORM, read.query_name)
     else:
-        direct.setdefault(iso[2], []).append(read.query_name)
+        direct.setdefault(iso.name, []).append(read.query_name)
 
 def _assign_spliced_read(read, direct, fa_fh, clip_fh, chains, genome, trust_ends):
     """a spliced read to the isoform whose junction chain it matches, or written for the

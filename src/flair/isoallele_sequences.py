@@ -8,8 +8,8 @@ from flair.predictProductivity import STOP_CODON_SEQS, calc_ptc
 
 
 def variant_label(key):
-    "a variant (chrom, pos, ref, alt), pos 1-based as in a VCF, as chrom:pos:ref>alt"
-    return f'{key[0]}:{key[1]}:{key[2]}>{key[3]}'
+    "a Variant, its pos 1-based as in a VCF, as chrom:pos:ref>alt"
+    return f'{key.chrom}:{key.pos}:{key.ref}>{key.alt}'
 
 
 def exon_index(exons, pos, ref):
@@ -94,9 +94,9 @@ def _cds_bases_before(iso, key):
     "the isoform's CDS bases 5' of a variant, in transcript order"
     exons = [(b.start, b.end) for b in iso.blocks]
     if iso.strand == '+':
-        lo, hi = iso.thickStart, key[1] - 1
+        lo, hi = iso.thickStart, key.pos - 1
     else:
-        lo, hi = key[1] - 1 + len(key[2]), iso.thickEnd
+        lo, hi = key.pos - 1 + len(key.ref), iso.thickEnd
     return sum(max(0, min(e, hi) - max(s, lo)) for s, e in exons)
 
 
@@ -106,11 +106,11 @@ def frameshift_residue(iso, variants):
     indels add up to a non-multiple of 3.  None if they don't shift it."""
     if iso.thickStart is None or iso.thickEnd is None or iso.thickStart >= iso.thickEnd:
         return None
-    in_cds = sorted((k for k in variants if iso.thickStart < k[1] <= iso.thickEnd),
-                    key=lambda k: k[1], reverse=iso.strand == '-')
+    in_cds = sorted((k for k in variants if iso.thickStart < k.pos <= iso.thickEnd),
+                    key=lambda k: k.pos, reverse=iso.strand == '-')
     shift = 0
     for key in in_cds:
-        shift += len(key[3]) - len(key[2])
+        shift += len(key.alt) - len(key.ref)
         if shift % 3:
             return _cds_bases_before(iso, key) // 3
     return None

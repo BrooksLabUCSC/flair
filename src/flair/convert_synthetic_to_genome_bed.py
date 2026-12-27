@@ -1,5 +1,6 @@
 import logging
 import re
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.io_utils import open_sorted_bed
 from flair.pycbio.hgdata.bed import BedBlock, BedReader
@@ -8,6 +9,35 @@ from flair.flair_bed import FlairBed
 from flair.isoform_data import Exon, Junc
 from flair.gene_identification import (get_genes_with_shared_juncs, genes_sharing_splice_sites,
                                        get_spliced_exon_overlaps, get_unspliced_exon_overlaps)
+
+class SynthLocus(NamedTuple):
+    """One locus of a synthetic fusion contig, as its name records it.  leftbound and
+    rightbound are in genome coordinates and are given in transcript direction, so
+    rightbound is the lower of the two on the minus strand."""
+    genename: str
+    chrom: str
+    leftbound: int
+    rightbound: int
+
+
+class PieceBounds(NamedTuple):
+    "where one piece of a converted fusion isoform lies in the genome"
+    chrom: str
+    start: int
+    end: int
+    strand: str
+
+
+class PieceBed(NamedTuple):
+    "one piece of a converted fusion isoform, as its BED row is written"
+    chrom: str
+    start: int
+    end: int
+    strand: str
+    thick_start: int
+    thick_end: int
+    blocks: list
+
 
 def get_synth_info(breakpointfile):
     synthchrtoinfo = {}
@@ -127,7 +157,7 @@ def identify_fusion_problems(fgenes, locustopartners, maxpromiscuity, genetoname
     return overall
 
 def get_locus_bounds(synthinfo):
-    locuslen = [abs(x[3] - x[2]) for x in synthinfo]
+    locuslen = [abs(locus.rightbound - locus.leftbound) for locus in synthinfo]
     locusbounds = []
     laststart = 0
     for i in range(len(locuslen)):
@@ -194,10 +224,10 @@ def convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts, locusboun
             if thickStart >= thickEnd:
                 thickStart, thickEnd = None, None
 
-        genomicbounds.append((genomicchr, chromStart, chromEnd, locusdir))
+        genomicbounds.append(PieceBounds(genomicchr, chromStart, chromEnd, locusdir))
         blocks = [BedBlock(chromStart + locusestarts[i], chromStart + locusestarts[i] + locusesizes[i])
                   for i in range(len(locusesizes))]
-        bedinfo.append((genomicchr, chromStart, chromEnd, locusdir, thickStart, thickEnd, blocks))
+        bedinfo.append(PieceBed(genomicchr, chromStart, chromEnd, locusdir, thickStart, thickEnd, blocks))
     return genomicbounds, bedinfo
 
 def _pieces_too_close(first, second, min_dist):
@@ -205,14 +235,14 @@ def _pieces_too_close(first, second, min_dist):
     and strand, the later one starting less than min_dist past the earlier one in
     transcript direction.  A piece joined back into the earlier one, as MYO6--SENP6
     in MCF7, gives a gap of 0 or less and is kept (test_fusion_readthrough)."""
-    if (first[0] != second[0]) or (first[3] != second[3]):  # chrom and strand are same
+    if (first.chrom != second.chrom) or (first.strand != second.strand):
         return False
-    if first[3] == '+':
-        gap = second[1] - first[2]
+    if first.strand == '+':
+        gap = second.start - first.end
     else:
         # bounds are start < end on either strand: on -, the gap runs from the
         # downstream piece's end up to the upstream piece's start
-        gap = first[1] - second[2]
+        gap = first.start - second.end
     return 0 < gap < min_dist
 
 
@@ -280,7 +310,8 @@ def name_nongenic_loci(converted):
     for bed, bedinfos, genes in converted:
         for order, gene in enumerate(genes):
             if gene is None:
-                chrom, start, end = bedinfos[order][:3]
+                piece = bedinfos[order]
+                chrom, start, end = piece.chrom, piece.start, piece.end
                 key = (bed.chrom, order)
                 prev = spans.get(key, (chrom, start, end))
                 spans[key] = (chrom, min(start, prev[1]), max(end, prev[2]))
@@ -306,8 +337,8 @@ def convert_synthetic_isos(isoformsbed, breakpointfile, outname, min_dist, annot
         iso, start = bed.name, bed.chromStart
         esizes = [len(blk) for blk in bed.blocks]
         estarts = [blk.start - start for blk in bed.blocks]
-        synthinfo = [x.split('..') for x in synthchrtoinfo[bed.chrom].split('--')]
-        synthinfo = [[y[0], y[1], int(y[2]), int(y[3])] for y in synthinfo]
+        synthinfo = [SynthLocus(y[0], y[1], int(y[2]), int(y[3]))
+                     for y in (x.split('..') for x in synthchrtoinfo[bed.chrom].split('--'))]
 
         locusbounds = get_locus_bounds(synthinfo)
         if start < locusbounds[0][1] and locusbounds[-1][0] < bed.chromEnd:
@@ -321,8 +352,9 @@ def convert_synthetic_isos(isoformsbed, breakpointfile, outname, min_dist, annot
             elif None not in starts:
                 genomicbounds, bedinfos = convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts, locusbounds, esizes, estarts, start, iso, thickEdges)
                 if not check_too_close(numloci, genomicbounds, min_dist):
-                    genes = [piece_gene(genomicchr, locusdir, blocks, order, numloci, annots_by_chrom)
-                             for order, (genomicchr, _, _, locusdir, _, _, blocks) in enumerate(bedinfos)]
+                    genes = [piece_gene(piece.chrom, piece.strand, piece.blocks, order, numloci,
+                                        annots_by_chrom)
+                             for order, piece in enumerate(bedinfos)]
                     converted.append((bed, bedinfos, genes))
 
     name_nongenic_loci(converted)

@@ -1,6 +1,7 @@
 #! /usr/bin/env python3
 
 import logging
+from typing import NamedTuple
 from flair import FlairError, FlairInputDataError
 from flair.bed_to_gtf import bed_to_gtf
 from flair.cli_options import option_values
@@ -192,13 +193,20 @@ def _check_one_sample(bedfile, bed):
                                   f"sample's BED in a single run rather than combining combined BEDs")
 
 
+class IsoformRecord(NamedTuple):
+    """One BED record of one sample with the junction chain information an isoform is
+    grouped by.  For a fusion this is one piece of the isoform."""
+    juncs: tuple
+    bed: object
+
+
 def _check_repeated_name(bedfile, bed, rows):
     """A sample names each of its isoforms once, so rows of one name are the pieces
     of one fusion isoform, which pos_in_fusion (column 21) numbers from 0.  Any
     other repeated name is an error: taking those rows for a fusion writes one
     isoform as several BED rows, counts only the first row's read support and
     concatenates their sequences into one FASTA entry, none of it reported."""
-    pieces = [row[1] for row in rows] + [bed]
+    pieces = [record.bed for record in rows] + [bed]
     positions = [piece.pos_in_fusion for piece in pieces]
     if None in positions:
         raise FlairInputDataError(
@@ -230,7 +238,7 @@ def load_isos_by_id(bedfile):
             _check_repeated_name(bedfile, bed, isotoinfo[bed.name])
         else:
             isotoinfo[bed.name] = []
-        isotoinfo[bed.name].append((juncchaininfo, bed))
+        isotoinfo[bed.name].append(IsoformRecord(juncchaininfo, bed))
         mysamples.update(set(bed.samples))
     if num_alleles > 0:
         logging.warning(f"{bedfile}: {num_alleles} isoforms of alleles, from flair isoalleles.  flair combine drops "
@@ -264,12 +272,12 @@ def organize_isos_by_junc_chain(isotoinfo, intronchaintoisos):
             # the pieces of a fusion isoform, in fusion order.  Only pos_in_fusion
             # orders them: FlairBed defines no ordering, and sorting the records
             # whole ends the run with a TypeError where two compare equal before it
-            bed_records.sort(key=lambda record: record[1].pos_in_fusion)
-            juncchaininfo = tuple(x[0] + (_fusion_junction_sites(x[1], order, len(bed_records)),)
-                                  for order, x in enumerate(bed_records))
+            bed_records.sort(key=lambda record: record.bed.pos_in_fusion)
+            juncchaininfo = tuple(record.juncs + (_fusion_junction_sites(record.bed, order, len(bed_records)),)
+                                  for order, record in enumerate(bed_records))
         else:
-            juncchaininfo = tuple([x[0] for x in bed_records])
-        beds = tuple([x[1] for x in bed_records])
+            juncchaininfo = tuple(record.juncs for record in bed_records)
+        beds = tuple(record.bed for record in bed_records)
         if juncchaininfo not in intronchaintoisos:
             intronchaintoisos[juncchaininfo] = []
         intronchaintoisos[juncchaininfo].append(beds)
