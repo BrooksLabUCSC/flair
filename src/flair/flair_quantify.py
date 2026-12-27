@@ -439,6 +439,38 @@ def _batch_alignments(bam_file, batch):
         return ()
 
 
+def _write_for_realignment(read, fa_fh, clip_fh):
+    "a read the direct assignment did not place, for count_sam_transcripts to realign"
+    fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
+    clip_fh.write(read.query_name + '\t'
+                  + '\t'.join(str(c) for c in cigar_clipping(read.cigartuples)) + '\n')
+
+def _assign_unspliced_read(read, direct, se_index, usage):
+    "an unspliced read to a single-exon isoform, in this batch or not; these are never realigned"
+    iso = single_exon_isoform(read, se_index)
+    if iso is None:
+        usage.discard(read_usage.DIRECT_ASSIGNMENT, read_usage.NO_SINGLE_EXON_ISOFORM, read.query_name)
+    else:
+        direct.setdefault(iso[2], []).append(read.query_name)
+
+def _assign_spliced_read(read, direct, fa_fh, clip_fh, chains, genome, trust_ends):
+    """a spliced read to the isoform whose junction chain it matches, or written for the
+    realignment.  Returns the number written, 0 or 1."""
+    bed = direct_isoform(read, chains, genome, trust_ends)
+    if bed is None:
+        _write_for_realignment(read, fa_fh, clip_fh)
+        return 1
+    direct.setdefault(bed.name, []).append(read.query_name)
+    return 0
+
+def _assign_batch_read(read, direct, fa_fh, clip_fh, *, chains, genome, trust_ends, se_index, usage):
+    """one read the batch takes in, assigned to an isoform or written for the
+    realignment.  Returns the number written for the realignment, 0 or 1."""
+    if read_introns(read):
+        return _assign_spliced_read(read, direct, fa_fh, clip_fh, chains, genome, trust_ends)
+    _assign_unspliced_read(read, direct, se_index, usage)
+    return 0
+
 def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, clipping, usage,
                 fusion_reads=frozenset()):
     """Assign the batch's primary reads (make_batches), returning isoform name -> read
@@ -461,22 +493,9 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
                               unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
             else:
                 num_intake += 1
-                if not read_introns(read):
-                    iso = single_exon_isoform(read, se_index)
-                    if iso is not None:
-                        direct.setdefault(iso[2], []).append(read.query_name)
-                    else:
-                        usage.discard(read_usage.DIRECT_ASSIGNMENT, read_usage.NO_SINGLE_EXON_ISOFORM,
-                                      read.query_name)
-                else:
-                    bed = direct_isoform(read, chains, genome, trust_ends)
-                    if bed is not None:
-                        direct.setdefault(bed.name, []).append(read.query_name)
-                    else:
-                        fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
-                        clip_fh.write(read.query_name + '\t'
-                                      + '\t'.join(str(c) for c in cigar_clipping(read.cigartuples)) + '\n')
-                        num_realign += 1
+                num_realign += _assign_batch_read(read, direct, fa_fh, clip_fh, chains=chains,
+                                                  genome=genome, trust_ends=trust_ends,
+                                                  se_index=se_index, usage=usage)
     usage.entered(read_usage.BATCH_INTAKE, fetched, unit=read_usage.ALIGNMENT)
     usage.left(read_usage.BATCH_INTAKE, num_intake, unit=read_usage.ALIGNMENT)
     usage.entered(read_usage.DIRECT_ASSIGNMENT, num_intake)
@@ -642,6 +661,30 @@ def write_fusion_reference(fusions, genome, temp_prefix):
             fh_bed.write('\t'.join([name, '0', str(len(seq)), name, '0', '+', '0', '0', '0', str(len(sizes)),
                                     ','.join(map(str, sizes)) + ',', ','.join(map(str, starts)) + ',']) + '\n')
 
+def _fusion_piece_spans(fusions):
+    "chrom -> the spans of the fusions' pieces on it, overlapping ones merged"
+    regions = {}
+    for pieces in fusions.values():
+        for piece in pieces:
+            regions.setdefault(piece.chrom, []).append((piece.chromStart, piece.chromEnd))
+    return {chrom: _merged_spans(spans) for chrom, spans in regions.items()}
+
+def _is_fusion_candidate(read, seen):
+    """is this alignment one to realign: a primary alignment with its sequence, of a read
+    not already written and possibly chimeric (needs_transcriptome)"""
+    return (not read.is_secondary and not read.is_supplementary
+            and read.query_sequence is not None and read.query_name not in seen
+            and needs_transcriptome(read, FUSION_MIN_CLIP))
+
+def _write_fusion_candidates(bam_file, chrom, spans, seen, fa_fh, clip_fh):
+    "the candidate reads over one chromosome's spans, each written once, added to seen"
+    for start, end in spans:
+        for read in bam_file.fetch(chrom, start, end):
+            if _is_fusion_candidate(read, seen):
+                seen.add(read.query_name)
+                fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
+                clip_fh.write(read.query_name + '\t0\t0\n')
+
 def fusion_candidate_reads(bam_file, fusions, fasta, clipping):
     """Write the primary alignments overlapping a fusion's piece of the reads flair
     fusion takes as possibly chimeric (needs_transcriptome): those with a supplementary
@@ -649,21 +692,11 @@ def fusion_candidate_reads(bam_file, fusions, fasta, clipping):
     partner piece the genome aligner didn't place, once each, to fasta, and their
     clipping as none: a read of a fused transcript aligns to it end to end.  Returns
     the number written."""
-    regions = {}
-    for pieces in fusions.values():
-        for piece in pieces:
-            regions.setdefault(piece.chrom, []).append((piece.chromStart, piece.chromEnd))
     seen = set()
     with open(fasta, 'w') as fa_fh, open(clipping, 'w') as clip_fh:
-        for chrom, spans in regions.items():
+        for chrom, spans in _fusion_piece_spans(fusions).items():
             if chrom in bam_file.references:
-                for start, end in _merged_spans(spans):
-                    for read in bam_file.fetch(chrom, start, end):
-                        if not (read.is_secondary or read.is_supplementary or read.query_sequence is None
-                                or read.query_name in seen or not needs_transcriptome(read, FUSION_MIN_CLIP)):
-                            seen.add(read.query_name)
-                            fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
-                            clip_fh.write(read.query_name + '\t0\t0\n')
+                _write_fusion_candidates(bam_file, chrom, spans, seen, fa_fh, clip_fh)
     return len(seen)
 
 def fusions_discards_path(temp_dir):

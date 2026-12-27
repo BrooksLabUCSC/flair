@@ -10,6 +10,7 @@ from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from statistics import median
+from typing import NamedTuple
 from collections import Counter
 from flair import FlairError, FlairInputDataError, SeqRange, resolve_deprecated_option
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
@@ -39,7 +40,7 @@ from flair.predictProductivity import predict_productivity
 from flair.flair_bed import FlairBed
 from flair.aaseq_tsv import write_aaseqs
 from flair.isoform_counts_tsv import IsoformCountsReader, IsoformCountsWriter
-from flair.read_ends_tsv import ReadEndsReader, ReadEndsWriter
+from flair.read_ends_tsv import ReadEndsReader, ReadEndsWriter, read_ends_records
 from flair.read_map_tsv import ReadMapReader, ReadMapWriter
 from flair.output_compress import compressed_path, open_fasta_output, open_output, output_paths
 from flair.pycbio.sys import fileOps
@@ -1351,43 +1352,35 @@ class _RealignedRead:
     def __init__(self, name, start, end):
         self.name, self.start, self.end = name, start, end
 
-def _realigned_read(isoform, fields):
+def _realigned_read(isoform, ends):
     """A read's genomic ends from its alignment to a spliced isoform in the final
-    realignment, from count_sam_transcripts' ends line for it, which gives, in
-    genomic order, how far it aligns before the isoform's first junction and past
+    realignment, from count_sam_transcripts' ends row for it (ReadEnds), which gives,
+    in genomic order, how far it aligns before the isoform's first junction and past
     its last.  The padding of the isoform's terminal exons is genome sequence, so
-    these are the read's ends on the genome.  None if the line has no distances."""
-    left_dist, right_dist = fields[3], fields[6]
-    if left_dist == 'None' or right_dist == 'None':
+    these are the read's ends on the genome.  None if the row has no distances."""
+    if ends.start_sj_dist is None or ends.end_sj_dist is None:
         return None
-    return _RealignedRead(fields[0], isoform.juncs[0].start - int(left_dist), isoform.juncs[-1].end + int(right_dist))
+    return _RealignedRead(ends.read, isoform.juncs[0].start - ends.start_sj_dist,
+                          isoform.juncs[-1].end + ends.end_sj_dist)
 
-def _gene_spliced_reads(firstpass, lines_by_iso):
+def _gene_spliced_reads(firstpass, ends_by_iso):
     """each gene's spliced reads, frac_support's denominator, which splitting a
     junction chain between end variants doesn't change"""
     totals = {}
     for isoform in firstpass.values():
         if isoform.juncs != ():
-            totals[isoform.gene_id] = totals.get(isoform.gene_id, 0) + len(lines_by_iso.get(isoform.name, []))
+            totals[isoform.gene_id] = totals.get(isoform.gene_id, 0) + len(ends_by_iso.get(isoform.name, []))
     return totals
 
-def read_ends_fields(ends_path):
-    """The rows of an ends file as the string fields this module passes around, with
-    a missing distance written as None, as count_sam_transcripts' own lines had it"""
-    return [[row.read, row.transcript] + [str(v) for v in (row.start_sj_index, row.start_sj_dist,
-                                                           row.start_tend_dist, row.end_sj_index,
-                                                           row.end_sj_dist, row.end_tend_dist)]
-            for row in ReadEndsReader(ends_path)]
-
-def _rewrite_ends_and_map(ends_lines, ends_path, map_path):
-    "write the ends lines, and from them the read map"
+def _rewrite_ends_and_map(ends_rows, ends_path, map_path):
+    "write the ends rows (ReadEnds), and from them the read map"
     with ReadEndsWriter(ends_path) as fh:
-        for fields in ends_lines:
-            fh.writeRow(fields[:2] + [None if v == 'None' else int(v) for v in fields[2:]])
+        for ends in ends_rows:
+            fh.writeRow(ends)
     if map_path is not None:
         iso_reads = {}
-        for fields in ends_lines:
-            iso_reads.setdefault(fields[1], []).append(fields[0])
+        for ends in ends_rows:
+            iso_reads.setdefault(ends.transcript, []).append(ends.read)
         with ReadMapWriter(map_path) as fh:
             for name, names in iso_reads.items():
                 fh.writeReads(name, names)
@@ -1417,28 +1410,28 @@ def assign_final_ends(firstpass, ends_path, map_path, *, normalize_ends, max_end
     Single-exon first-pass isoforms are returned as they are, in their places, for
     assign_single_exon_isoforms.  Rewrites the ends and read map files for the
     spliced isoforms this gives, and returns all of them by name."""
-    lines_by_iso = {}
-    for fields in read_ends_fields(ends_path):
-        lines_by_iso.setdefault(fields[1], []).append(fields)
-    gene_spliced_reads = _gene_spliced_reads(firstpass, lines_by_iso)
+    ends_by_iso = {}
+    for ends in read_ends_records(ends_path):
+        ends_by_iso.setdefault(ends.transcript, []).append(ends)
+    gene_spliced_reads = _gene_spliced_reads(firstpass, ends_by_iso)
 
     def passes_support(isoform, num_reads):
         total = gene_spliced_reads.get(isoform.gene_id, 0)
         return num_reads >= sjc_support and total > 0 and num_reads / total >= frac_support
 
-    final, out_lines = {}, []
+    final, out_ends = {}, []
     for isoform in firstpass.values():
-        lines = lines_by_iso.get(isoform.name, [])
-        reads = [] if isoform.juncs == () else [r for r in (_realigned_read(isoform, f) for f in lines) if r is not None]
+        iso_ends = ends_by_iso.get(isoform.name, [])
+        reads = [] if isoform.juncs == () else [r for r in (_realigned_read(isoform, e) for e in iso_ends) if r is not None]
         if len(reads) == 0 or normalize_ends:
             final[isoform.name] = isoform
-            out_lines.extend(lines)
+            out_ends.extend(iso_ends)
         else:
-            line_by_read = {f[0]: f for f in lines}
+            ends_by_read = {e.read: e for e in iso_ends}
             variants = _end_variants(isoform, reads, max_ends=max_ends, end_window=end_window, support=sjc_support)
-            # stringent assignments always have both distances; any line without them
+            # stringent assignments always have both distances; any row without them
             # goes to the first variant
-            others = {f[0] for f in lines} - {read.name for read in reads}
+            others = {e.read for e in iso_ends} - {read.name for read in reads}
             variant_counts = [len(variant_reads) + (len(others) if i == 0 else 0)
                               for i, (variant, variant_reads) in enumerate(variants)]
             if _variants_all_unsupported(variant_counts, passes_support, isoform):
@@ -1447,8 +1440,8 @@ def assign_final_ends(firstpass, ends_path, map_path, *, normalize_ends, max_end
                 variant.unpadded_ends = (variant.start, variant.end)
                 store_by_name(final, variant, 'end variant')
                 names = [read.name for read in variant_reads] + (sorted(others) if i == 0 else [])
-                out_lines.extend([f[0], variant.name] + f[2:] for f in (line_by_read[n] for n in names))
-    _rewrite_ends_and_map(out_lines, ends_path, map_path)
+                out_ends.extend(ends_by_read[n]._replace(transcript=variant.name) for n in names)
+    _rewrite_ends_and_map(out_ends, ends_path, map_path)
     return final
 
 def assign_single_exon_isoforms(isoforms, iso_to_counts, gene_to_tot, *, se_support, frac_support):
@@ -1640,6 +1633,40 @@ def _isoform_read_names(isoform, tname, transcript_to_reads):
     return transcript_to_reads[tname]
 
 
+class _IsoformOutput(NamedTuple):
+    "the four files a region's final isoforms are written to"
+    bed: object
+    fasta: object
+    counts: object
+    read_map: object
+
+def _count_isoform_below_support(usage, isoform, tname, iso_to_counts, transcript_to_reads):
+    "the final support filter dropping one isoform, with the reads counted for it"
+    usage.count(read_usage.FINAL_SUPPORT, read_usage.SUPPORT_BELOW_THRESHOLD, 1,
+                unit=read_usage.ISOFORM)
+    usage.discard_count(read_usage.FINAL_SUPPORT, read_usage.SUPPORT_BELOW_THRESHOLD,
+                        iso_to_counts.get(tname, 0),
+                        lambda: _isoform_read_names(isoform, tname, transcript_to_reads),
+                        detail=read_usage.isoform_label(isoform))
+
+def _write_kept_isoform(out, isoform, tname, *, args, annots, genome, iso_to_counts,
+                        frac_support, generate_map, transcript_to_reads):
+    "one isoform the final support filter keeps, written to each of the four files"
+    if len(isoform.exons) > 1:
+        # removing the padding the realignment needed from the ends
+        isoform.reset_from_exons(unpadded_exons(isoform.exons, isoform.unpadded_ends, isoform.name))
+    thickStart, thickEnd, productivity, aaseq = predict_productivity(isoform, annots.start_codon_count,
+                                                                     annots.gene_to_cds_starts,
+                                                                     annots.transcript_to_nmd_except, genome)
+    convert_to_flair_bed(isoform, thickStart=thickStart, thickEnd=thickEnd, read_support=iso_to_counts[tname],
+                         frac_support=frac_support, productivity=productivity,
+                         samples=(args.sample_name,), aaseq_id=aaseq).write(out.bed)
+    out.fasta.write('>' + isoform.name + '\n')
+    out.fasta.write(isoform.get_sequence(genome) + '\n')
+    out.counts.writeRow((isoform.name, iso_to_counts[tname]))
+    if generate_map:
+        out.read_map.writeReads(isoform.name, _isoform_read_names(isoform, tname, transcript_to_reads))
+
 def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_counts, gene_to_tot, annots,
                                genome, generate_map, usage):
     """The region's isoforms, those that reach the support thresholds on the reads the
@@ -1659,35 +1686,19 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
          open(partition.output_path('isoforms.fa'), 'w') as seq_fh, \
          IsoformCountsWriter(partition.output_path('isoforms.counts.tsv')) as counts_fh, \
          ReadMapWriter(partition.output_path('isoforms.read.map.tsv')) as map_fh:
-        for tname in final_transcript_objs:
+        out = _IsoformOutput(iso_fh, seq_fh, counts_fh, map_fh)
+        for tname, isoform in final_transcript_objs.items():
             # spliced isos checked against spliced total, single exon checked against full-length total
-            isoform = final_transcript_objs[tname]
             passes_support, my_frac_support = _iso_passes_support_filter(args, tname, isoform.gene_id, len(isoform.exons), iso_to_counts, gene_to_tot,
                                                                          longest_supported=isoform.longest_supported)
             if not passes_support:
-                usage.count(read_usage.FINAL_SUPPORT, read_usage.SUPPORT_BELOW_THRESHOLD, 1,
-                            unit=read_usage.ISOFORM)
-                usage.discard_count(read_usage.FINAL_SUPPORT, read_usage.SUPPORT_BELOW_THRESHOLD,
-                                    iso_to_counts.get(tname, 0),
-                                    lambda iso=isoform, name=tname: _isoform_read_names(iso, name,
-                                                                                        transcript_to_reads),
-                                    detail=read_usage.isoform_label(isoform))
+                _count_isoform_below_support(usage, isoform, tname, iso_to_counts, transcript_to_reads)
             else:
                 kept += 1
                 kept_reads += iso_to_counts.get(tname, 0)
-                if len(isoform.exons) > 1:
-                    # removing the padding the realignment needed from the ends
-                    isoform.reset_from_exons(unpadded_exons(isoform.exons, isoform.unpadded_ends, isoform.name))
-
-                thickStart, thickEnd, productivity, aaseq = predict_productivity(isoform, annots.start_codon_count,
-                                                                                 annots.gene_to_cds_starts, annots.transcript_to_nmd_except, genome)
-                convert_to_flair_bed(isoform, thickStart=thickStart, thickEnd=thickEnd, read_support=iso_to_counts[tname],
-                                     frac_support=my_frac_support, productivity=productivity, samples=(args.sample_name,), aaseq_id=aaseq).write(iso_fh)
-                seq_fh.write('>' + isoform.name + '\n')
-                seq_fh.write(isoform.get_sequence(genome) + '\n')
-                counts_fh.writeRow((isoform.name, iso_to_counts[tname]))
-                if generate_map:
-                    map_fh.writeReads(isoform.name, _isoform_read_names(isoform, tname, transcript_to_reads))
+                _write_kept_isoform(out, isoform, tname, args=args, annots=annots, genome=genome,
+                                    iso_to_counts=iso_to_counts, frac_support=my_frac_support,
+                                    generate_map=generate_map, transcript_to_reads=transcript_to_reads)
     usage.left(read_usage.FINAL_SUPPORT, kept, unit=read_usage.ISOFORM)
     usage.left(read_usage.FINAL_SUPPORT, kept_reads)
     dropped = len(final_transcript_objs) - kept

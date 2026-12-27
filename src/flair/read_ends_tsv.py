@@ -17,6 +17,7 @@ One row per read, so a transcript appears once per supporting read.  An empty
 start_sj_index is how a single exon transcript shows: there is no junction to
 measure from, so only the transcript end distances are meaningful.
 """
+from typing import NamedTuple
 from flair.pycbio.tsv import TsvReader, TsvWriter, intOrNoneType
 
 COLUMNS = ('read', 'transcript', 'start_sj_index', 'start_sj_dist', 'start_tend_dist',
@@ -27,9 +28,29 @@ TYPE_MAP = {'read': str, 'transcript': str,
             'start_tend_dist': intOrNoneType, 'end_sj_index': intOrNoneType,
             'end_sj_dist': intOrNoneType, 'end_tend_dist': intOrNoneType}
 
+class ReadEnds(NamedTuple):
+    """One row, for passing around in place of the reader's row: the columns above, in
+    their order, with an empty column as None.  A transcript's rows are rewritten under
+    another transcript's name when a junction chain is split between end variants, which
+    is _replace(transcript=...)."""
+    read: str
+    transcript: str
+    start_sj_index: int | None
+    start_sj_dist: int | None
+    start_tend_dist: int | None
+    end_sj_index: int | None
+    end_sj_dist: int | None
+    end_tend_dist: int | None
+
 class ReadEndsReader(TsvReader):
     def __init__(self, read_ends_tsv):
         super().__init__(read_ends_tsv, typeMap=TYPE_MAP)
+
+def read_ends_records(read_ends_tsv):
+    "the file's rows as ReadEnds records"
+    return [ReadEnds(row.read, row.transcript, row.start_sj_index, row.start_sj_dist,
+                     row.start_tend_dist, row.end_sj_index, row.end_sj_dist, row.end_tend_dist)
+            for row in ReadEndsReader(read_ends_tsv)]
 
 class ReadEndsWriter(TsvWriter):
     def __init__(self, read_ends_tsv, *, outFh=None, writeHeader=True):
