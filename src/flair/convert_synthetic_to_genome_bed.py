@@ -1,7 +1,7 @@
 import logging
 import re
 from typing import NamedTuple
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange, SeqRange
 from flair.io_utils import open_sorted_bed
 from flair.pycbio.hgdata.bed import BedBlock, BedReader
 from flair.pycbio.sys import fileOps
@@ -20,12 +20,21 @@ class SynthLocus(NamedTuple):
     rightbound: int
 
 
-class PieceBounds(NamedTuple):
+class ChromRange(SeqRange):
+    "a SeqRange whose sequence is a chromosome, read as chrom"
+    @property
+    def chrom(self):
+        return self.name
+
+
+class LocusSpan(ChromRange):
+    "a fusion contig locus's span in the genome, over its pieces that are in no gene"
+    pass
+
+
+class PieceBounds(ChromRange):
     "where one piece of a converted fusion isoform lies in the genome"
-    chrom: str
-    start: int
-    end: int
-    strand: str
+    pass
 
 
 class PieceBed(NamedTuple):
@@ -161,7 +170,7 @@ def get_locus_bounds(synthinfo):
     locusbounds = []
     laststart = 0
     for i in range(len(locuslen)):
-        locusbounds.append((laststart, locuslen[i] + laststart))
+        locusbounds.append(PosRange(laststart, locuslen[i] + laststart))
         laststart += locuslen[i]
     return locusbounds
 
@@ -175,14 +184,14 @@ def separate_exons_by_locus(esizes, estarts, numloci, locusbounds, start, thickS
     thickEdges = [None for x in range(numloci)]
     for order, (locusstart, locusend) in enumerate(locusbounds):
         if thickStart < thickEnd and thickStart < locusend and locusstart < thickEnd:
-            thickEdges[order] = (max(thickStart, locusstart), min(thickEnd, locusend))
+            thickEdges[order] = PosRange(max(thickStart, locusstart), min(thickEnd, locusend))
     for i in range(len(esizes)):
         thisstart, thisend = start + estarts[i], start + estarts[i] + esizes[i]
         for order in range(numloci):
             # <= on both edges: with a strict test on the left an exon starting
             # exactly on a boundary matched no locus, failing its own locus's left
             # test and the previous locus's right test, and locus 0 starts at 0
-            if locusbounds[order][0] <= thisstart and thisend <= locusbounds[order][1]:
+            if locusbounds[order].start <= thisstart and thisend <= locusbounds[order].end:
                 if starts[order] is None:
                     starts[order] = estarts[i]  # thisstart #- locusbounds[order][0]
                 exonindexes[order].append(i)
@@ -209,15 +218,15 @@ def convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts, locusboun
                 temp.append(totlen - (locusestarts[i] + locusesizes[i]))
             locusestarts = temp
             locusesizes = locusesizes[::-1]
-            chromStart = leftbound - (((start + starts[order]) - locusbounds[order][0]) + totlen)
+            chromStart = leftbound - (((start + starts[order]) - locusbounds[order].start) + totlen)
             if thickEdges[order] is not None:
-                thickStart = leftbound - (thickEdges[order][1] - locusbounds[order][0])
-                thickEnd = leftbound - (thickEdges[order][0] - locusbounds[order][0])
+                thickStart = leftbound - (thickEdges[order].end - locusbounds[order].start)
+                thickEnd = leftbound - (thickEdges[order].start - locusbounds[order].start)
         else:
-            chromStart = leftbound + ((start + starts[order]) - locusbounds[order][0])
+            chromStart = leftbound + ((start + starts[order]) - locusbounds[order].start)
             if thickEdges[order] is not None:
-                thickStart = leftbound + (thickEdges[order][0] - locusbounds[order][0])
-                thickEnd = leftbound + (thickEdges[order][1] - locusbounds[order][0])
+                thickStart = leftbound + (thickEdges[order].start - locusbounds[order].start)
+                thickEnd = leftbound + (thickEdges[order].end - locusbounds[order].start)
         chromEnd = chromStart + totlen
         if thickStart is not None:
             thickStart, thickEnd = max(thickStart, chromStart), min(thickEnd, chromEnd)
@@ -297,28 +306,31 @@ def piece_gene(chrom, strand, blocks, order, numloci, annots_by_chrom):
     exons = [Exon(blk.start, blk.end) for blk in blocks]
     hits = get_spliced_exon_overlaps(strand, exons, annots) or get_unspliced_exon_overlaps(strand, exons, annots)
     if hits:
-        return min(hits, key=lambda hit: (-hit[0], -annots.gene_to_num_transcripts.get(hit[1], 0), hit[1]))[1]
+        return min(hits, key=lambda hit: (-hit.covered,
+                                          -annots.gene_to_num_transcripts.get(hit.gene_id, 0),
+                                          hit.gene_id)).gene_id
     return None
 
 
 def name_nongenic_loci(converted):
     """Name the pieces piece_gene left in no gene (None) by their synthetic contig's
-    locus: chrom:start-end spanning all such pieces of it, so isoforms of one fusion
-    with different ends there have one non-genic locus.  converted is a list of
-    (bed, bedinfos, genes), and genes are changed in place."""
+    locus: chrom:start-end spanning all such pieces of it, as a LocusSpan, so isoforms
+    of one fusion with different ends there have one non-genic locus.  converted is a
+    list of (bed, bedinfos, genes), and genes are changed in place."""
     spans = {}
     for bed, bedinfos, genes in converted:
         for order, gene in enumerate(genes):
             if gene is None:
                 piece = bedinfos[order]
-                chrom, start, end = piece.chrom, piece.start, piece.end
                 key = (bed.chrom, order)
-                prev = spans.get(key, (chrom, start, end))
-                spans[key] = (chrom, min(start, prev[1]), max(end, prev[2]))
+                prev = spans.get(key, LocusSpan(piece.chrom, piece.start, piece.end))
+                spans[key] = LocusSpan(piece.chrom, min(piece.start, prev.start),
+                                       max(piece.end, prev.end))
     for bed, bedinfos, genes in converted:
         for order, gene in enumerate(genes):
             if gene is None:
-                genes[order] = '{}:{}-{}'.format(*spans[(bed.chrom, order)])
+                span = spans[(bed.chrom, order)]
+                genes[order] = f'{span.chrom}:{span.start}-{span.end}'
 
 
 def convert_synthetic_isos(isoformsbed, breakpointfile, outname, min_dist, annots_by_chrom):
@@ -341,7 +353,7 @@ def convert_synthetic_isos(isoformsbed, breakpointfile, outname, min_dist, annot
                      for y in (x.split('..') for x in synthchrtoinfo[bed.chrom].split('--'))]
 
         locusbounds = get_locus_bounds(synthinfo)
-        if start < locusbounds[0][1] and locusbounds[-1][0] < bed.chromEnd:
+        if start < locusbounds[0].end and locusbounds[-1].start < bed.chromEnd:
             numloci = len(synthinfo)
 
             starts, exonindexes, thickEdges = separate_exons_by_locus(esizes, estarts, numloci, locusbounds, start, bed.thickStart, bed.thickEnd)

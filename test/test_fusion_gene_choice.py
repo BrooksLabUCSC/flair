@@ -4,8 +4,11 @@ one it was assigned, so a readthrough annotation gives way to the gene it contai
 The layout follows 9p21 in MCF7: a readthrough lncRNA starting with MTAP's exons and
 running into CDKN2B-AS1, so reads of the MTAP--CDKN2B-AS1 fusion went to either.
 """
+from flair import PosRange
+from flair.isoform_data import Junc
 from flair.identify_prelim_fusions import (exonic_overlap, exon_sharing_genes, prefer_shorter_gene,
-                                           is_foldback, getCorrectGene, GeneInfo, PieceEnd, ReadPiece)
+                                           is_foldback, getCorrectGene, GeneInfo, PieceEnd, ReadBlocks,
+                                           ReadPiece)
 
 GENES = {  # genetoinfo, with no transcript 5' ends: these tests read only the extent
     'MTAP': GeneInfo('chr9', 1000, 16000, '+'),
@@ -85,7 +88,8 @@ def test_fusions_are_not_foldbacks():
 def _gene_for(blocks, strand='+', juncs=()):
     "getCorrectGene for a piece aligned to blocks, with GENES and EXONS as the annotation"
     chrom_to_gene_pos = {'chr9': sorted((i.start, i.end, i.strand, g) for g, i in GENES.items())}
-    return getCorrectGene(chrom_to_gene_pos, EXONS, {'chr9': {}}, 'chr9', (list(juncs), blocks), strand)
+    read_blocks = ReadBlocks(tuple(Junc(*junc) for junc in juncs), [PosRange(*block) for block in blocks])
+    return getCorrectGene(chrom_to_gene_pos, EXONS, {'chr9': {}}, 'chr9', read_blocks, strand)
 
 
 def test_piece_on_exons_gets_the_gene():

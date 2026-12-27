@@ -4,6 +4,7 @@ first-pass isoforms, and the grouping of isoforms of no annotated gene into nove
 genes by shared splicing.  Used by flair transcriptome, and by flair combine and flair
 fusion to name genes as transcriptome does."""
 import hashlib
+from typing import NamedTuple
 from flair import read_usage
 from flair.isoform_data import Exon, Gene, covered_bases
 from flair.junction_correct import UNKNOWN_STRAND
@@ -143,9 +144,17 @@ def get_single_exon_gene_overlaps(strand, iso_readrec, annots):
                     gene_hits[annot_exon_info.name] = [frac_of_iso, frac_of_annot]
     return gene_hits
 
+class GeneHit(NamedTuple):
+    """A gene whose annotated exons overlap an isoform's.  covered is first, as the
+    hits are ranked on it, most covered bases first."""
+    covered: int
+    gene_id: str
+    strand: str
+
+
 def get_spliced_exon_overlaps(strand, exons, annots):
     """Genes on the strand whose spliced transcripts' exons cover more than half of
-    the exons' length, as [bases covered, gene_id, strand].  The exons are disjoint
+    the exons' length, as GeneHits.  The exons are disjoint
     and in position order, and annots.spliced_exons contains each gene's exons already
     merged, so the covered bases are summed over the two sets of ranges."""
     exon_len = sum(exon.end - exon.start for exon in exons)
@@ -155,12 +164,12 @@ def get_spliced_exon_overlaps(strand, exons, annots):
         if (annot_intervals[0][0] < exons[-1].end) and (annot_intervals[-1][1] > exons[0].start):
             covered = covered_bases(exons, annot_intervals)
             if covered > exon_len * 0.5:
-                gene_hits.append([covered, annot_gene, strand])
+                gene_hits.append(GeneHit(covered, annot_gene, strand))
     return gene_hits
 
 def get_unspliced_exon_overlaps(strand, exons, annots):
     """Genes on the strand whose single-exon (unspliced) annotated transcripts cover
-    more than half of the exons' length, as [bases covered, gene_id, strand].  Each
+    more than half of the exons' length, as GeneHits.  Each
     gene's ranges are merged when the annotation is loaded, rather than here, which
     rebuilt them for every isoform taking this path."""
     exon_len = sum(e.end - e.start for e in exons)
@@ -168,7 +177,7 @@ def get_unspliced_exon_overlaps(strand, exons, annots):
     for gene_id, intervals in annots.unspliced_exons[strand].items():
         covered = covered_bases(exons, intervals)
         if covered > exon_len * 0.5:
-            gene_hits.append([covered, gene_id, strand])
+            gene_hits.append(GeneHit(covered, gene_id, strand))
     return gene_hits
 
 def fixed_end_exons(juncs):
@@ -226,7 +235,7 @@ def _find_gene_id_by_exon_overlap(iso_readrec, annots):
                      or get_unspliced_exon_overlaps(iso_readrec.strand, iso_readrec.exons, annots))
     if gene_hits:
         gene_hits.sort(reverse=True)
-        return (gene_hits[0][1], )
+        return (gene_hits[0].gene_id, )
     else:
         return None
 

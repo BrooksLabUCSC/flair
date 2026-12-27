@@ -8,10 +8,11 @@ from dataclasses import dataclass, field
 from functools import partial
 from statistics import median
 from typing import NamedTuple, Union
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair import read_usage
 from flair.run_logging import plural
 from flair.convert_synthetic_to_genome_bed import identify_fusion_problems, fusion_role
+from flair.isoform_data import ALIGNED_CIGAR_OPS, REF_CONSUMING_CIGAR_OPS, Junc
 from flair.pycbio.sys import fileOps
 
 
@@ -94,24 +95,24 @@ def getGenomicPreciseLoc(tname, bpCoord, genedir, intronLocs, intronToGenome):
     diffFromSS = bpCoord - closestSS
     if closestSS == 0:  # start of gene
         if genedir == '+':
-            genomeSS = bpIntronEnds[1]
+            genomeSS = bpIntronEnds.end
         else:
-            genomeSS = bpIntronEnds[0]
+            genomeSS = bpIntronEnds.start
     elif closestSS == max(intronLocs[tname]):  # end of gene
         if genedir == '+':
-            genomeSS = bpIntronEnds[0]
+            genomeSS = bpIntronEnds.start
         else:
-            genomeSS = bpIntronEnds[1]
+            genomeSS = bpIntronEnds.end
     elif genedir == '+':
         if bpCoord >= closestSS:
-            genomeSS = bpIntronEnds[1]
+            genomeSS = bpIntronEnds.end
         else:
-            genomeSS = bpIntronEnds[0]
+            genomeSS = bpIntronEnds.start
     else:
         if bpCoord >= closestSS:
-            genomeSS = bpIntronEnds[0]
+            genomeSS = bpIntronEnds.start
         else:
-            genomeSS = bpIntronEnds[1]
+            genomeSS = bpIntronEnds.end
     genomepos = None
     if genedir == '+':
         genomepos = genomeSS + diffFromSS
@@ -120,9 +121,10 @@ def getGenomicPreciseLoc(tname, bpCoord, genedir, intronLocs, intronToGenome):
     return genomepos
 
 
-# CIGAR operations, as pysam gives each of them as (operation, length)
-CIGAR_ALIGNED = {pysam.CMATCH, pysam.CEQUAL, pysam.CDIFF}
-CIGAR_CONSUMES_REFERENCE = CIGAR_ALIGNED | {pysam.CDEL}
+class ReadBlocks(NamedTuple):
+    "an alignment's introns and the blocks it aligns between them, in genome order"
+    introns: tuple
+    exons: list
 
 
 def get_exon_intron_blocks(read):
@@ -132,7 +134,7 @@ def get_exon_intron_blocks(read):
     intron_blocks = []
     has_match = False
     for operation, length in read.cigartuples:
-        if operation == pysam.CREF_SKIP:  # intron
+        if operation == pysam.CIGAR_OPS.CREF_SKIP:  # intron
             if has_match:
                 intron_blocks.append([ref_pos, ref_pos + length])
             # this fixes weird bug if there's an intron, then an insertion, then another intron???
@@ -140,16 +142,19 @@ def get_exon_intron_blocks(read):
                 intron_blocks[-1][1] += length
             has_match = False
             ref_pos += length
-        elif operation in CIGAR_CONSUMES_REFERENCE:
+        elif operation in REF_CONSUMING_CIGAR_OPS:
             ref_pos += length
-            if operation in CIGAR_ALIGNED:
+            if operation in ALIGNED_CIGAR_OPS:
                 has_match = True
-    intron_blocks = [tuple(x) for x in intron_blocks]
+    intron_blocks = tuple(Junc(start, end) for start, end in intron_blocks)
     if len(intron_blocks) == 0:
-        exon_blocks = [(align_start, align_end),]
+        exon_blocks = [PosRange(align_start, align_end)]
     else:
-        exon_blocks = [(align_start, intron_blocks[0][0])] + [(intron_blocks[x][1], intron_blocks[x + 1][0]) for x in range(len(intron_blocks) - 1)] + [(intron_blocks[-1][1], align_end)]
-    return intron_blocks, exon_blocks
+        exon_blocks = ([PosRange(align_start, intron_blocks[0].start)]
+                       + [PosRange(intron_blocks[x].end, intron_blocks[x + 1].start)
+                          for x in range(len(intron_blocks) - 1)]
+                       + [PosRange(intron_blocks[-1].end, align_end)])
+    return ReadBlocks(intron_blocks, exon_blocks)
 
 
 def _junction_gene(juncs_to_gene, chrom, intron_blocks):
@@ -170,7 +175,7 @@ def _junction_gene(juncs_to_gene, chrom, intron_blocks):
 
 def _gene_exonic_overlaps(gene_positions, gene_to_all_exons, exon_blocks, thisdir):
     "(overlapping bases, gene) for each gene on thisdir whose exons the blocks overlap"
-    s, e = exon_blocks[0][0], exon_blocks[-1][1]
+    s, e = exon_blocks[0].start, exon_blocks[-1].end
     overlaps = []
     for start, end, strand, gene in gene_positions:
         if start > e:  # requires sorted
@@ -196,7 +201,7 @@ def _exon_overlapping_gene(chrom_to_gene_pos, gene_to_all_exons, chrom, exon_blo
 
 def getCorrectGene(chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, chrom, readblocks, thisdir):
     intron_blocks, exon_blocks = readblocks
-    non_genic = (chrom, exon_blocks[0][0], exon_blocks[-1][1])  # chrom + ':' + str(round(exon_blocks[0][0], -4))
+    non_genic = (chrom, exon_blocks[0].start, exon_blocks[-1].end)
     if chrom not in chrom_to_gene_pos:
         return non_genic
     my_gene = _junction_gene(juncs_to_gene, chrom, intron_blocks)
@@ -413,7 +418,7 @@ def genomic_piece(read, chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, sha
     readblocks = get_exon_intron_blocks(read)
     genename = getCorrectGene(chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, refchr, readblocks, readdir)
     if type(genename) is not tuple:  # tuples are non-genic loci
-        genename = prefer_shorter_gene(genename, readblocks[1], sharing, genetoinfo, gene_to_all_exons)
+        genename = prefer_shorter_gene(genename, readblocks.exons, sharing, genetoinfo, gene_to_all_exons)
     if readdir == '+':
         return ReadPiece(PieceEnd(qstart, refstart), PieceEnd(qend, refend), genename, readdir, refchr)
     readlen = read.infer_read_length()

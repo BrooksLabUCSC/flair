@@ -5,7 +5,7 @@ import pysam
 import logging
 from typing import NamedTuple
 from collections import namedtuple
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair.gtf_to_bed import gtf_data_to_bed
 from flair.convert_synthetic_to_genome_bed import convert_synthetic_isos, get_paralog_ref, paralog_groups_for_genes
 from flair.identify_prelim_fusions import GeneInfo, id_chimeras, scan_genome_alignment
@@ -415,7 +415,7 @@ def intron_locs(exons, strand):
     if strand == '-':
         # transcript positions are from the transcript's own 5' end
         mylocs = [loc._replace(tpos=runningtot - loc.tpos) for loc in mylocs]
-    return sorted([loc.tpos for loc in mylocs]), {loc.tpos: (loc.start, loc.end) for loc in mylocs}
+    return sorted([loc.tpos for loc in mylocs]), {loc.tpos: PosRange(loc.start, loc.end) for loc in mylocs}
 
 
 def read_annotation(gtf_data):
