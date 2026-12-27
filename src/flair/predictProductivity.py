@@ -80,13 +80,11 @@ def calc_genomic_end_pos(my_exons, exon_sizes, orf_end_pos, strand):
 
 class Orf(NamedTuple):
     """One ORF of a transcript from one annotated start.  cds_len is what the ORFs of a
-    transcript are ranked by, longest first (identify_best_orf_from_starts).  rel_start,
-    the 5' UTR's length in transcript coordinates, is recorded and never read."""
+    transcript are ranked by, longest first (identify_best_orf_from_starts)."""
     productivity: str
     start: int
     end: int
     cds_len: int
-    rel_start: int
     aaseq: str
 
 
@@ -97,7 +95,7 @@ def identify_prod_from_start(orfs, annot_start, rel_start, my_exons, exon_sizes,
     if not stop_reached:
         transcript_end = my_exons[-1].end if strand == "+" else my_exons[0].start
         orfs.append(Orf("NST", annot_start, transcript_end,
-                        len(five_utr) + stop_codon_pos - rel_start, rel_start, None))
+                        len(five_utr) + stop_codon_pos - rel_start, None))
     else:
         orf_end_pos = len(five_utr) + stop_codon_pos + 3
         # order exon sizes from 5' to 3'
@@ -107,7 +105,7 @@ def identify_prod_from_start(orfs, annot_start, rel_start, my_exons, exon_sizes,
         ptc = calc_ptc(exon_sizes, orf_end_pos, ref_transcript_id, transcript_to_nmd_except)
         genomic_end_pos = calc_genomic_end_pos(my_exons, exon_sizes, orf_end_pos, strand)
         aaseq = None if ptc == 'PTC' else translate(seq_from_start[:orf_end_pos - rel_start])
-        orfs.append(Orf(ptc, annot_start, genomic_end_pos, orf_end_pos - rel_start, rel_start, aaseq))
+        orfs.append(Orf(ptc, annot_start, genomic_end_pos, orf_end_pos - rel_start, aaseq))
 
 def identify_best_orf_from_starts(transcript, my_annot_starts, my_seq, transcript_to_nmd_except):
     my_exons = sorted(transcript.exons)  # sorted from left to right on genome
@@ -120,7 +118,7 @@ def identify_best_orf_from_starts(transcript, my_annot_starts, my_seq, transcrip
             identify_prod_from_start(orfs, annot_start, rel_start, my_exons, exon_sizes, my_seq, transcript.strand,
                                      transcript.ref_transcript_id, transcript_to_nmd_except)
     if len(orfs) == 0:
-        orfs.append(Orf("NGO", sorted(my_exons)[0].start, sorted(my_exons)[0].start, 0, 0, None))
+        orfs.append(Orf("NGO", sorted(my_exons)[0].start, sorted(my_exons)[0].start, 0, None))
     orfs.sort(key=lambda orf: orf.cds_len, reverse=True)
     return orfs[0]
 

@@ -67,19 +67,19 @@ def _predict(monkeypatch, strand, orf):
 
 
 def test_good_cds_kept(monkeypatch):
-    assert _predict(monkeypatch, '+', Orf('PRO', 120, 320, 150, 0, 'MK')) == (120, 320, 'PRO', 'MK')
-    assert _predict(monkeypatch, '-', Orf('PRO', 320, 120, 150, 0, 'MK')) == (120, 320, 'PRO', 'MK')
+    assert _predict(monkeypatch, '+', Orf('PRO', 120, 320, 150, 'MK')) == (120, 320, 'PRO', 'MK')
+    assert _predict(monkeypatch, '-', Orf('PRO', 320, 120, 150, 'MK')) == (120, 320, 'PRO', 'MK')
 
 
 def test_missing_orf_end_gives_no_cds(monkeypatch):
     # a missing ORF end used to become thickStart = chromEnd on the minus strand,
     # after thickEnd, which bedToBigBed rejects
-    assert _predict(monkeypatch, '-', Orf('PRO', 320, None, 150, 0, 'MK')) == (100, 100, 'NGO', None)
-    assert _predict(monkeypatch, '+', Orf('PRO', 120, None, 150, 0, 'MK')) == (100, 100, 'NGO', None)
+    assert _predict(monkeypatch, '-', Orf('PRO', 320, None, 150, 'MK')) == (100, 100, 'NGO', None)
+    assert _predict(monkeypatch, '+', Orf('PRO', 120, None, 150, 'MK')) == (100, 100, 'NGO', None)
 
 
 def test_inverted_cds_gives_no_cds(monkeypatch):
-    assert _predict(monkeypatch, '+', Orf('PTC', 320, 120, 150, 0, None)) == (100, 100, 'NGO', None)
+    assert _predict(monkeypatch, '+', Orf('PTC', 320, 120, 150, None)) == (100, 100, 'NGO', None)
 
 
 def test_start_codons_on_the_transcripts_strand_only():
