@@ -425,6 +425,28 @@ def _run_r_tests(*, workdir, output, grouped, quant_table_tsv, condition_a, cond
     return expression_tested
 
 
+def _test_in_workdir(workdir, *, output, grouped, counts_rows, samples, groups, batches, a_cols,
+                     b_cols, quant_table_tsv, condition_a, condition_b, threads, min_expression,
+                     s_filter):
+    "the normalization, the tables and the R tests, all through the run's own directory"
+    # the normalized rows keep the counts matrix column order, so the same column
+    # indexes apply to them
+    norm_rows = calc_gene_norm_sig(workdir, counts_rows, samples)
+    get_sig_from_norm_by_gene(compressed_path(output + '.isoforms_sig_exp_change_norm_by_gene.tsv'),
+                              counts_rows, norm_rows, a_cols, b_cols, grouped.unreported,
+                              grouped.format)
+    usage = ReadUsage()
+    separate_tables(counts_rows, s_filter, samples, a_cols, b_cols, workdir, usage)
+    usage.write(compressed_path(output + READ_USAGE_SUFFIX))
+    formula_matrix_file = _write_formula_matrix_file(workdir, samples, groups, batches)
+    expression_tested = _run_r_tests(workdir=workdir, output=output, grouped=grouped,
+                                     quant_table_tsv=quant_table_tsv, condition_a=condition_a,
+                                     condition_b=condition_b, threads=threads,
+                                     min_expression=min_expression,
+                                     formula_matrix_file=formula_matrix_file)
+    report_results(output, condition_a, condition_b, grouped.format, expression_tested)
+
+
 def calculate_sig(*, counts_matrix, output, condition_a, condition_b, min_expression,
                   threads, temp_dir=None, keep_intermediate=False):
     quant_table_tsv = counts_matrix
@@ -455,25 +477,11 @@ def calculate_sig(*, counts_matrix, output, condition_a, condition_b, min_expres
     workdir = make_run_temp_dir(output, temp_dir)
 
     with keep_or_remove(workdir, keep_intermediate):
-        # the normalized rows keep the counts matrix column order, so the same column
-        # indexes apply to them
-        norm_rows = calc_gene_norm_sig(workdir, counts_rows, samples)
-        get_sig_from_norm_by_gene(compressed_path(output + '.isoforms_sig_exp_change_norm_by_gene.tsv'),
-                                  counts_rows, norm_rows, a_cols, b_cols, grouped.unreported,
-                                  grouped.format)
-
-        # Convert count tables to dataframe and update isoform objects.
-        usage = ReadUsage()
-        genes, isoforms = separate_tables(counts_rows, s_filter, samples, a_cols, b_cols, workdir, usage)
-        usage.write(compressed_path(output + READ_USAGE_SUFFIX))
-
-        formula_matrix_file = _write_formula_matrix_file(workdir, samples, groups, batches)
-        expression_tested = _run_r_tests(workdir=workdir, output=output, grouped=grouped,
-                                         quant_table_tsv=quant_table_tsv, condition_a=condition_a,
-                                         condition_b=condition_b, threads=threads,
-                                         min_expression=min_expression,
-                                         formula_matrix_file=formula_matrix_file)
-        report_results(output, condition_a, condition_b, grouped.format, expression_tested)
+        _test_in_workdir(workdir, output=output, grouped=grouped, counts_rows=counts_rows,
+                         samples=samples, groups=groups, batches=batches, a_cols=a_cols,
+                         b_cols=b_cols, quant_table_tsv=quant_table_tsv, condition_a=condition_a,
+                         condition_b=condition_b, threads=threads, min_expression=min_expression,
+                         s_filter=s_filter)
 
 
 # each filtered table a run writes, as (the noun for one row, its plural, the file)

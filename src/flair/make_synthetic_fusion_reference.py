@@ -171,6 +171,16 @@ def write_fusion(outs, fusion, labels, sequence, allstartloc, finalisochunks, is
     return isocount
 
 
+def _write_fusions(out_files, allBP, fgenes, transcripts, genome, chrom_sizes):
+    "each fusion's contig, annotation and breakpoint, its isoforms numbered through the file"
+    isocount = 1
+    for fusion in allBP:
+        labels, sequence, allstartloc, allisochunks = build_fusion(allBP[fusion], fgenes, transcripts,
+                                                                   genome, chrom_sizes)
+        isocount = write_fusion(out_files, fusion, labels, sequence, allstartloc,
+                                multi_exon_isoforms(allisochunks), isocount)
+
+
 def make_synthetic_reference(gtf_data, anno_path, genome_path, chimbp, prefix):
     """The synthetic fusion genome of the preliminary fusions in chimbp, its
     annotation from gtf_data (a GtfData, parsed from anno_path) and its breakpoints,
@@ -186,11 +196,7 @@ def make_synthetic_reference(gtf_data, anno_path, genome_path, chimbp, prefix):
     with fileOps.AtomicFileOpen(prefix + '.synthetic_fusion_genome.fa') as out, \
             fileOps.AtomicFileOpen(prefix + '.synthetic_reference_anno.gtf') as annoOut, \
             fileOps.AtomicFileOpen(prefix + '.synthetic_breakpoint_loc.bed') as bpOut:
-        isocount = 1
-        for fusion in allBP:
-            labels, sequence, allstartloc, allisochunks = build_fusion(allBP[fusion], fgenes, transcripts, genome, chrom_sizes)
-            isocount = write_fusion((out, annoOut, bpOut), fusion, labels, sequence, allstartloc,
-                                    multi_exon_isoforms(allisochunks), isocount)
+        _write_fusions((out, annoOut, bpOut), allBP, fgenes, transcripts, genome, chrom_sizes)
 
 
 def main():

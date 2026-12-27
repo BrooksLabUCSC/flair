@@ -338,13 +338,18 @@ def isoalleles(*, isoform_bed, genome, bam, read_map, phased_vcf, germline_vcf=N
         shutil.rmtree(run_temp_dir, ignore_errors=True)
 
 
+def _counted_groups(fh):
+    "the haplotype group of each allele row of the open counts table"
+    next(fh, None)  # the column names
+    return [line.split('\t')[1].rsplit('|', 1)[-1] for line in fh if line.strip() != '']
+
+
 def _report_alleles(output):
     """What the run counted: the alleles that reads were assigned to, and whether any
     read had a haplotype, which none does when the BAM given is not the
     haplotagged one"""
     with fileOps.opengz(compressed_path(f'{output}.isoalleles.counts.tsv')) as fh:
-        next(fh, None)  # the column names
-        groups = [line.split('\t')[1].rsplit('|', 1)[-1] for line in fh if line.strip() != '']
+        groups = _counted_groups(fh)
     report_result_count('allele', len(groups),
                         remedy='check that the reads are haplotagged, as whatshap haplotag tags them, and that '
                         'the phased VCF is of this sample')
@@ -364,20 +369,28 @@ def _check_read_maps(map_indexes, map_paths, gene_data):
                                       'isoform bed')
 
 
+def _batch_results(stack, settings, packed, threads):
+    "each batch's result, in one process or over a pool on stack"
+    if threads == 1:
+        _init_worker(settings)
+        return map(_process_batch, packed)
+    pool = stack.enter_context(ProcessPool(threads, initializer=_init_worker, initargs=(settings,)))
+    return pool.imap(_process_batch, packed)
+
+
+def _collect_batches(results, outputs, label_parts):
+    "each batch written as it finishes, with its labelled BAM parts kept by sample"
+    for out, label_bams_of_batch in results:
+        outputs.add(out)
+        for sample, path in label_bams_of_batch.items():
+            label_parts[sample].append(path)
+
+
 def _run(settings, packed, threads, output, names, generate_map, label_bams, genome):
     label_parts = {name: [] for name in names}
     with ExitStack() as stack:
         outputs = Outputs(stack, output, names, generate_map)
-        if threads == 1:
-            _init_worker(settings)
-            results = map(_process_batch, packed)
-        else:
-            pool = stack.enter_context(ProcessPool(threads, initializer=_init_worker, initargs=(settings,)))
-            results = pool.imap(_process_batch, packed)
-        for out, label_bams_of_batch in results:
-            outputs.add(out)
-            for sample, path in label_bams_of_batch.items():
-                label_parts[sample].append(path)
+        _collect_batches(_batch_results(stack, settings, packed, threads), outputs, label_parts)
     write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
                      ordered_rows([row for usage in outputs.usages.values() for row in usage.rows()]))
     write_aaseqs(compressed_path(f'{output}.isoalleles.aaseq.tsv'), outputs.proteins)

@@ -117,14 +117,18 @@ def diff_iso_usage(counts_matrix_tsv, colname1, colname2, outfilename,
             writer.writeRow(row)
 
 
+def _run(args):
+    "the comparison, inside the error handler so a failure is reported as one line"
+    check_option_ranges(args, count=('min_expression',))
+    check_input_files({'counts matrix': args.counts_matrix_tsv})
+    diff_iso_usage(args.counts_matrix_tsv, args.colname1, args.colname2, args.outfile,
+                   min_expression=args.min_expression)
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_option_ranges(args, count=('min_expression',))
-        check_input_files({'counts matrix': args.counts_matrix_tsv})
-        diff_iso_usage(args.counts_matrix_tsv, args.colname1, args.colname2, args.outfile,
-                       min_expression=args.min_expression)
+        _run(args)
 
 
 if __name__ == '__main__':

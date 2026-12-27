@@ -55,6 +55,19 @@ def task_done():
             _state[0] -= 1
 
 
+def _borrow_idle_threads(want):
+    "take up to want - 1 threads from the idle part of the budget, returning how many"
+    idle = _threads - min(_threads, _state[0]) - _state[1]
+    extra = max(0, min(want - 1, idle))
+    _state[1] += extra
+    return extra
+
+
+def _return_threads(extra):
+    "give back the threads borrowed by _borrow_idle_threads"
+    _state[1] -= extra
+
+
 @contextmanager
 def program_threads():
     """Context manager giving the number of threads a program run by the current
@@ -64,12 +77,10 @@ def program_threads():
     if _state is not None:
         want = max(1, round(_threads * _task_weight / _max_weight))
         with _state.get_lock():
-            idle = _threads - min(_threads, _state[0]) - _state[1]
-            extra = max(0, min(want - 1, idle))
-            _state[1] += extra
+            extra = _borrow_idle_threads(want)
     try:
         yield 1 + extra
     finally:
         if extra:
             with _state.get_lock():
-                _state[1] -= extra
+                _return_threads(extra)

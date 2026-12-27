@@ -25,14 +25,18 @@ def build_parser():
     loggingOps.addCmdOptions(parser, defaultLevel=logging.INFO)
     return parser
 
+def _run(args):
+    "the conversion, inside the error handler so a failure is reported as one line"
+    check_input_files({'annotation GTF': args.gtf})
+    report_result_count('transcript', gtf_to_bed(args.bed, args.gtf, args.include_gene),
+                        remedy='check that the GTF has transcript and exon lines, with GTF '
+                        'attributes, gene_id "GENE"; transcript_id "TRANSCRIPT";')
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_input_files({'annotation GTF': args.gtf})
-        report_result_count('transcript', gtf_to_bed(args.bed, args.gtf, args.include_gene),
-                            remedy='check that the GTF has transcript and exon lines, with GTF '
-                            'attributes, gene_id "GENE"; transcript_id "TRANSCRIPT";')
+        _run(args)
 
 def write_bed_row(include_gene, name_sep, iso_to_cds, prev_transcript, blockstarts, blocksizes, prev_gene, prev_chrom, prev_strand, fh):
     "one transcript's BED row, its blocks given in position order"
@@ -126,19 +130,23 @@ def check_exons(exons, transcript_id, chrom):
     return exons
 
 
+def _write_bed_rows(outfile, iso_info, include_gene, name_sep):
+    "one row per transcript, its blocks in position order"
+    iso_to_info, iso_to_exons, iso_to_cds = iso_info
+    for transcript in iso_to_exons:
+        chrom, strand, gene = iso_to_info[transcript]
+        exons = check_exons(sorted(iso_to_exons[transcript]), transcript, chrom)
+        blockstarts = [x[0] for x in exons]
+        blocksizes = [x[1] - x[0] for x in exons]
+        write_bed_row(include_gene, name_sep, iso_to_cds, transcript, blockstarts, blocksizes,
+                      gene, chrom, strand, outfile)
+
+
 def write_bed(outputfile, iso_info, include_gene, name_sep):
     "the transcripts, returning how many rows were written"
     with open_sorted_bed(outputfile) as outfile:
-        iso_to_info, iso_to_exons, iso_to_cds = iso_info
-
-        for transcript in iso_to_exons:
-            chrom, strand, gene = iso_to_info[transcript]
-            exons = check_exons(sorted(iso_to_exons[transcript]), transcript, chrom)
-            blockstarts = [x[0] for x in exons]
-            blocksizes = [x[1] - x[0] for x in exons]
-
-            write_bed_row(include_gene, name_sep, iso_to_cds, transcript, blockstarts, blocksizes, gene, chrom, strand, outfile)
-    return len(iso_to_exons)
+        _write_bed_rows(outfile, iso_info, include_gene, name_sep)
+    return len(iso_info[1])
 
 
 def gtf_to_bed(outputfile, gtf, include_gene=False, name_sep=None):

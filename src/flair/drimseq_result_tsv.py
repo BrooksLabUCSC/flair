@@ -83,13 +83,18 @@ def _raw_result(row, nsamples):
                          _float_or_none(row[len(row) - 4]), _float_or_none(row[len(row) - 2]))
 
 
+def _raw_results(reader, raw_result_tsv, samples):
+    "the fitted features of an open raw table, once its columns are checked"
+    _check_raw_columns(raw_result_tsv, reader.columns, samples)
+    return [_raw_result(row, len(samples)) for row in reader]
+
+
 def read_raw_results(raw_result_tsv, samples):
     """The features DRIMSeq fitted, from the raw table it wrote.  The sample columns
     are taken by position: they are the samples of the comparison in formula order,
     which is the order dmDSdata was given them."""
     with TsvReader(raw_result_tsv, defaultColType=str) as reader:
-        _check_raw_columns(raw_result_tsv, reader.columns, samples)
-        return [_raw_result(row, len(samples)) for row in reader]
+        return _raw_results(reader, raw_result_tsv, samples)
 
 
 def adjust_over_results(results_by_event):

@@ -53,13 +53,17 @@ def _recorded_provenance(path):
         return None
 
 
+def _write_provenance(tmp_path, prov):
+    "the record itself, as JSON with its keys in order so two runs give the same bytes"
+    with open(tmp_path, 'w') as fh:
+        fh.write(json.dumps(prov, indent=2, sort_keys=True) + '\n')
+
+
 def record_provenance(path, prov):
     """Record what produced a file, once the file itself is complete: the record is
     what a later run tests, so it must not be there before the file it describes."""
     with fileOps.AtomicFileCreate(_provenance_path(path)) as tmp_path:
-        with open(tmp_path, 'w') as fh:
-            json.dump(prov, fh, indent=2, sort_keys=True)
-            fh.write('\n')
+        _write_provenance(tmp_path, prov)
 
 
 def reuse_file(path, prov, *, what, beside=()):

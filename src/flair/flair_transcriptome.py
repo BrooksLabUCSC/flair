@@ -1667,6 +1667,26 @@ def _write_kept_isoform(out, isoform, tname, *, args, annots, genome, iso_to_cou
     if generate_map:
         out.read_map.writeReads(isoform.name, _isoform_read_names(isoform, tname, transcript_to_reads))
 
+def _write_supported_isoforms(out, final_transcript_objs, *, args, annots, genome, iso_to_counts,
+                              gene_to_tot, generate_map, transcript_to_reads, usage):
+    """Each isoform written or counted as dropped, returning how many were kept and the
+    reads counted for those.  Spliced isoforms are checked against the gene's spliced
+    total, single-exon ones against its full-length total."""
+    kept = kept_reads = 0
+    for tname, isoform in final_transcript_objs.items():
+        passes_support, my_frac_support = _iso_passes_support_filter(
+            args, tname, isoform.gene_id, len(isoform.exons), iso_to_counts, gene_to_tot,
+            longest_supported=isoform.longest_supported)
+        if not passes_support:
+            _count_isoform_below_support(usage, isoform, tname, iso_to_counts, transcript_to_reads)
+        else:
+            kept += 1
+            kept_reads += iso_to_counts.get(tname, 0)
+            _write_kept_isoform(out, isoform, tname, args=args, annots=annots, genome=genome,
+                                iso_to_counts=iso_to_counts, frac_support=my_frac_support,
+                                generate_map=generate_map, transcript_to_reads=transcript_to_reads)
+    return kept, kept_reads
+
 def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_counts, gene_to_tot, annots,
                                genome, generate_map, usage):
     """The region's isoforms, those that reach the support thresholds on the reads the
@@ -1674,7 +1694,6 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
     drops is the final_support stage."""
     usage.entered(read_usage.FINAL_SUPPORT, len(final_transcript_objs), unit=read_usage.ISOFORM)
     usage.entered(read_usage.FINAL_SUPPORT, sum(iso_to_counts.get(name, 0) for name in final_transcript_objs))
-    kept = kept_reads = 0
     # the realignment's read map, which names the reads of a spliced isoform: read
     # for the output map, and to name the reads this filter drops
     transcript_to_reads = {}
@@ -1686,19 +1705,10 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
          open(partition.output_path('isoforms.fa'), 'w') as seq_fh, \
          IsoformCountsWriter(partition.output_path('isoforms.counts.tsv')) as counts_fh, \
          ReadMapWriter(partition.output_path('isoforms.read.map.tsv')) as map_fh:
-        out = _IsoformOutput(iso_fh, seq_fh, counts_fh, map_fh)
-        for tname, isoform in final_transcript_objs.items():
-            # spliced isos checked against spliced total, single exon checked against full-length total
-            passes_support, my_frac_support = _iso_passes_support_filter(args, tname, isoform.gene_id, len(isoform.exons), iso_to_counts, gene_to_tot,
-                                                                         longest_supported=isoform.longest_supported)
-            if not passes_support:
-                _count_isoform_below_support(usage, isoform, tname, iso_to_counts, transcript_to_reads)
-            else:
-                kept += 1
-                kept_reads += iso_to_counts.get(tname, 0)
-                _write_kept_isoform(out, isoform, tname, args=args, annots=annots, genome=genome,
-                                    iso_to_counts=iso_to_counts, frac_support=my_frac_support,
-                                    generate_map=generate_map, transcript_to_reads=transcript_to_reads)
+        kept, kept_reads = _write_supported_isoforms(
+            _IsoformOutput(iso_fh, seq_fh, counts_fh, map_fh), final_transcript_objs, args=args,
+            annots=annots, genome=genome, iso_to_counts=iso_to_counts, gene_to_tot=gene_to_tot,
+            generate_map=generate_map, transcript_to_reads=transcript_to_reads, usage=usage)
     usage.left(read_usage.FINAL_SUPPORT, kept, unit=read_usage.ISOFORM)
     usage.left(read_usage.FINAL_SUPPORT, kept_reads)
     dropped = len(final_transcript_objs) - kept
@@ -1708,17 +1718,21 @@ def write_final_isoform_output(partition, args, final_transcript_objs, iso_to_co
                      'for them, in OUTPUT.read_usage.tsv as the final_support stage')
 
 
+def _region_usage(files, partition, args):
+    """The region's ReadUsage, with its discards writer on files when they are kept.
+    With --keep_supplementary each alignment of a split read goes through the run on its
+    own, so the stages after the intake count alignments."""
+    discards = (files.enter_context(ReadDiscardsWriter(partition.file_prefix + READ_DISCARDS_SUFFIX))
+                if args.read_discards else None)
+    return ReadUsage(sample=args.sample_name, region=partition.region, discards=discards,
+                     item_unit=ALIGNMENT if args.keep_supplementary else READ)
+
 def _run_region(*, partition, gtf_data, junction_corrector, args):
     """One partition's isoforms, and why its reads were used or not.  The discards are
     written as they are found rather than kept, so a region of many reads keeps none
     of them, and a run without --read_discards keeps nothing per read."""
     with ExitStack() as files:
-        discards = (files.enter_context(ReadDiscardsWriter(partition.file_prefix + READ_DISCARDS_SUFFIX))
-                    if args.read_discards else None)
-        # with --keep_supplementary each alignment of a split read goes through the
-        # run on its own, so the stages after the intake count alignments
-        usage = ReadUsage(sample=args.sample_name, region=partition.region, discards=discards,
-                          item_unit=ALIGNMENT if args.keep_supplementary else READ)
+        usage = _region_usage(files, partition, args)
         _run_region_usage(partition=partition, gtf_data=gtf_data,
                           junction_corrector=junction_corrector, args=args, usage=usage)
     # written by every partition, so that combine_chunks has one file from each
@@ -1891,46 +1905,59 @@ def _run_region_reads(*, partition, region, gtf_data, junction_corrector, args, 
     # then align reads to transcriptome and run count_sam_transcripts
     with GenomeFasta(args.genome) as genome, \
          pysam.AlignmentFile(args.genome_aligned_bam, 'rb') as bam_file:
-        read_to_annot_transcript = _annot_matches(partition, region, annots, genome, bam_file, args)
+        _build_region_isoforms(partition, region, annots, genome, bam_file, junction_corrector,
+                               args, usage)
 
-        logging.debug('correcting and grouping reads, filtering isoforms')
 
-        # takes in bam file, for each read attempts to correct splice junctions (removes unsupported ones), then groups reads by junction chains
-        # this also corrects read strandedness if necessary
-        sj_to_ends = {}
-        filter_correct_group_reads(bam_file=bam_file, region=region,
-                                   read_to_annot_transcript=read_to_annot_transcript,
-                                   annots=annots, junction_corrector=junction_corrector,
-                                   genome=genome,
-                                   quality=args.quality, keep_sup=args.keep_supplementary,
-                                   sj_to_ends=sj_to_ends, usage=usage,
-                                   trust_strand=args.trust_strand,
-                                   check_motifs=not args.trust_junctions)
-        bam_file.close()
-        se_reads = single_exon_reads(sj_to_ends)
+def _corrected_region_reads(partition, region, annots, genome, bam_file, junction_corrector, args, usage):
+    """The region's reads matched to the annotation, then corrected and grouped by junction
+    chain, which also corrects read strandedness.  Returns the junction chains to read
+    ends, and the single-exon reads."""
+    read_to_annot_transcript = _annot_matches(partition, region, annots, genome, bam_file, args)
+    logging.debug('correcting and grouping reads, filtering isoforms')
+    sj_to_ends = {}
+    filter_correct_group_reads(bam_file=bam_file, region=region,
+                               read_to_annot_transcript=read_to_annot_transcript,
+                               annots=annots, junction_corrector=junction_corrector,
+                               genome=genome,
+                               quality=args.quality, keep_sup=args.keep_supplementary,
+                               sj_to_ends=sj_to_ends, usage=usage,
+                               trust_strand=args.trust_strand,
+                               check_motifs=not args.trust_junctions)
+    bam_file.close()
+    return sj_to_ends, single_exon_reads(sj_to_ends)
 
-        # for each junction chain, clusters ends - generates junction chain x ends
-        # firstpass objects then does initial filtering by read support and
-        # redundant ends also separates single exon isoforms from spliced isoforms
-        # (because they're processed differently in a future step for identifying
-        # annotated gene/isoform names)
-        candidates, spliced_reads = process_juncs_to_firstpass_isos(args, partition.file_prefix, sj_to_ends,
-                                                                    annots, region.name, usage)
 
-        # filter isoforms: remove subsets, generate unique boundary sequences
-        removed_subsets = {}
-        firstpass, iso_to_unique_bound = filter_firstpass_isos(args, candidates, annots, usage,
-                                                               removed_subsets=removed_subsets)
+def _count_or_empty_firstpass(firstpass, args, partition, region, candidates, spliced_reads,
+                              se_reads, iso_to_unique_bound, annots, genome, usage):
+    "the reads counted for the first-pass isoforms, or empty files when there are none"
+    if len(firstpass) > 0:
+        _count_firstpass_reads(args, partition, region, firstpass, spliced_reads, se_reads,
+                               _reads_of_removed_isoforms(candidates, firstpass),
+                               iso_to_unique_bound, annots, genome, usage)
+    else:
+        logging.debug('no firstpass isoforms found')
+        generate_empty_intermediate_files(partition.file_prefix,
+                                          ['.firstpass.fa', '.firstpass.bed', '.isoforms.counts.tsv',
+                                           '.countsam.read.map.tsv', '.isoforms.ends.tsv'])
 
-        if len(firstpass) > 0:
-            _count_firstpass_reads(args, partition, region, firstpass, spliced_reads, se_reads,
-                                   _reads_of_removed_isoforms(candidates, firstpass),
-                                   iso_to_unique_bound, annots, genome, usage)
-        else:
-            logging.debug('no firstpass isoforms found')
-            generate_empty_intermediate_files(partition.file_prefix, ['.firstpass.fa', '.firstpass.bed', '.isoforms.counts.tsv', '.countsam.read.map.tsv', '.isoforms.ends.tsv'])
 
-        _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets, annots, genome, usage)
+def _build_region_isoforms(partition, region, annots, genome, bam_file, junction_corrector, args, usage):
+    """The region's isoforms, from its reads: corrected and grouped by junction chain, made
+    into first-pass isoforms with their ends clustered, filtered, then counted and
+    written.  Single-exon isoforms are separated from spliced ones here, as the two are
+    given annotated gene and isoform names differently."""
+    sj_to_ends, se_reads = _corrected_region_reads(partition, region, annots, genome, bam_file,
+                                                   junction_corrector, args, usage)
+    candidates, spliced_reads = process_juncs_to_firstpass_isos(args, partition.file_prefix, sj_to_ends,
+                                                                annots, region.name, usage)
+    # filter isoforms: remove subsets, generate unique boundary sequences
+    removed_subsets = {}
+    firstpass, iso_to_unique_bound = filter_firstpass_isos(args, candidates, annots, usage,
+                                                           removed_subsets=removed_subsets)
+    _count_or_empty_firstpass(firstpass, args, partition, region, candidates, spliced_reads, se_reads,
+                              iso_to_unique_bound, annots, genome, usage)
+    _write_region_isoforms(args, partition, firstpass, se_reads, removed_subsets, annots, genome, usage)
 
 
 TSV_SUFFIXES = ('.isoforms.counts.tsv', '.isoforms.read.map.tsv')
@@ -1996,29 +2023,36 @@ def get_new_ids(output):
     write_aaseqs(compressed_path(output + '.aaseq.tsv'), aaseq_to_id)
     return iso_hash_to_id
 
+def _write_renamed_rows(in_fh, fh, iso_hash_to_id):
+    """the header, then each row whose first field is an isoform of the output under its
+    new id.  A row of this file can name an isoform the final filters dropped"""
+    fh.write(in_fh.readline())  # header, whose first field is a column name
+    for line in in_fh:
+        fields = line.split('\t', 1)
+        if fields[0] in iso_hash_to_id:
+            fields[0] = iso_hash_to_id[fields[0]]
+            fh.write('\t'.join(fields))
+
 def fix_ids_txt_file(iso_hash_to_id, oldfile, newfile):
     """Rename the ids in the first column, keeping the header.  This is the last
     write to these two files, so it is where they are compressed."""
     with fileOps.opengz(oldfile) as in_fh, fileOps.AtomicFileOpen(newfile, 'w') as fh:
-        fh.write(in_fh.readline())  # header, whose first field is a column name
-        for line in in_fh:
-            line = line.split('\t', 1)
-            if line[0] in iso_hash_to_id:  # had to add this check due to having isoforms in this file that were not in bed due to not passing final filters
-                line[0] = iso_hash_to_id[line[0]]
-                fh.write('\t'.join(line))
+        _write_renamed_rows(in_fh, fh, iso_hash_to_id)
+
+def _write_renamed_records(oldfile, fh, iso_hash_to_id):
+    "each record whose name is an isoform of the output, under its new id"
+    keeping = False
+    for line in open(oldfile):
+        if line[0] == '>':
+            keeping = line[1:].rstrip('\n') in iso_hash_to_id
+            if keeping:
+                line = '>' + iso_hash_to_id[line[1:].rstrip('\n')] + '\n'
+        if keeping:
+            fh.write(line)
 
 def fix_ids_fa_file(iso_hash_to_id, oldfile, newfile):
     with open_fasta_output(newfile) as fh:
-        last = False
-        for line in open(oldfile):
-            if line[0] == '>':
-                if line[1:].rstrip('\n') in iso_hash_to_id:
-                    line = '>' + iso_hash_to_id[line[1:].rstrip('\n')] + '\n'
-                    last = True
-                else:
-                    last = False
-            if last:
-                fh.write(line)
+        _write_renamed_records(oldfile, fh, iso_hash_to_id)
 
 def fix_iso_labels(output, generate_map):
     """The run's isoforms, sequences, counts and read map, written from the joined
@@ -2089,6 +2123,26 @@ def report_partition_sizes(regions, item_counts):
             'or --region_bed to work on part of the genome')
 
 
+def _parse_while_partitioning(executor, args, annot_regions, region_bed):
+    """The annotation and the junction database, parsed while flair_partition runs on
+    executor, and that run's regions and weights"""
+    partitioning = executor.submit(partition_regions, args.genome_aligned_bam,
+                                   args.annot_gtf, max(1, args.threads - 1), region_bed)
+    annot_gtf_data = None
+    if args.annot_gtf:
+        logging.info('loading annotation GTF')
+        annot_gtf_data = gtf_data_parser(args.annot_gtf, attrs=GtfAttrsSet.FLAIR,
+                                         include_features=TRANSCRIPT_EXON_FEATURES, regions=annot_regions)
+        check_annotation(annot_gtf_data, args.genome, region_filtered=annot_regions is not None)
+    logging.info('building intron support database')
+    junction_corrector = junction_corrector_factory(args.ss_window, args.junction_support,
+                                                    annot_gtf_data=annot_gtf_data,
+                                                    intron_beds=args.junction_bed,
+                                                    star_sj_tabs=args.junction_star)
+    regions, weights = partitioning.result()
+    return annot_gtf_data, junction_corrector, regions, weights
+
+
 def flair_transcriptome(*, genome_aligned_bam, genome, sample_name, output, annot_gtf,
                         junction_star, junction_bed, junction_support, ss_window, end_window,
                         sjc_support, single_exon_support, frac_support, directRNA, trust_strand, keep_internally_primed,
@@ -2127,21 +2181,8 @@ def flair_transcriptome(*, genome_aligned_bam, genome, sample_name, output, anno
         annot_regions = region_chromosomes(args.regions, genome_fa) if args.regions else None
         region_bed = write_regions_bed(args.regions, os.path.join(temp_dir, 'regions.bed')) if args.regions else None
         with ThreadPoolExecutor(max_workers=1) as executor:
-            partitioning = executor.submit(partition_regions, args.genome_aligned_bam,
-                                           args.annot_gtf, max(1, args.threads - 1), region_bed)
-            annot_gtf_data = None
-            if args.annot_gtf:
-                logging.info('loading annotation GTF')
-                annot_gtf_data = gtf_data_parser(args.annot_gtf, attrs=GtfAttrsSet.FLAIR,
-                                                 include_features=TRANSCRIPT_EXON_FEATURES, regions=annot_regions)
-                check_annotation(annot_gtf_data, args.genome, region_filtered=annot_regions is not None)
-
-            logging.info('building intron support database')
-            junction_corrector = junction_corrector_factory(args.ss_window, args.junction_support,
-                                                            annot_gtf_data=annot_gtf_data,
-                                                            intron_beds=args.junction_bed,
-                                                            star_sj_tabs=args.junction_star)
-            regions, weights = partitioning.result()
+            annot_gtf_data, junction_corrector, regions, weights = _parse_while_partitioning(
+                executor, args, annot_regions, region_bed)
         write_partition_regions(regions, args.output)
 
         runner = PartitionRunner(regions, temp_dir, gtf_data=annot_gtf_data, junction_corrector=junction_corrector,

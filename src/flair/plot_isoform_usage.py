@@ -323,15 +323,20 @@ def plot_isoform_usage(args):
     _save_figure(structures_fig, f'{prefix}_isoforms.pdf')
 
 
+def _run(args):
+    "the plot, inside the error handler so a failure is reported as one line"
+    check_option_ranges(args, count=('min_reads',))
+    # before the counts are read, so a missing isoform BED is reported as the file that
+    # is missing rather than as a gene that is not in the counts
+    check_input_files({'isoform BED': args.isoforms, 'counts matrix': args.counts_matrix})
+    plot_isoform_usage(args)
+
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_option_ranges(args, count=('min_reads',))
-        # before the counts are read, so a missing isoform BED is reported as the
-        # file that is missing rather than as a gene that is not in the counts
-        check_input_files({'isoform BED': args.isoforms, 'counts matrix': args.counts_matrix})
-        plot_isoform_usage(args)
+        _run(args)
 
 
 if __name__ == "__main__":

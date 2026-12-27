@@ -348,24 +348,29 @@ def scan_genome_alignment(genome_bam, min_clip, chim_bam=None, reads_fa=None):
         return _scan_genome_alignment(genome_bam, min_clip, chim_tmp, fa_tmp)
 
 
-def _scan_genome_alignment(genome_bam, min_clip, chim_bam, reads_fa):
+def _scan_one_alignment(read, min_clip, chim_out, fa_out, needed):
+    "one alignment written to each file it belongs in, and named in needed if it is to realign"
+    if chim_out is not None and read.is_mapped and read.has_tag('SA'):
+        chim_out.write(read)
+    if not read.is_supplementary and needs_transcriptome(read, min_clip):
+        needed.add(read.query_name)
+        if fa_out is not None and read.query_sequence:
+            fa_out.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
+
+def _scan_alignments(pieces, min_clip, chim_out, fa_out):
+    "one pass over the open alignment file, returning the names of the reads to realign"
     needed = set()
-    with pysam.AlignmentFile(genome_bam, 'rb') as pieces:
-        chim_out = pysam.AlignmentFile(chim_bam, 'wb', template=pieces) if chim_bam else None
-        fa_out = open(reads_fa, 'w') if reads_fa else None
-        for read in pieces.fetch(until_eof=True):
-            if not read.is_secondary:
-                if chim_out is not None and read.is_mapped and read.has_tag('SA'):
-                    chim_out.write(read)
-                if not (read.is_supplementary or not needs_transcriptome(read, min_clip)):
-                    needed.add(read.query_name)
-                    if fa_out is not None and read.query_sequence:
-                        fa_out.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
-        if chim_out is not None:
-            chim_out.close()
-        if fa_out is not None:
-            fa_out.close()
+    for read in pieces.fetch(until_eof=True):
+        if not read.is_secondary:
+            _scan_one_alignment(read, min_clip, chim_out, fa_out, needed)
     return needed
+
+def _scan_genome_alignment(genome_bam, min_clip, chim_bam, reads_fa):
+    with ExitStack() as stack:
+        pieces = stack.enter_context(pysam.AlignmentFile(genome_bam, 'rb'))
+        chim_out = stack.enter_context(pysam.AlignmentFile(chim_bam, 'wb', template=pieces)) if chim_bam else None
+        fa_out = stack.enter_context(open(reads_fa, 'w')) if reads_fa else None
+        return _scan_alignments(pieces, min_clip, chim_out, fa_out)
 
 
 def query_span(read):

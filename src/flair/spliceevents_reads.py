@@ -19,6 +19,26 @@ from flair import read_chains_tsv
 from flair.read_chains_tsv import read_chains_writer
 
 
+def _correct_from_alignments(bam_file, temp_prefix, region, annots, genome, windows,
+                             junction_corrector, sj_to_ends, usage, *, no_align_to_annot,
+                             trust_strand, trust_junctions, quality, keep_supplementary):
+    "the region's reads matched to the annotation, then corrected and grouped, into sj_to_ends"
+    generate_genomic_alignment_read_to_clipping_file(temp_prefix, bam_file, region.name, region.start,
+                                                     region.end, windows)
+    read_to_transcript = identify_good_match_to_annot(
+        temp_prefix, region, annots, genome, bam_file, no_align_to_annot=no_align_to_annot,
+        directRNA=False, trust_strand=trust_strand, fusion_breakpoints=None, windows=windows)
+    filter_correct_group_reads(bam_file=bam_file, region=region,
+                               read_to_annot_transcript=read_to_transcript,
+                               annots=annots, junction_corrector=junction_corrector,
+                               genome=genome,
+                               quality=quality, keep_sup=keep_supplementary,
+                               sj_to_ends=sj_to_ends, usage=usage,
+                               allow_outside_range=True,
+                               keep_single_exon=True, trust_strand=trust_strand,
+                               check_motifs=not trust_junctions, windows=windows)
+
+
 def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junction_corrector, *,
                          no_align_to_annot, trust_strand, trust_junctions, quality, keep_supplementary,
                          usage, windows=None):
@@ -41,21 +61,11 @@ def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junctio
     sj_to_ends = {}
     try:
         with pysam.AlignmentFile(bamfile_name, 'rb') as bam_file:
-            generate_genomic_alignment_read_to_clipping_file(temp_prefix, bam_file, region.name, region.start,
-                                                             region.end, windows)
-            read_to_transcript = identify_good_match_to_annot(
-                temp_prefix, region, annots, genome, bam_file, no_align_to_annot=no_align_to_annot,
-                directRNA=False, trust_strand=trust_strand, fusion_breakpoints=None,
-                windows=windows)
-            filter_correct_group_reads(bam_file=bam_file, region=region,
-                                       read_to_annot_transcript=read_to_transcript,
-                                       annots=annots, junction_corrector=junction_corrector,
-                                       genome=genome,
-                                       quality=quality, keep_sup=keep_supplementary,
-                                       sj_to_ends=sj_to_ends, usage=usage,
-                                       allow_outside_range=True,
-                                       keep_single_exon=True, trust_strand=trust_strand,
-                                       check_motifs=not trust_junctions, windows=windows)
+            _correct_from_alignments(bam_file, temp_prefix, region, annots, genome, windows,
+                                     junction_corrector, sj_to_ends, usage,
+                                     no_align_to_annot=no_align_to_annot, trust_strand=trust_strand,
+                                     trust_junctions=trust_junctions, quality=quality,
+                                     keep_supplementary=keep_supplementary)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
     return sj_to_ends

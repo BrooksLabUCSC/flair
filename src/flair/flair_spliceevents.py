@@ -224,6 +224,27 @@ def _correction_provenance(args, bamfile):
                          'region_bed': args.region_bed})
 
 
+def _sample_usage(files, partition, sample, region, args):
+    """The sample's ReadUsage, with its discards writer on files when they are kept: they
+    are written as the reads are read, so a sample of a large region keeps none.  With
+    --keep_supplementary each alignment of a split read is corrected on its own, so the
+    stages after the intake count alignments."""
+    discards = (files.enter_context(ReadDiscardsWriter(read_discards_path(partition, sample)))
+                if args.read_discards else None)
+    return ReadUsage(sample=sample, region=region, discards=discards,
+                     item_unit=ALIGNMENT if args.keep_supplementary else READ)
+
+
+def _correct_region_clusters(args, region, region_clusters, path, bamfile, genome,
+                             junction_corrector, gtf_data, terminal_exons, reports, usage):
+    "the read chains of each of the region's clusters, in order"
+    chains = []
+    for num, cluster in enumerate(region_clusters[region_key(region)]):
+        chains += _correct_cluster_sample(args, cluster, f'{path}.{num}.correction', bamfile, genome,
+                                          junction_corrector, gtf_data, terminal_exons, reports, usage)
+    return chains
+
+
 def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, item, terminal_exons,
                            region_reports, region_clusters):
     """Correct one sample's reads in a partition, a cluster at a time, for _run_region.
@@ -237,17 +258,10 @@ def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, ite
     reports = region_reports[region_key(region)]
     chains = []
     with ExitStack() as files:
-        # written as the reads are read, so a sample of a large region keeps none
-        discards = (files.enter_context(ReadDiscardsWriter(read_discards_path(partition, sample)))
-                    if args.read_discards else None)
-        # with --keep_supplementary each alignment of a split read is corrected on its
-        # own, so the stages after the intake count alignments
-        usage = ReadUsage(sample=sample, region=region, discards=discards,
-                          item_unit=ALIGNMENT if args.keep_supplementary else READ)
+        usage = _sample_usage(files, partition, sample, region, args)
         genome = files.enter_context(GenomeFasta(args.genome))
-        for num, cluster in enumerate(region_clusters[region_key(region)]):
-            chains += _correct_cluster_sample(args, cluster, f'{path}.{num}.correction', bamfile, genome,
-                                              junction_corrector, gtf_data, terminal_exons, reports, usage)
+        chains += _correct_region_clusters(args, region, region_clusters, path, bamfile, genome,
+                                           junction_corrector, gtf_data, terminal_exons, reports, usage)
     write_read_chains(path, region.name, chains)
     # beside the corrected reads, so a rerun that reuses those keeps the counts of
     # the run that produced them

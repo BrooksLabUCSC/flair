@@ -30,15 +30,19 @@ def build_parser():
     loggingOps.addCmdOptions(parser, defaultLevel=logging.INFO)
     return parser
 
+def _run(args):
+    "the conversion, inside the error handler so a failure is reported as one line"
+    check_input_files({'isoform BED': args.inputfile})
+    written = bed_to_gtf(query=args.inputfile, force=args.force, outputfile='/dev/stdout',
+                         use_cds=not args.no_cds, is_flair_bed=args.is_flair_bed)
+    report_result_count('isoform', written, remedy='check that the BED has the isoforms meant; '
+                        'an empty BED converts to an empty GTF')
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_input_files({'isoform BED': args.inputfile})
-        written = bed_to_gtf(query=args.inputfile, force=args.force, outputfile='/dev/stdout',
-                             use_cds=not args.no_cds, is_flair_bed=args.is_flair_bed)
-        report_result_count('isoform', written, remedy='check that the BED has the isoforms meant; '
-                            'an empty BED converts to an empty GTF')
+        _run(args)
 
 class GtfFeature(NamedTuple):
     "one record of the GTF written for a BED row"

@@ -81,6 +81,12 @@ def input_paths(input_prefix):
             'splicing events totals TSV': input_prefix + '.spliceevents.totals.tsv'}
 
 
+def _event_rows(reader):
+    "an open counts table's samples and its rows, each a dict of its columns"
+    return (reader.sample_columns,
+            [{col: getattr(row, col) for col in reader.columns} for row in reader])
+
+
 def read_events(input_prefix, psi):
     """the event rows of the counts table (splicing_events_tsv), in table order, each a
     dict of its columns with its per-sample counts and the per-sample totals of its PSI
@@ -90,8 +96,7 @@ def read_events(input_prefix, psi):
         raise FlairInputDataError(f'{counts_tsv} has no novel_junctions column: '
                                   'it is from an earlier flair spliceevents, rerun it')
     with SplicingEventsReader(counts_tsv) as reader:
-        samples = reader.sample_columns
-        rows = [{col: getattr(row, col) for col in reader.columns} for row in reader]
+        samples, rows = _event_rows(reader)
     with SplicingTotalsReader(input_prefix + '.spliceevents.totals.tsv') as reader:
         totals = {row.event: {s: getattr(row, s) for s in samples} for row in reader if row.total == PSI_TOTALS[psi]}
     event_rows = []
@@ -282,13 +287,18 @@ def spliceevents_outliers(input_prefix, output, psi, event_support):
             _write_lines(out_filtered, filter_outliers(etype_to_sig))
 
 
+def _run(args):
+    "the outlier calling, inside the error handler so a failure is reported as one line"
+    check_option_ranges(args, count=('event_support',))
+    check_input_files(input_paths(args.input))
+    spliceevents_outliers(args.input, args.output, args.psi, args.event_support)
+
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_option_ranges(args, count=('event_support',))
-        check_input_files(input_paths(args.input))
-        spliceevents_outliers(args.input, args.output, args.psi, args.event_support)
+        _run(args)
 
 
 if __name__ == '__main__':

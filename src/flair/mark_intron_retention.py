@@ -105,12 +105,16 @@ def mark_intron_retention(isoform_bed, marked_bed, intron_txt):
             writer.writeRow(intron)
 
 
+def _run(args):
+    "the marking, inside the error handler so a failure is reported as one line"
+    check_input_files({'isoform BED': args.isoform_bed})
+    mark_intron_retention(args.isoform_bed, args.marked_bed, args.intron_txt)
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_input_files({'isoform BED': args.isoform_bed})
-        mark_intron_retention(args.isoform_bed, args.marked_bed, args.intron_txt)
+        _run(args)
 
 
 if __name__ == "__main__":

@@ -69,30 +69,40 @@ def group_events(reader, col1, col2):
         events[feature]['counts'].append([float(row[col1]), float(row[col2])])
     return events
 
+def _read_events(reader, colname1, colname2, events_quant_tsv):
+    "the table's columns and its events grouped by feature, for the two samples compared"
+    col1 = sample_column_index(reader, colname1, events_quant_tsv)
+    col2 = sample_column_index(reader, colname2, events_quant_tsv)
+    return list(reader.columns), group_events(reader, col1, col2)
+
+def _write_fishers(writer, events, sps):
+    "each event's rows with the p-value of its feature's inclusion against exclusion"
+    for feature in sorted(events.keys()):
+        pval = sps.fisher_exact(events[feature]['counts'])[1]
+        for row in events[feature]['entries']:
+            writer.writeRow(list(row) + [pval])
+
 def diffsplice_fishers_exact(events_quant_tsv, colname1, colname2, fishers_tsv):
     # imported here rather than at module scope; scipy takes 0.7s to load and this
     # is the only use of it
     import scipy.stats as sps
     with EventQuantReader(events_quant_tsv) as reader:
-        col1 = sample_column_index(reader, colname1, events_quant_tsv)
-        col2 = sample_column_index(reader, colname2, events_quant_tsv)
-        columns = list(reader.columns)
-        events = group_events(reader, col1, col2)
+        columns, events = _read_events(reader, colname1, colname2, events_quant_tsv)
     check_event_sides(events, events_quant_tsv)
 
     with diffsplice_fishers_writer(fishers_tsv, columns, colname1, colname2) as writer:
-        for feature in sorted(events.keys()):
-            pval = sps.fisher_exact(events[feature]['counts'])[1]
-            for row in events[feature]['entries']:
-                writer.writeRow(list(row) + [pval])
+        _write_fishers(writer, events, sps)
+
+def _run(args):
+    "the test, inside the error handler so a failure is reported as one line"
+    check_input_files({'events quantification TSV': args.events_quant_tsv})
+    diffsplice_fishers_exact(args.events_quant_tsv, args.colname1, args.colname2, args.fishers_tsv)
 
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_input_files({'events quantification TSV': args.events_quant_tsv})
-        diffsplice_fishers_exact(args.events_quant_tsv, args.colname1, args.colname2,
-                                 args.fishers_tsv)
+        _run(args)
 
 
 if __name__ == "__main__":

@@ -1043,31 +1043,34 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
     run_program(pipeline)
 
 
+def _run(args, usage):
+    """The counting, inside the error handler, so an input error is reported as one line
+    rather than as a traceback inside the diagnostics of the pipeline that runs this"""
+    check_args(args)
+    info = read_isoforms_bed(isoforms=args.isoforms, fusion_breakpoints=args.fusion_breakpoints,
+                             unique_bound=args.unique_bound, transcript_fasta=args.transcript_fasta)
+    readstoclipping = read_clipping(args.trimmedreads) if args.trimmedreads else {}
+    transcript_to_reads = parse_sam(args.sam, info, readstoclipping, usage,
+                                    stringent=args.stringent, check_splice=args.check_splice,
+                                    fusion_breakpoints=args.fusion_breakpoints,
+                                    allow_UTR_indels=args.allow_UTR_indels,
+                                    trimmedreads=args.trimmedreads,
+                                    soft_clipping_buffer=args.soft_clipping_buffer,
+                                    output_endpos=args.output_endpos,
+                                    trust_ends=args.trust_ends, stranded=args.stranded,
+                                    no_extra_clipping=args.no_extra_clipping)
+    write_output(args, transcript_to_reads)
+    if args.read_usage:
+        usage.write(args.read_usage)
+
+
 def main():
     args = parse_args()
     configure_logging()
     with cli.ErrorHandler(), ExitStack() as stack:
-        # inside the handler, so an input error is reported as one line rather than
-        # as a traceback inside the diagnostics of the pipeline that runs this
-        check_args(args)
-        info = read_isoforms_bed(isoforms=args.isoforms, fusion_breakpoints=args.fusion_breakpoints,
-                                 unique_bound=args.unique_bound, transcript_fasta=args.transcript_fasta)
-        readstoclipping = read_clipping(args.trimmedreads) if args.trimmedreads else {}
         # written as each read is finished, so a run holds no row
         discards = stack.enter_context(ReadDiscardsWriter(args.read_discards)) if args.read_discards else None
-        usage = ReadUsage(discards=discards)
-        transcript_to_reads = parse_sam(args.sam, info, readstoclipping, usage,
-                                        stringent=args.stringent, check_splice=args.check_splice,
-                                        fusion_breakpoints=args.fusion_breakpoints,
-                                        allow_UTR_indels=args.allow_UTR_indels,
-                                        trimmedreads=args.trimmedreads,
-                                        soft_clipping_buffer=args.soft_clipping_buffer,
-                                        output_endpos=args.output_endpos,
-                                        trust_ends=args.trust_ends, stranded=args.stranded,
-                                        no_extra_clipping=args.no_extra_clipping)
-        write_output(args, transcript_to_reads)
-        if args.read_usage:
-            usage.write(args.read_usage)
+        _run(args, ReadUsage(discards=discards))
 
 
 if __name__ == '__main__':

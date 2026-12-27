@@ -68,20 +68,25 @@ def _not_taken_in(usage, read, reason, detail=''):
                   unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
 
 
+def _bedtools_getfasta(genome, input_bed, out_fa):
+    "the BED's sequence written to out_fa, through a raw file bedtools writes first"
+    raw_fa = out_fa + '.raw'
+    bed_cmd = ('bedtools', 'getfasta', '-nameOnly', '-s', '-split',
+               '-fi', genome,
+               '-bed', input_bed,
+               '-fo', raw_fa)
+    run_program([bed_cmd])
+    _strip_strand_suffix(raw_fa, out_fa)
+    os.remove(raw_fa)
+
+
 def get_sequence_from_bed(genome, input_bed, output_fa):
     """Sequence for each BED record, with the (strand) suffix bedtools appends to the
     name removed.  The file is written under a temporary name and renamed when it is
     complete, so a run that stops partway leaves no file a later run would read as a
     finished one."""
     with fileOps.AtomicFileCreate(output_fa) as tmp_fa:
-        raw_fa = tmp_fa + '.raw'
-        bed_cmd = ('bedtools', 'getfasta', '-nameOnly', '-s', '-split',
-                   '-fi', genome,
-                   '-bed', input_bed,
-                   '-fo', raw_fa)
-        run_program([bed_cmd])
-        _strip_strand_suffix(raw_fa, tmp_fa)
-        os.remove(raw_fa)
+        _bedtools_getfasta(genome, input_bed, tmp_fa)
 
 
 def _strip_strand_suffix(in_fa, out_fa):

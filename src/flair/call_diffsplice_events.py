@@ -142,13 +142,16 @@ def _write_ir_event(writer, chrom, junc, ir_junction, sample_names):
         writer.writeSide(side, event, event, counts, sorted(ir_junction[side]['isos']))
 
 
+def _run(args):
+    "inside the error handler, so a missing input file is reported as one line naming it"
+    check_input_files({'isoform BED': args.isoforms_bed, 'counts matrix': args.counts_tsv})
+    call_events(args)
+
 def main():
     args = parse_args()
     configure_logging()
     with cli.ErrorHandler():
-        # inside the handler, so a missing input file is reported as one line naming it
-        check_input_files({'isoform BED': args.isoforms_bed, 'counts matrix': args.counts_tsv})
-        call_events(args)
+        _run(args)
 
 
 def _read_iso_counts(counts_tsv):

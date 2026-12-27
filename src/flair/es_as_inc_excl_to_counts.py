@@ -49,10 +49,14 @@ def build_parser():
     return parser
 
 
+def _run():
+    "inside the error handler, so a failure is reported as one line"
+    opts = build_parser().parse_args()
+    write_es_events(opts.counts_matrix, opts.es_events_tsv)
+
 def main():
     with cli.ErrorHandler():
-        opts = build_parser().parse_args()
-        write_es_events(opts.counts_matrix, opts.es_events_tsv)
+        _run()
 
 
 if __name__ == '__main__':

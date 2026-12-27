@@ -114,11 +114,22 @@ def report_reads_used(used, what, of_noun, of_plural):
         logging.info(f"of {plural(read, of_noun, of_plural)}, {used} {what} ({100 * used / read:.0f}%)")
 
 
+def _reset_task_counts(total):
+    "the shared counts of a parallel stage, under the lock of the count done"
+    _tasks_done.value = 0
+    _tasks_total.value = total
+
+
 def start_task_progress(total):
     "the tasks of a parallel stage about to start, counted from one again"
     with _tasks_done.get_lock():
-        _tasks_done.value = 0
-        _tasks_total.value = total
+        _reset_task_counts(total)
+
+
+def _count_task_done():
+    "one more task finished, returning the number now done; under the count's lock"
+    _tasks_done.value += 1
+    return _tasks_done.value
 
 
 def report_task_done(what, detail, start_time):
@@ -126,7 +137,6 @@ def report_task_done(what, detail, start_time):
     the only statement of how far it has got.  Called in the worker that ran the task,
     so the count of those finished is shared memory."""
     with _tasks_done.get_lock():
-        _tasks_done.value += 1
-        done = _tasks_done.value
+        done = _count_task_done()
     logging.info(f'{what} {done} of {_tasks_total.value}: {detail}, '
                  f'{time.time() - start_time:.1f} s')

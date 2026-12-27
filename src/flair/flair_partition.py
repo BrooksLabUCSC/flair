@@ -186,13 +186,19 @@ def bam_to_file(bam_file, out_bed, chrom=None, regions_bed=None):
         run_program([['samtools', 'view', '-u', bam_file, _bam_region(chrom)],
                      ['bedtools', 'bamtobed', '-i', 'stdin']], stdout=out_bed)
 
+def _mapped_index_stats(bam):
+    "the index statistics of an open BAM's chroms with mapped reads, or None with no index"
+    if not (bam.is_bam or bam.is_cram) or not bam.has_index():
+        return None
+    return [s for s in bam.get_index_statistics() if s.mapped > 0]
+
 def bam_chroms(bam_file):
     """chroms of an indexed BAM that have mapped reads, largest first, so the BAM
     can be converted by chrom in parallel, or None if it has no index"""
     with pysam.AlignmentFile(bam_file) as bam:
-        if not (bam.is_bam or bam.is_cram) or not bam.has_index():
-            return None
-        stats = [s for s in bam.get_index_statistics() if s.mapped > 0]
+        stats = _mapped_index_stats(bam)
+    if stats is None:
+        return None
     return [s.contig for s in sorted(stats, key=lambda s: s.mapped, reverse=True)]
 
 def check_bam_indexed(bam_file):
@@ -249,19 +255,27 @@ class _ThreadSlots:
         self._total = nthreads
         self._cond = threading.Condition()
 
+    def _take(self, nslots):
+        "wait until nslots are free, then take them"
+        self._cond.wait_for(lambda: self._free >= nslots)
+        self._free -= nslots
+
+    def _give_back(self, nslots):
+        "return nslots and wake whoever is waiting for them"
+        self._free += nslots
+        self._cond.notify_all()
+
     def run(self, nslots, func, *args):
         # a job requiring more than the whole budget runs alone, rather than waiting
         # for threads that will never be free
         nslots = min(nslots, self._total)
         with self._cond:
-            self._cond.wait_for(lambda: self._free >= nslots)
-            self._free -= nslots
+            self._take(nslots)
         try:
             return func(*args)
         finally:
             with self._cond:
-                self._free += nslots
-                self._cond.notify_all()
+                self._give_back(nslots)
 
 
 # converting a BAM chrom is two processes, samtools view and bedtools bamtobed,
@@ -278,6 +292,13 @@ def _bam_jobs(bam_file, nthreads, regions_bed):
     if chroms is None:
         return [(1, bam_to_file, (bam_file,))]
     return [(_BAM_CHROM_SLOTS, bam_to_file, (bam_file, chrom)) for chrom in chroms]
+
+def _await_conversions(executor, slots, jobs, out_beds):
+    "run each conversion and wait for all of them, so one that fails raises here"
+    futures = [executor.submit(slots.run, nslots, func, args[0], out_bed, *args[1:])
+               for (nslots, func, args), out_bed in zip(jobs, out_beds)]
+    for future in futures:
+        future.result()
 
 def convert_inputs(bed_files, bam_files, gtf_files, nthreads, tmp_dir, regions=None):
     """Convert all inputs to BED files in tmp_dir, with an indexed BAM split by
@@ -301,10 +322,7 @@ def convert_inputs(bed_files, bam_files, gtf_files, nthreads, tmp_dir, regions=N
     # waits for the threads it uses to be free
     slots = _ThreadSlots(nthreads)
     with ThreadPoolExecutor(max_workers=nthreads) as executor:
-        futures = [executor.submit(slots.run, nslots, func, args[0], out_bed, *args[1:])
-                   for (nslots, func, args), out_bed in zip(jobs, out_beds)]
-        for future in futures:
-            future.result()
+        _await_conversions(executor, slots, jobs, out_beds)
     return out_beds
 
 def same_chrom(bed, bed_part):
@@ -421,17 +439,23 @@ def report_empty_regions(regions, partitions):
         if not covered.overlaps(region.name, region.start, region.end):
             logging.warning(f"no input items in region {region.name}:{region.start}-{region.end}")
 
+def _input_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
+                      part_merge_dist, regions, tmp_dir):
+    "the partitions of the whole input, or of the regions given, whose empty ones are reported"
+    if regions is None:
+        return scan_partitions(bed_files, bam_files, gtf_files, nthreads,
+                               min_partition_items, part_merge_dist, None, tmp_dir)
+    partitions = closed_partitions(bed_files, bam_files, gtf_files, nthreads,
+                                   part_merge_dist, regions, tmp_dir)
+    report_empty_regions(regions, partitions)
+    return partitions
+
 def build_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items, part_merge_dist,
                      regions, part_fh, part_counts):
     with tempfile.TemporaryDirectory(prefix="flair_partition.") as tmp_dir:
-        if regions is None:
-            partitions = scan_partitions(bed_files, bam_files, gtf_files, nthreads,
-                                         min_partition_items, part_merge_dist, None, tmp_dir)
-        else:
-            partitions = closed_partitions(bed_files, bam_files, gtf_files, nthreads,
-                                           part_merge_dist, regions, tmp_dir)
-            report_empty_regions(regions, partitions)
-        write_partitions(partitions, part_fh, part_counts)
+        write_partitions(_input_partitions(bed_files, bam_files, gtf_files, nthreads,
+                                           min_partition_items, part_merge_dist, regions, tmp_dir),
+                         part_fh, part_counts)
 
 def report_stats(part_counts):
     logging.info(f"input items: {part_counts.item_count}")
@@ -440,6 +464,16 @@ def report_stats(part_counts):
                  f"maximum {part_counts.max_part_items}" +
                  (f", mean {part_counts.item_count / part_counts.part_count:.1f}"
                   if part_counts.part_count > 0 else ""))
+
+def _build_checked_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
+                              part_merge_dist, regions, part_fh, part_counts):
+    "the partitions written, with regions that hold no input reported as an error"
+    build_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
+                     part_merge_dist, regions, part_fh, part_counts)
+    if (regions is not None) and (part_counts.part_count == 0):
+        raise FlairInputDataError("no input items in any of the regions of --region/--region_bed; "
+                                  "check that they name sequences of the input and cover the genes "
+                                  "of interest")
 
 def flair_partition(bed_files, bam_files, gtf_files, ranges_bed, nthreads, min_partition_items,
                     part_merge_dist, region_bed=None, region_specs=()):
@@ -453,13 +487,18 @@ def flair_partition(bed_files, bam_files, gtf_files, ranges_bed, nthreads, min_p
     # partitioning had been installed under its own name, which a rerun or a
     # make-style dependency takes for a finished result
     with fileOps.AtomicFileOpen(ranges_bed, 'w') as part_fh:
-        build_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
-                         part_merge_dist, regions, part_fh, part_counts)
-        if (regions is not None) and (part_counts.part_count == 0):
-            raise FlairInputDataError("no input items in any of the regions of --region/--region_bed; "
-                                      "check that they name sequences of the input and cover the genes "
-                                      "of interest")
+        _build_checked_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
+                                  part_merge_dist, regions, part_fh, part_counts)
     report_stats(part_counts)
+
+
+def _run(args):
+    "inside the error handler, so a missing input file is reported as one line"
+    check_option_ranges(args, count=('min_partition_items', 'part_merge_dist'), positive=('threads',))
+    check_input_files(args.bed_files, args.bam_files, args.gtf_files, args.region_bed)
+    flair_partition(args.bed_files, args.bam_files, args.gtf_files, args.ranges_bed, args.threads,
+                    args.min_partition_items, args.part_merge_dist, region_bed=args.region_bed,
+                    region_specs=args.regions)
 
 
 def main():
@@ -467,12 +506,7 @@ def main():
     configure_logging()
     install_stop_handlers()
     with cli.ErrorHandler():
-        # inside the handler, so a missing input file is reported as one line
-        check_option_ranges(args, count=('min_partition_items', 'part_merge_dist'), positive=('threads',))
-        check_input_files(args.bed_files, args.bam_files, args.gtf_files, args.region_bed)
-        flair_partition(args.bed_files, args.bam_files, args.gtf_files, args.ranges_bed, args.threads,
-                        args.min_partition_items, args.part_merge_dist, region_bed=args.region_bed,
-                        region_specs=args.regions)
+        _run(args)
 
 
 if __name__ == "__main__":

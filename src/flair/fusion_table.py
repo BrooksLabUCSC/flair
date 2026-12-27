@@ -85,11 +85,16 @@ def fusion_rows(prelim_reads, iso_contig, iso_genes, iso_reads, iso_pieces, gene
     return sorted(rows, key=lambda row: (-row[3], row[0]))
 
 
+def _write_rows(out, rows):
+    "the header and the rows of the fusion table"
+    out.write('\t'.join(FUSION_TABLE_COLUMNS) + '\n')
+    for row in rows:
+        out.write('\t'.join(str(x) for x in row) + '\n')
+
+
 def write_table(rows, tsv):
     with open_output(tsv) as out:
-        out.write('\t'.join(FUSION_TABLE_COLUMNS) + '\n')
-        for row in rows:
-            out.write('\t'.join(str(x) for x in row) + '\n')
+        _write_rows(out, rows)
 
 
 def write_fusion_table(output, work, iso_genes, genetoname):

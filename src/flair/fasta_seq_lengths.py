@@ -57,14 +57,18 @@ def fasta_seq_lengths(fasta_file, lengths_tsv, histogram_tsv):
     return sum(length_frequencies.values())
 
 
+def _run(args):
+    "the lengths, inside the error handler so a failure is reported as one line"
+    check_input_files({'FASTA': args.fasta})
+    written = fasta_seq_lengths(args.fasta, args.lengths_tsv, args.histogram_tsv)
+    report_result_count('sequence', written,
+                        remedy='check that the file is a FASTA, whose sequences start with >')
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_input_files({'FASTA': args.fasta})
-        written = fasta_seq_lengths(args.fasta, args.lengths_tsv, args.histogram_tsv)
-        report_result_count('sequence', written,
-                            remedy='check that the file is a FASTA, whose sequences start with >')
+        _run(args)
 
 
 if __name__ == "__main__":

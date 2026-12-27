@@ -620,6 +620,13 @@ def correct_bed_fields_write_out(bed_list_group, new_iso_id, new_gene_id, new_fu
     fa_fh.write('>' + new_iso_id + '\n' + my_sequence + '\n')
 
 
+def _write_aaseqs(fh, aaseq_to_id):
+    "the amino acid sequences of the combined isoforms, by the id each was given"
+    fh.write('aaseq_id\taaseq\n')
+    for aaseq, aaseq_id in aaseq_to_id.items():
+        fh.write(f'{aaseq_id}\t{aaseq}\n')
+
+
 def write_combined(combined, genome, output, number_aaseqs=False):
     """Write the combined isoforms, numbered in coordinate order, as are their
     genes, so the ids don't depend on the order of the samples.  With
@@ -654,9 +661,7 @@ def write_combined(combined, genome, output, number_aaseqs=False):
                                          genome, bed_fh, fa_fh, iso_to_samples_to_counts)
     if number_aaseqs:
         with open_output(output + '.combined.aaseq.tsv') as fh:
-            fh.write('aaseq_id\taaseq\n')
-            for aaseq, aaseq_id in aaseq_to_id.items():
-                fh.write(f'{aaseq_id}\t{aaseq}\n')
+            _write_aaseqs(fh, aaseq_to_id)
     new_gene_to_og = {new_id: key_to_og.get(key, set()) for key, new_id in key_to_new.items()}
     return new_iso_to_og, new_gene_to_og, iso_to_samples_to_counts, iso_to_gene
 

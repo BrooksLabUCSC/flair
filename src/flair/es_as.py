@@ -151,10 +151,14 @@ def build_parser():
     return parser
 
 
+def _run():
+    "inside the error handler, so a failure is reported as one line"
+    opts = build_parser().parse_args()
+    call_skipped_exons(opts.flair_isoforms, sys.stdout)
+
 def main():
     with cli.ErrorHandler():
-        opts = build_parser().parse_args()
-        call_skipped_exons(opts.flair_isoforms, sys.stdout)
+        _run()
 
 
 if __name__ == "__main__":

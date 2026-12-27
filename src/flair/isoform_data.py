@@ -196,19 +196,28 @@ def get_sequence_for_exons(genome, chrom, strand, exons):
     return trans_seq
 
 
+def _write_chrom_sizes(fh, genome):
+    "the genome's sequence names and lengths, as bedToBigBed takes them"
+    for chrom in genome.references:
+        fh.write(chrom + '\t' + str(genome.get_reference_length(chrom)) + '\n')
+
+
+def _build_big_bed(genome, output_prefix, chrom_sizes):
+    "the bigBed, through a temporary file, from the sizes written to chrom_sizes"
+    with open(chrom_sizes, 'w') as fh:
+        _write_chrom_sizes(fh, genome)
+    # no -sort: the BED is written in position order already, so sorting it again
+    # only costs a pass over it
+    with fileOps.AtomicFileCreate(f'{output_prefix}.bb') as tmp_bb:
+        run_program([('bedToBigBed', f'-as={osp.dirname(__file__)}/flair_bed.as', '-type=bed12+',
+                      compressed_path(f'{output_prefix}.bed'), chrom_sizes, tmp_bb, '-tab')])
+
+
 def make_big_bed(genome, output_prefix):
     """OUTPUT_PREFIX.bb from OUTPUT_PREFIX.bed, written through a temporary file, so
     an interrupted run leaves no partial bigBed and no chromosome sizes beside it"""
     with tempfile.TemporaryDirectory(prefix='flair.chrom.sizes.') as sizes_dir:
-        chrom_sizes = osp.join(sizes_dir, 'chrom.sizes')
-        with open(chrom_sizes, 'w') as fh:
-            for chrom in genome.references:
-                fh.write(chrom + '\t' + str(genome.get_reference_length(chrom)) + '\n')
-        # no -sort: the BED is written in position order already, so sorting it again
-        # only costs a pass over it
-        with fileOps.AtomicFileCreate(f'{output_prefix}.bb') as tmp_bb:
-            run_program([('bedToBigBed', f'-as={osp.dirname(__file__)}/flair_bed.as', '-type=bed12+',
-                          compressed_path(f'{output_prefix}.bed'), chrom_sizes, tmp_bb, '-tab')])
+        _build_big_bed(genome, output_prefix, osp.join(sizes_dir, 'chrom.sizes'))
 
 def add_blocks_from_readrec(bed, readrec):
     exon_starts, exon_sizes = get_bed_exons_from_juncs(readrec.juncs, readrec.start, readrec.end)
