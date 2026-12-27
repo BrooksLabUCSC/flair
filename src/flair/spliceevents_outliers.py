@@ -231,6 +231,47 @@ def _explaining(eventtype, juncs, es_juncs, site_juncs, end_juncs):
     return inc | exc, _explaining_site(inc, exc, site_juncs, end_juncs)
 
 
+def _index_simple_event(eventtype, juncs, outliers, es_juncs, site_juncs, end_juncs):
+    "one simple event indexed by the junctions of the complex events it can explain"
+    inc, _, outer = juncs
+    if eventtype == 'es' and inc:
+        es_juncs[inc | outer] = outliers
+        for flanking, skipping in product(inc, outer):
+            site_juncs.setdefault(frozenset((flanking, skipping)), {})[juncs] = outliers
+    elif eventtype in ('afe', 'ale') and inc:
+        end_juncs.setdefault(inc, {})[juncs] = outliers
+
+
+def _index_simple_events(etype_to_sig, es_juncs, site_juncs, end_juncs):
+    "the simple events indexed, and every one of their outliers kept"
+    kept = []
+    for eventtype in SIMPLE_EVENTS:
+        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
+            _index_simple_event(eventtype, juncs, outliers, es_juncs, site_juncs, end_juncs)
+            kept.extend(outliers.values())
+    return kept
+
+
+def _kept_complex_outliers(eventtype, juncs, outliers, es_juncs, site_juncs, end_juncs):
+    "the outliers of one complex event that no simpler event of its junctions explains"
+    own, explaining = _explaining(eventtype, juncs, es_juncs, site_juncs, end_juncs)
+    if not explaining:
+        site_juncs.setdefault(own, {})[juncs] = outliers
+        return list(outliers.values())
+    return [line for s, line in outliers.items()
+            if all(s not in other or _better_than(line, other[s]) for other in explaining)]
+
+
+def _index_complex_events(etype_to_sig, es_juncs, site_juncs, end_juncs):
+    "the complex events' outliers that no simpler event explains as well"
+    kept = []
+    for eventtype in COMPLEX_EVENTS:
+        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
+            kept.extend(_kept_complex_outliers(eventtype, juncs, outliers,
+                                               es_juncs, site_juncs, end_juncs))
+    return kept
+
+
 def filter_outliers(etype_to_sig):
     """The outliers, more than FILTERED_MIN_DEVIATIONS out, of events sharing
     junctions, given by event type, then junctions (included, excluded, outer), then
@@ -247,27 +288,28 @@ def filter_outliers(etype_to_sig):
     # its skipping one, and the first and last exon alternatives by their junctions.  The
     # inclusion row, of the exon's junctions, is the one a complex exon skip's row of the
     # exon alone is
-    es_juncs, site_juncs, end_juncs, kept = {}, {}, {}, []
-    for eventtype in SIMPLE_EVENTS:
-        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
-            inc, _, outer = juncs
-            if eventtype == 'es' and inc:
-                es_juncs[inc | outer] = outliers
-                for flanking, skipping in product(inc, outer):
-                    site_juncs.setdefault(frozenset((flanking, skipping)), {})[juncs] = outliers
-            elif eventtype in ('afe', 'ale') and inc:
-                end_juncs.setdefault(inc, {})[juncs] = outliers
-            kept.extend(outliers.values())
-    for eventtype in COMPLEX_EVENTS:
-        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
-            own, explaining = _explaining(eventtype, juncs, es_juncs, site_juncs, end_juncs)
-            if explaining:
-                kept.extend(line for s, line in outliers.items()
-                            if all(s not in other or _better_than(line, other[s]) for other in explaining))
-            else:
-                site_juncs.setdefault(own, {})[juncs] = outliers
-                kept.extend(outliers.values())
+    es_juncs, site_juncs, end_juncs = {}, {}, {}
+    kept = _index_simple_events(etype_to_sig, es_juncs, site_juncs, end_juncs)
+    kept += _index_complex_events(etype_to_sig, es_juncs, site_juncs, end_juncs)
     return [line for line in _by_deviation(kept) if line[-1] > FILTERED_MIN_DEVIATIONS]
+
+
+def _group_outlier_lines(rows, samples, event_support):
+    "one group's outlier lines, and the same lines by event type, junctions and sample"
+    lines, etype_to_sig = [], {}
+    for row in rows:
+        for s, line in row_outliers(row, samples, event_support).items():
+            lines.append(line)
+            etype_to_sig.setdefault(row['event_type'], {}).setdefault(_row_junctions(row), {})[s] = line
+    return lines, etype_to_sig
+
+
+def _write_outlier_groups(out, out_filtered, event_rows, samples, event_support):
+    "each group of events sharing junctions: its outliers, and those filter_outliers keeps"
+    for rows in group_by_shared_junctions(event_rows):
+        lines, etype_to_sig = _group_outlier_lines(rows, samples, event_support)
+        _write_lines(out, _by_deviation(lines))
+        _write_lines(out_filtered, filter_outliers(etype_to_sig))
 
 
 def spliceevents_outliers(input_prefix, output, psi, event_support):
@@ -277,14 +319,7 @@ def spliceevents_outliers(input_prefix, output, psi, event_support):
     # written atomically, so neither path appears until it is complete
     with splicing_outliers_writer(output + '.spliceevents.outliers.tsv') as out, \
             splicing_outliers_writer(output + '.spliceevents.outliers.filtered.tsv') as out_filtered:
-        for rows in group_by_shared_junctions(event_rows):
-            lines, etype_to_sig = [], {}
-            for row in rows:
-                for s, line in row_outliers(row, samples, event_support).items():
-                    lines.append(line)
-                    etype_to_sig.setdefault(row['event_type'], {}).setdefault(_row_junctions(row), {})[s] = line
-            _write_lines(out, _by_deviation(lines))
-            _write_lines(out_filtered, filter_outliers(etype_to_sig))
+        _write_outlier_groups(out, out_filtered, event_rows, samples, event_support)
 
 
 def _run(args):

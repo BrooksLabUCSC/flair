@@ -635,6 +635,32 @@ def _write_aaseqs(fh, aaseq_to_id):
         fh.write(f'{aaseq_id}\t{aaseq}\n')
 
 
+def _number_aaseq_ids(bed_list, aaseq_to_id, number_aaseqs):
+    "the isoforms' protein ids, numbered across the samples, or dropped"
+    for bed in bed_list:
+        if number_aaseqs and bed.aaseq_id is not None:
+            bed.aaseq_id = aaseq_to_id.setdefault(bed.aaseq_id, f'FLP{len(aaseq_to_id) + 1:08d}')
+        else:
+            # a sample's protein id: each sample numbers its own, so they
+            # don't name the same protein across samples
+            bed.aaseq_id = None
+
+
+def _write_combined_isoforms(bed_fh, fa_fh, combined, gene_keys, new_gene, genome, number_aaseqs):
+    """each combined isoform, numbered in coordinate order.  Returns the map of new
+    isoform ids to the samples' ones, the counts by sample, the protein ids and each
+    isoform's gene"""
+    new_iso_to_og, iso_to_samples_to_counts, aaseq_to_id, iso_to_gene = {}, {}, {}, {}
+    for i, (bed_list_group, (gene_key, partner_keys)) in enumerate(zip(combined, gene_keys)):
+        new_gene_id = new_gene(gene_key)
+        new_fused_genes = [new_gene(key) for key in partner_keys]
+        _number_aaseq_ids(bed_list_group[0], aaseq_to_id, number_aaseqs)
+        iso_to_gene[f'FLT{i + 1:08d}'] = new_gene_id
+        correct_bed_fields_write_out(bed_list_group, f'FLT{i + 1:08d}', new_gene_id, new_fused_genes, new_iso_to_og,
+                                     genome, bed_fh, fa_fh, iso_to_samples_to_counts)
+    return new_iso_to_og, iso_to_samples_to_counts, aaseq_to_id, iso_to_gene
+
+
 def write_combined(combined, genome, output, number_aaseqs=False):
     """Write the combined isoforms, numbered in coordinate order, as are their
     genes, so the ids don't depend on the order of the samples.  With
@@ -651,22 +677,10 @@ def write_combined(combined, genome, output, number_aaseqs=False):
             key_to_new[key] = f'FLG{len(key_to_new) + 1:08d}'
         return key_to_new[key]
 
-    new_iso_to_og, iso_to_samples_to_counts, aaseq_to_id, iso_to_gene = {}, {}, {}, {}
     with open_sorted_bed(compressed_path(output + '.combined.isoforms.bed')) as bed_fh, \
          open_fasta_output(output + '.combined.isoforms.fa') as fa_fh:
-        for i, (bed_list_group, (gene_key, partner_keys)) in enumerate(zip(combined, gene_keys)):
-            new_gene_id = new_gene(gene_key)
-            new_fused_genes = [new_gene(key) for key in partner_keys]
-            for bed in bed_list_group[0]:
-                if number_aaseqs and bed.aaseq_id is not None:
-                    bed.aaseq_id = aaseq_to_id.setdefault(bed.aaseq_id, f'FLP{len(aaseq_to_id) + 1:08d}')
-                else:
-                    # a sample's protein id: each sample numbers its own, so they
-                    # don't name the same protein across samples
-                    bed.aaseq_id = None
-            iso_to_gene[f'FLT{i + 1:08d}'] = new_gene_id
-            correct_bed_fields_write_out(bed_list_group, f'FLT{i + 1:08d}', new_gene_id, new_fused_genes, new_iso_to_og,
-                                         genome, bed_fh, fa_fh, iso_to_samples_to_counts)
+        new_iso_to_og, iso_to_samples_to_counts, aaseq_to_id, iso_to_gene = _write_combined_isoforms(
+            bed_fh, fa_fh, combined, gene_keys, new_gene, genome, number_aaseqs)
     if number_aaseqs:
         with open_output(output + '.combined.aaseq.tsv') as fh:
             _write_aaseqs(fh, aaseq_to_id)
@@ -694,6 +708,58 @@ def write_counts_file(output, all_samples, iso_to_samples_to_counts, iso_to_gene
             for new_id, samples_to_counts in iso_to_samples_to_counts.items()]
     write_counts_matrix(compressed_path(output + '.combined.isoforms.counts.tsv'), all_samples, rows)
 
+def _sorted_end_groups(og_isos, end_window):
+    """one junction chain's isoforms grouped by ends, each group and then the groups
+    longest ends first, with the highest support of any isoform and the total counts"""
+    ends_to_iso_groups = combineIsos(og_isos, end_window)
+    max_usage, tot_counts = 0, 0
+    for bed_lists in ends_to_iso_groups:
+        # For transcripts grouped by ends, sort by longest ends, ties by
+        # support then sample, not by the order of the samples
+        bed_lists.sort(key=_longest_first, reverse=True)
+        max_usage = max((max_usage, max([x[0].frac_support for x in bed_lists])))
+        tot_counts += sum([x[0].read_support for x in bed_lists])
+    # sort all ends groups with longest ends first
+    ends_to_iso_groups.sort(key=lambda x: _longest_first(x[0]), reverse=True)
+    return ends_to_iso_groups, max_usage, tot_counts
+
+
+def _kept_end_groups(ends_to_iso_groups, all_juncs, max_usage, tot_counts, *,
+                     frac_support, max_ends, min_reads):
+    "the end groups of one junction chain that pass the support filters"
+    if all(len(juncs) == 0 for juncs in all_juncs):
+        # single-exon isoforms all have the same, empty, junction chain: each
+        # group of them with similar ends is an isoform of its own, which
+        # max_ends mustn't merge, filtered on its own
+        return [group for group in ends_to_iso_groups
+                if _group_passes(group, frac_support, min_reads)]
+    if max_usage >= frac_support and tot_counts >= min_reads:
+        # sum all reads from all files, but do median usage from original usages
+        # that way high counts files don't throw off the usage estimates
+        return filter_groups(ends_to_iso_groups, max_ends, frac_support, min_reads)
+    return []
+
+
+def _add_combined_groups(combined, groups, annots_by_chrom, genome_fa):
+    "the kept groups added to the combined isoforms, returning how many were given a gene"
+    num_regened = 0
+    for bed_list_group in groups:
+        if annots_by_chrom is not None:
+            num_regened += set_genes_from_annotation(bed_list_group, annots_by_chrom, genome_fa)
+        combined.append(bed_list_group)
+    return num_regened
+
+
+def _combine_junc_chain(og_isos, all_juncs, combined, usage, annots_by_chrom, genome_fa, *,
+                        end_window, frac_support, max_ends, min_reads):
+    "one junction chain's isoforms grouped by ends and filtered, added to combined"
+    ends_to_iso_groups, max_usage, tot_counts = _sorted_end_groups(og_isos, end_window)
+    groups = _kept_end_groups(ends_to_iso_groups, all_juncs, max_usage, tot_counts,
+                              frac_support=frac_support, max_ends=max_ends, min_reads=min_reads)
+    _count_kept(usage, og_isos, groups)
+    return _add_combined_groups(combined, groups, annots_by_chrom, genome_fa)
+
+
 def combine(*, manifest, prefixes, isoform_beds, genome, output, end_window,
             frac_support, remove_single_exon, max_ends, min_reads, annotation=None):
     logging.info('parsing manifest')
@@ -720,34 +786,9 @@ def combine(*, manifest, prefixes, isoform_beds, genome, output, end_window,
         og_isos = intronchaintoisos[juncchaininfo]
         _count_entering(usage, og_isos)
         if not remove_single_exon or (len(all_juncs) > 1 or len(all_juncs[0]) > 0):
-            ends_to_iso_groups = combineIsos(og_isos, end_window)
-            max_usage, tot_counts = 0, 0
-            for bed_lists in ends_to_iso_groups:
-                # For transcripts grouped by ends, sort by longest ends, ties by
-                # support then sample, not by the order of the samples
-                bed_lists.sort(key=_longest_first, reverse=True)
-                max_usage = max((max_usage, max([x[0].frac_support for x in bed_lists])))
-                tot_counts += sum([x[0].read_support for x in bed_lists])
-            # sort all ends groups with longest ends first
-            ends_to_iso_groups.sort(key=lambda x: _longest_first(x[0]), reverse=True)
-
-            if all(len(juncs) == 0 for juncs in all_juncs):
-                # single-exon isoforms all have the same, empty, junction chain: each
-                # group of them with similar ends is an isoform of its own, which
-                # max_ends mustn't merge, filtered on its own
-                groups_after_end_filtering = [group for group in ends_to_iso_groups
-                                              if _group_passes(group, frac_support, min_reads)]
-            elif max_usage >= frac_support and tot_counts >= min_reads:
-                # sum all reads from all files, but do median usage from original usages
-                # that way high counts files don't throw off the usage estimates
-                groups_after_end_filtering = filter_groups(ends_to_iso_groups, max_ends, frac_support, min_reads)
-            else:
-                groups_after_end_filtering = []
-            _count_kept(usage, og_isos, groups_after_end_filtering)
-            for bed_list_group in groups_after_end_filtering:
-                if annots_by_chrom is not None:
-                    num_regened += set_genes_from_annotation(bed_list_group, annots_by_chrom, genome_fa)
-                combined.append(bed_list_group)
+            num_regened += _combine_junc_chain(og_isos, all_juncs, combined, usage, annots_by_chrom,
+                                               genome_fa, end_window=end_window, frac_support=frac_support,
+                                               max_ends=max_ends, min_reads=min_reads)
         else:
             _count_dropped(usage, og_isos, read_usage.SINGLE_EXON_NOT_KEPT)
 

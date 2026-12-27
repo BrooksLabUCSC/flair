@@ -388,18 +388,22 @@ def check_fusionbp(coverage, exonpos, tstart, tend, tname, transcript_to_bp_ss_i
             and all(_covers_splice_site(coverage, exonpos, tstart, tend, eindex) for eindex in indexes))
 
 
+def _add_md_block(matchvals, block):
+    "one MD block: a run of matching bases, or one mismatched base"
+    if block.isnumeric():
+        matchvals.extend([1] * int(block))
+    else:
+        matchvals.append(0)
+
+
 def get_matchvals(md, *, stringent, check_splice, fusion_breakpoints):
     """Expand the MD tag into a per-reference-position vector of 1 (match)
     and 0 (mismatch), used later to score splice-site windows."""
     matchvals = []
     if stringent or check_splice or fusion_breakpoints:
-        mdblocks = re.findall(r'\d+|\D+', md)
-        for b in mdblocks:
-            if b[0] != '^':
-                if b.isnumeric():
-                    matchvals.extend([1] * int(b))
-                else:
-                    matchvals.append(0)
+        for block in re.findall(r'\d+|\D+', md):
+            if block[0] != '^':
+                _add_md_block(matchvals, block)
     return matchvals
 
 

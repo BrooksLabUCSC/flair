@@ -210,17 +210,27 @@ def _write_batch_labels(ctx, batch_genes, out, batch_dir):
     return paths
 
 
+def _write_gene_labelled_reads(ctx, sample, labels, isos, written, fh):
+    "the labelled primary reads over one gene's isoforms"
+    chrom, start, end = isos[0].chrom, min(i.chromStart for i in isos), max(i.chromEnd for i in isos)
+    for read in ctx.bams[sample].fetch(chrom, start, end):
+        label = labels.get(read.query_name)
+        if label and not (read.is_secondary or read.is_supplementary):
+            _write_labelled_read(read, label, written, fh, ctx.bam_paths[sample])
+
+
+def _write_batch_labelled_reads(ctx, sample, labels, batch_genes, fh):
+    "the labelled reads of each of the batch's genes, each read written once"
+    written = {}
+    for _, isos in batch_genes:
+        _write_gene_labelled_reads(ctx, sample, labels, isos, written, fh)
+
+
 def _write_sample_labels(ctx, sample, labels, batch_genes, batch_dir, paths):
     "one sample's labelled reads of the batch's genes, as a sorted BAM in batch_dir"
     unsorted = os.path.join(batch_dir, f'{sample}.unsorted.bam')
-    written = {}
     with pysam.AlignmentFile(unsorted, 'wb', template=ctx.bams[sample]) as fh:
-        for _, isos in batch_genes:
-            chrom, start, end = isos[0].chrom, min(i.chromStart for i in isos), max(i.chromEnd for i in isos)
-            for read in ctx.bams[sample].fetch(chrom, start, end):
-                label = labels.get(read.query_name)
-                if label and not (read.is_secondary or read.is_supplementary):
-                    _write_labelled_read(read, label, written, fh, ctx.bam_paths[sample])
+        _write_batch_labelled_reads(ctx, sample, labels, batch_genes, fh)
     paths[sample] = os.path.join(batch_dir, f'{sample}.bam')
     pysam.sort('-o', paths[sample], unsorted)
     os.remove(unsorted)
@@ -386,6 +396,17 @@ def _collect_batches(results, outputs, label_parts):
             label_parts[sample].append(path)
 
 
+def _merge_label_bams(output, label_parts):
+    "each sample's labelled reads of every batch, as one indexed BAM"
+    for sample, parts in label_parts.items():
+        if parts:
+            path = f'{output}.isoalleles.{sample}.bam'
+            # through a temporary file, so an interrupted run leaves no partial bam
+            with fileOps.AtomicFileCreate(path) as tmp_bam:
+                pysam.merge('-f', '-o', tmp_bam, *parts)
+            index_bam(path)
+
+
 def _run(settings, packed, threads, output, names, generate_map, label_bams, genome):
     label_parts = {name: [] for name in names}
     with ExitStack() as stack:
@@ -397,10 +418,4 @@ def _run(settings, packed, threads, output, names, generate_map, label_bams, gen
     with GenomeFasta(genome) as genome_fa:
         make_big_bed(genome_fa, f'{output}.isoalleles')
     if label_bams:
-        for sample, parts in label_parts.items():
-            path = f'{output}.isoalleles.{sample}.bam'
-            if parts:
-                # through a temporary file, so an interrupted run leaves no partial bam
-                with fileOps.AtomicFileCreate(path) as tmp_bam:
-                    pysam.merge('-f', '-o', tmp_bam, *parts)
-                index_bam(path)
+        _merge_label_bams(output, label_parts)

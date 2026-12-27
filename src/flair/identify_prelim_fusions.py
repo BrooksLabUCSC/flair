@@ -46,10 +46,17 @@ class ReadPiece(NamedTuple):
     chrom: str
 
 
+def _nearer_of(arr, mid, neighbour, t):
+    "arr[mid] when it is strictly nearer t than arr[neighbour] is, else arr[neighbour]"
+    return arr[mid] if abs(arr[mid] - t) < abs(arr[neighbour] - t) else arr[neighbour]
+
+
 def binarySearch(arr, t):
     """Nearest value in a sorted list.  The loop used to fall off the end returning
     None when i and j converged without a branch firing, and the caller then indexed
-    with it."""
+    with it.  A value exactly between two entries gives the lower one or the higher
+    one depending on which branch the search reaches: binarySearch([0, 2], 1) returns 2 and
+    binarySearch([0, 2, 4, 6], 1) returns 0."""
     if t <= arr[0]:
         return arr[0]
     if t >= arr[-1]:
@@ -61,17 +68,11 @@ def binarySearch(arr, t):
             return arr[mid]
         elif t < arr[mid]:
             if mid > 0 and t > arr[mid - 1]:
-                if abs(arr[mid] - t) < abs(arr[mid - 1] - t):
-                    return arr[mid]
-                else:
-                    return arr[mid - 1]
+                return _nearer_of(arr, mid, mid - 1, t)
             j = mid
         else:
             if mid < len(arr) - 1 and t < arr[mid + 1]:
-                if abs(arr[mid] - t) < abs(arr[mid + 1] - t):
-                    return arr[mid]
-                else:
-                    return arr[mid + 1]
+                return _nearer_of(arr, mid, mid + 1, t)
             i = mid + 1
     return arr[i]
 
@@ -248,20 +249,31 @@ def exonic_overlap(blocks, exons):
     return total
 
 
+def _record_sharing(gene, strand, active, gene_to_all_exons, sharing):
+    "the still open genes on the strand whose exons overlap this gene's, both ways"
+    for _, _, strand2, gene2 in active:
+        if strand2 == strand and exonic_overlap(gene_to_all_exons.get(gene, ()),
+                                                gene_to_all_exons.get(gene2, ())) > 0:
+            sharing[gene].add(gene2)
+            sharing[gene2].add(gene)
+
+
+def _chrom_sharing_genes(genes, gene_to_all_exons, sharing):
+    "one chromosome's genes, each against those still open where it starts"
+    active = []
+    for start, end, strand, gene in genes:
+        active = [a for a in active if a[1] > start]
+        _record_sharing(gene, strand, active, gene_to_all_exons, sharing)
+        active.append((start, end, strand, gene))
+
+
 def exon_sharing_genes(chrom_to_gene_pos, gene_to_all_exons):
     """gene -> the genes on its strand sharing exon sequence with it, as a gene and a
     readthrough annotation containing it.  chrom_to_gene_pos is chrom -> sorted
     (start, end, strand, gene), gene_to_all_exons gene -> sorted merged exons."""
     sharing = defaultdict(set)
     for genes in chrom_to_gene_pos.values():
-        active = []
-        for start, end, strand, gene in genes:
-            active = [a for a in active if a[1] > start]
-            for _, _, strand2, gene2 in active:
-                if strand2 == strand and exonic_overlap(gene_to_all_exons.get(gene, ()), gene_to_all_exons.get(gene2, ())) > 0:
-                    sharing[gene].add(gene2)
-                    sharing[gene2].add(gene)
-            active.append((start, end, strand, gene))
+        _chrom_sharing_genes(genes, gene_to_all_exons, sharing)
     return sharing
 
 
@@ -502,28 +514,35 @@ def _same_loci(extents1, extents2):
         for (c1, s1, b1, e1), (c2, s2, b2, e2) in zip(extents1, extents2))
 
 
+def _root(parent, i):
+    "the group i was merged into, flattening the chain of parents it is found through"
+    while parent[i] != i:
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    return i
+
+
+def _merge_matching_groups(members, extents, parent):
+    "the groups on one set of chromosomes and strands whose loci are in the same places"
+    for x, i in enumerate(members):
+        for j in members[x + 1:]:
+            if _same_loci(extents[i], extents[j]):
+                parent[_root(parent, j)] = _root(parent, i)
+
+
 def _merge_same_loci(groups, read_to_pieces):
     "groups of reads, those whose loci are in the same places (_same_loci) merged, transitively"
     extents = [_locus_extents(reads, read_to_pieces) for reads in groups]
     parent = list(range(len(groups)))
-
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
     # only groups with their loci on the same chromosomes and strands can have the same loci
     by_place = defaultdict(list)
     for i, ext in enumerate(extents):
         by_place[tuple((c, s) for c, s, _, _ in ext)].append(i)
     for members in by_place.values():
-        for x, i in enumerate(members):
-            for j in members[x + 1:]:
-                if _same_loci(extents[i], extents[j]):
-                    parent[root(j)] = root(i)
+        _merge_matching_groups(members, extents, parent)
     merged = defaultdict(list)
     for i, reads in enumerate(groups):
-        merged[root(i)].extend(reads)
+        merged[_root(parent, i)].extend(reads)
     return list(merged.values())
 
 

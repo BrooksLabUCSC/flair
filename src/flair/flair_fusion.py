@@ -213,16 +213,25 @@ def _breakpoints_within(fusiontobp, chrom, start, end):
     return [bp for bp in fusiontobp.get(chrom, ()) if start < bp < end]
 
 
+def is_primary(a):
+    return a.is_mapped and not a.is_secondary and not a.is_supplementary
+
+
+def _count_crossing_reads(aligns, fusiontobp, crossing):
+    "each primary alignment counted against every breakpoint it spans"
+    for a in aligns:
+        if is_primary(a):
+            for bp in _breakpoints_within(fusiontobp, a.reference_name, a.reference_start, a.reference_end):
+                crossing[(a.reference_name, bp)] += 1
+
+
 def count_breakpoint_reads(bam, fusiontobp):
     """(fusion contig, breakpoint) -> the number of reads aligned across that
     breakpoint.  A fusion of three genes has two of them, and a read can cross
     either or both"""
     crossing = {(contig, bp): 0 for contig, bps in fusiontobp.items() for bp in bps}
     with pysam.AlignmentFile(bam, 'rb') as aligns:
-        for a in aligns:
-            if a.is_mapped and not a.is_secondary and not a.is_supplementary:
-                for bp in _breakpoints_within(fusiontobp, a.reference_name, a.reference_start, a.reference_end):
-                    crossing[(a.reference_name, bp)] += 1
+        _count_crossing_reads(aligns, fusiontobp, crossing)
     return crossing
 
 
@@ -492,10 +501,6 @@ def make_synthetic_genome(annot_gtf, gtf_data, genome, prelim_bed, work):
         return False
     index_fasta(work + '.synthetic_fusion_genome.fa')
     return True
-
-
-def is_primary(a):
-    return a.is_mapped and not a.is_secondary and not a.is_supplementary
 
 
 def _matched_and_inserted(a):

@@ -123,6 +123,22 @@ def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=(), *, trust_
                         for group in groups))
 
 
+def _record_se_overlap(exon, annot_exon_info, gene_hits):
+    """the isoform's exon against one annotated single-exon transcript, kept when each
+    covers enough of the other and the isoform is better covered than by what the
+    gene already has"""
+    overlap = min(exon.end, annot_exon_info.end) - max(exon.start, annot_exon_info.start)
+    if overlap <= 0:
+        return
+    # base coverage of long-read isoform by the annotated isoform
+    frac_of_iso = float(overlap) / (exon.end - exon.start)
+    # base coverage of the annotated isoform by the long-read isoform
+    frac_of_annot = float(overlap) / (annot_exon_info.end - annot_exon_info.start)
+    if frac_of_iso > MIN_ISOFORM_OVERLAP_FRAC and frac_of_annot > MIN_ANNOT_OVERLAP_FRAC:
+        if annot_exon_info.name not in gene_hits or frac_of_iso > gene_hits[annot_exon_info.name][0]:
+            gene_hits[annot_exon_info.name] = [frac_of_iso, frac_of_annot]
+
+
 def get_single_exon_gene_overlaps(strand, iso_readrec, annots):
     """Genes whose single-exon transcripts overlap a single-exon isoform, as
     gene_id -> [fraction of the isoform covered, fraction of the annotation covered].
@@ -133,15 +149,7 @@ def get_single_exon_gene_overlaps(strand, iso_readrec, annots):
     gene_hits = {}
     exon = iso_readrec.exons[0]
     for annot_exon_info in annots.annot_se_index[strand].overlap(exon.start, exon.end):
-        overlap = min(exon.end, annot_exon_info.end) - max(exon.start, annot_exon_info.start)
-        if overlap > 0:
-            # base coverage of long-read isoform by the annotated isoform
-            frac_of_iso = float(overlap) / (exon.end - exon.start)
-            # base coverage of the annotated isoform by the long-read isoform
-            frac_of_annot = float(overlap) / (annot_exon_info.end - annot_exon_info.start)
-            if frac_of_iso > MIN_ISOFORM_OVERLAP_FRAC and frac_of_annot > MIN_ANNOT_OVERLAP_FRAC:
-                if annot_exon_info.name not in gene_hits or frac_of_iso > gene_hits[annot_exon_info.name][0]:
-                    gene_hits[annot_exon_info.name] = [frac_of_iso, frac_of_annot]
+        _record_se_overlap(exon, annot_exon_info, gene_hits)
     return gene_hits
 
 class GeneHit(NamedTuple):

@@ -239,20 +239,34 @@ def _order_fusion_pieces(isoform_bed, fusions, other_names):
         if name in other_names:
             raise FlairInputDataError(f"{isoform_bed}: isoform name '{name}' is both a fusion and another isoform")
 
+def _normalize_isoform_ends(bed, gene_info, genome):
+    "one spliced isoform given the ends its gene's isoforms with like terminal exons share"
+    bed.chromStart, bed.chromEnd = gene_info.terminal_exon_ends.normalized_ends(
+        bed.blocks[0].end, bed.blocks[-1].start, genome.get_reference_length(bed.chrom))
+    bed.blocks[0] = BedBlock(bed.chromStart, bed.blocks[0].end)
+    bed.blocks[-1] = BedBlock(bed.blocks[-1].start, bed.chromEnd)
+
+
+def _normalize_gene_ends(gene_info, genome):
+    "one gene's spliced isoforms normalized, and the gene's bounds taken over them all"
+    for bed in gene_info.isoform_beds:
+        if len(bed.blocks) > 1:
+            _normalize_isoform_ends(bed, gene_info, genome)
+    gene_info.left_bound = min(bed.chromStart for bed in gene_info.isoform_beds)
+    gene_info.right_bound = max(bed.chromEnd for bed in gene_info.isoform_beds)
+
+
+def _normalize_genes_ends(gene_data, genome):
+    for gene_info in gene_data.values():
+        _normalize_gene_ends(gene_info, genome)
+
+
 def normalize_isoform_ends(gene_data, genome_file):
     """With --normalize_ends, give each spliced isoform the ends its gene's isoforms
     with terminal exons like its own share (GeneTerminalExonEnds), before batching,
     so the batches' loci and the direct assignments see the isoforms as realigned to"""
     with GenomeFasta(genome_file) as genome:
-        for gene_info in gene_data.values():
-            for bed in gene_info.isoform_beds:
-                if len(bed.blocks) > 1:
-                    bed.chromStart, bed.chromEnd = gene_info.terminal_exon_ends.normalized_ends(
-                        bed.blocks[0].end, bed.blocks[-1].start, genome.get_reference_length(bed.chrom))
-                    bed.blocks[0] = BedBlock(bed.chromStart, bed.blocks[0].end)
-                    bed.blocks[-1] = BedBlock(bed.blocks[-1].start, bed.chromEnd)
-            gene_info.left_bound = min(bed.chromStart for bed in gene_info.isoform_beds)
-            gene_info.right_bound = max(bed.chromEnd for bed in gene_info.isoform_beds)
+        _normalize_genes_ends(gene_data, genome)
 
 def gene_weight(gene_info):
     """What a gene costs a batch: its isoforms, which go into the reference the batch
@@ -551,19 +565,29 @@ def read_count_sam_results(counts_file, read_map_file, assigned):
             added += row.count
     return added
 
+def _write_reference_isoform(fh_bed, fh_fa, bed, genome):
+    "one isoform of the batch's reference, as a BED row and its sequence"
+    bed.write(fh_bed)
+    seq = ''.join(genome.fetch(bed.chrom, block.start, block.end) for block in bed.blocks)
+    if bed.strand == '-':
+        seq = get_reverse_complement(seq)
+    fh_fa.write('>' + bed.name + '\n' + seq + '\n')
+
+
+def _write_reference_isoforms(fh_bed, fh_fa, batch_beds, genome):
+    "the isoforms realigned to, returning whether there are any"
+    any_reference = False
+    for bed in batch_beds:
+        if is_realigned_to(bed):
+            any_reference = True
+            _write_reference_isoform(fh_bed, fh_fa, bed, genome)
+    return any_reference
+
+
 def write_batch_reference(batch_beds, genome, temp_prefix):
     "the isoforms realigned to (is_realigned_to), as bed and fasta, and whether there are any"
-    any_reference = False
     with open(temp_prefix + 'isoforms.bed', 'w') as fh_bed, open(temp_prefix + 'isoforms.fa', 'w') as fh_fa:
-        for bed in batch_beds:
-            if is_realigned_to(bed):
-                any_reference = True
-                bed.write(fh_bed)
-                seq = ''.join(genome.fetch(bed.chrom, block.start, block.end) for block in bed.blocks)
-                if bed.strand == '-':
-                    seq = get_reverse_complement(seq)
-                fh_fa.write('>' + bed.name + '\n' + seq + '\n')
-    return any_reference
+        return _write_reference_isoforms(fh_bed, fh_fa, batch_beds, genome)
 
 def batch_discards_path(temp_dir, batch):
     "and where it names the reads those counts are of, with --read_discards"

@@ -24,6 +24,7 @@ so its set isn't known: its group is H2-S? and gets no sequence.
 import collections
 import copy
 import io
+import pysam
 from flair import read_usage
 from flair.count_sam_transcripts import SPLICE_SITE_FLANK
 from flair.read_usage import ReadUsage
@@ -84,6 +85,28 @@ class GeneOutput:
 ReadInfo = collections.namedtuple('ReadInfo', ('isoform', 'haplotype', 'phase_set', 'alleles'))
 
 
+def _primary_reads(bam, chrom, start, end):
+    "the primary alignments of the region, in the order the bam gives them"
+    for read in bam.fetch(chrom, start, end):
+        if not (read.is_secondary or read.is_supplementary or read.is_unmapped):
+            yield read
+
+
+def _count_site_depth(read, alleles, depth, depth_sites):
+    "the depth sites this read spans and gives an allele at"
+    for key in depth_sites:
+        if read.reference_start < key.pos + len(key.ref) and key.pos - 1 < read.reference_end \
+                and alleles.allele(key) is not None:
+            depth[key] += 1
+
+
+def _is_spliced_on_exons(read, strand, exons):
+    "is the read spliced, on the gene's strand, and aligned over one of its exons"
+    return (read.is_reverse == (strand == '-')
+            and any(op == pysam.CIGAR_OPS.CREF_SKIP for op, _ in read.cigartuples)
+            and any(s < e2 and s2 < e for s, e in read.get_blocks() for s2, e2 in exons))
+
+
 def _scan_sample(ctx, sample, region, isoforms, candidates, hets, depth_sites):
     """One pass over a sample's reads in the gene's region: each read assigned to one of
     the isoforms as ReadInfo, its alleles at the isoform's candidate somatic sites and
@@ -98,23 +121,18 @@ def _scan_sample(ctx, sample, region, isoforms, candidates, hets, depth_sites):
                 for name, iso in isoforms.items()}
     reads, depth, seen = {}, collections.Counter(), set()
     spliced = assigned_spliced = 0
-    for read in ctx.bams[sample].fetch(chrom, start, end):
-        if not (read.is_secondary or read.is_supplementary or read.is_unmapped):
-            alleles = ReadAlleles(read)
-            for key in depth_sites:
-                if read.reference_start < key.pos + len(key.ref) and key.pos - 1 < read.reference_end \
-                        and alleles.allele(key) is not None:
-                    depth[key] += 1
-            name = read.query_name
-            if read.is_reverse == (strand == '-') and any(op == 3 for op, _ in read.cigartuples) \
-                    and any(s < e2 and s2 < e for s, e in read.get_blocks() for s2, e2 in exons):
-                spliced += 1
-                assigned_spliced += name in assigned
-            iso = assigned.get(name)
-            if (iso is not None) and (name not in seen):
-                seen.add(name)
-                reads[name] = ReadInfo(iso, haplotype(read), phase_set(read),
-                                       {k: alleles.allele(k) for k in sites_of[iso]})
+    for read in _primary_reads(ctx.bams[sample], chrom, start, end):
+        alleles = ReadAlleles(read)
+        _count_site_depth(read, alleles, depth, depth_sites)
+        name = read.query_name
+        if _is_spliced_on_exons(read, strand, exons):
+            spliced += 1
+            assigned_spliced += name in assigned
+        iso = assigned.get(name)
+        if (iso is not None) and (name not in seen):
+            seen.add(name)
+            reads[name] = ReadInfo(iso, haplotype(read), phase_set(read),
+                                   {k: alleles.allele(k) for k in sites_of[iso]})
     coverage = (spliced, assigned_spliced, len(assigned))
     return reads, depth, coverage, len(set(assigned) - seen)
 
@@ -359,6 +377,38 @@ def process_gene(ctx, gene_id, isos, out):
     _report_variants(ctx, gene_id, isoforms, germline, somatic, set_ids, depth, out)
 
 
+def _place_phased_het(g, alleles, blocks):
+    "a phased het on the haplotype it is called on, and its phase block"
+    if g.haplotype in alleles:
+        alleles[g.haplotype].append(g.key)
+    if g.phase_set is not None:
+        blocks.add(g.phase_set)
+
+
+def _place_unphased_het(ctx, g, gene_id, name, alleles, reads_by_sample, read_haplotype, out):
+    "an unphased het on the haplotype its reads place it on, or on neither"
+    placed = _place_unphased(ctx, g.key, name, reads_by_sample, read_haplotype)
+    if placed in alleles:
+        alleles[placed].append(g.key)
+        out.variants.append([gene_id, name, variant_label(g.key), 'germline unphased het, placed by reads',
+                             placed, ''])
+    else:
+        out.warnings.append([gene_id, name, 'unplaced het',
+                             f'{variant_label(g.key)}: the reads can\'t place it, the reference allele is used'])
+        out.variants.append([gene_id, name, variant_label(g.key), 'germline unphased het, not placed', '', ''])
+
+
+def _place_germline_variant(ctx, g, gene_id, name, alleles, blocks, reads_by_sample, read_haplotype, out):
+    "one of the isoform's exonic germline variants, on the haplotypes that have it"
+    if g.kind == HOMOZYGOUS:
+        for hap in alleles:
+            alleles[hap].append(g.key)
+    elif g.kind == PHASED_HET:
+        _place_phased_het(g, alleles, blocks)
+    else:
+        _place_unphased_het(ctx, g, gene_id, name, alleles, reads_by_sample, read_haplotype, out)
+
+
 def _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, haplotypes, read_haplotype, out):
     """The isoform's germline variants on each haplotype its reads show, and the phase
     blocks of its phased hets.  A phased het is only on H1 or H2, so the sequence of
@@ -368,24 +418,8 @@ def _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, haplo
     blocks = set()
     for g in germline:
         if exonic(iso, g.key):
-            if g.kind == HOMOZYGOUS:
-                for hap in alleles:
-                    alleles[hap].append(g.key)
-            elif g.kind == PHASED_HET:
-                if g.haplotype in alleles:
-                    alleles[g.haplotype].append(g.key)
-                if g.phase_set is not None:
-                    blocks.add(g.phase_set)
-            else:
-                placed = _place_unphased(ctx, g.key, name, reads_by_sample, read_haplotype)
-                if placed in alleles:
-                    alleles[placed].append(g.key)
-                    out.variants.append([gene_id, name, variant_label(g.key), 'germline unphased het, placed by reads',
-                                         placed, ''])
-                else:
-                    out.warnings.append([gene_id, name, 'unplaced het',
-                                         f'{variant_label(g.key)}: the reads can\'t place it, the reference allele is used'])
-                    out.variants.append([gene_id, name, variant_label(g.key), 'germline unphased het, not placed', '', ''])
+            _place_germline_variant(ctx, g, gene_id, name, alleles, blocks, reads_by_sample,
+                                    read_haplotype, out)
     if len(blocks) > 1:
         out.warnings.append([gene_id, name, 'several phase blocks',
                              f'phase blocks {",".join(map(str, sorted(blocks)))}: H1 and H2 are only consistent '

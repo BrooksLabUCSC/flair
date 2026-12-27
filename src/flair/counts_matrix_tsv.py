@@ -216,6 +216,16 @@ class GroupedCounts(namedtuple('GroupedCounts', ('format', 'sample_columns', 'ro
 def _feature_id(fmt, group, feature):
     return feature if fmt is QUANTIFY_COUNTS else f'{group}|{feature}'
 
+def _read_counts_rows(reader, fmt, sample_columns, rows, unreported):
+    "the table's rows as CountsRow, and the ids of the rows of the unreported feature"
+    for row in reader:
+        group, feature = row[fmt.group_column], row[fmt.feature_column]
+        feature_id = _feature_id(fmt, group, feature)
+        rows.append(CountsRow(group, feature_id, [row[col] for col in sample_columns]))
+        if feature == fmt.unreported_feature:
+            unreported.add(feature_id)
+
+
 def read_grouped_counts(counts_tsv):
     """Every row of a counts matrix or a flair spliceevents counts table, in file
     order, as GroupedCounts"""
@@ -226,12 +236,7 @@ def read_grouped_counts(counts_tsv):
     rows, unreported = [], set()
     try:
         with TsvReader(counts_tsv, defaultColType=str, typeMap={col: int for col in sample_columns}) as reader:
-            for row in reader:
-                group, feature = row[fmt.group_column], row[fmt.feature_column]
-                feature_id = _feature_id(fmt, group, feature)
-                rows.append(CountsRow(group, feature_id, [row[col] for col in sample_columns]))
-                if feature == fmt.unreported_feature:
-                    unreported.add(feature_id)
+            _read_counts_rows(reader, fmt, sample_columns, rows, unreported)
     except TsvError as ex:
         raise FlairInputDataError(f"{counts_tsv}: its sample columns must contain read counts, integers; "
                                   f"a table of PSI values can't be tested ({ex.__cause__})") from ex

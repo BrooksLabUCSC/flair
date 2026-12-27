@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import logging
+from typing import NamedTuple
 # flair is imported before numpy, since it sets OPENBLAS_NUM_THREADS
 from flair.cli_help import FlairHelpFormatter
 from flair.cli_retired import RetiredCheckParser
@@ -46,6 +47,16 @@ name_colors = ['xkcd:windows blue', 'xkcd:faded green', 'xkcd:dusty purple', 'xk
 gray = "xkcd:greyish"
 
 
+class PlotIsoform(NamedTuple):
+    """one isoform to draw: its exon sizes and starts, its plot colour, its
+    productivity and its name.  starts are relative to the plot's lower bound"""
+    sizes: list
+    starts: list
+    color: str
+    productivity: str
+    name: str
+
+
 def parse_bed(bedfile, keepiso, *, names=False):
     """keepiso maps an isoform name to its plot colour, and is what selects the
     isoforms to draw.  It had a default of set(), the wrong type for the lookup
@@ -61,12 +72,12 @@ def parse_bed(bedfile, keepiso, *, names=False):
             gene_strand = bed.strand
             lowbound = min(lowbound, bed.chromStart)
             upbound = max(upbound, bed.chromEnd)
-            info += [[blocksizes, blockstarts, keepiso[bed.name], bed.productivity, bed.name]]  # exon sizes, exon starts, color, prod, iso
+            info += [PlotIsoform(blocksizes, blockstarts, keepiso[bed.name], bed.productivity, bed.name)]
             usednames += [bed.name]
     upbound += 100  # padding up and downstream of isoforms
     lowbound -= 100
     for i in range(len(info)):
-        info[i][1] = [n - lowbound for n in info[i][1]]
+        info[i] = info[i]._replace(starts=[n - lowbound for n in info[i].starts])
 
     if len(info) == 0:
         raise FlairInputDataError(
@@ -78,17 +89,23 @@ def parse_bed(bedfile, keepiso, *, names=False):
         return info, lowbound, upbound, gene_strand, usednames
 
 
-def pack(data, rev=True, color=False, tosort=True):
-    starts = [max(d[1]) for d in data] if rev else [min(d[1]) for d in data]  # sort by right or left end
+def _isoform_end(iso):
+    "the end of the isoform's rightmost block, which need not be the last of its blocks"
+    last = max(iso.starts)
+    return last + iso.sizes[iso.starts.index(last)]
+
+
+def pack(data, rev=True, tosort=True):
+    starts = [max(d.starts) for d in data] if rev else [min(d.starts) for d in data]  # sort by right or left end
     if tosort:
         data = [d for (s, d) in sorted(zip(starts, data))]
     else:
         data = [d for s, d in zip(starts, data)]
     packed = [[data[0]]]
-    ends = [max(data[0][1]) + data[0][0][data[0][1].index(max(data[0][1]))]]
+    ends = [_isoform_end(data[0])]
     for i in range(1, len(data)):
-        min_start = min(data[i][1])
-        end = max(data[i][1]) + data[i][0][data[i][1].index(max(data[i][1]))]
+        min_start = min(data[i].starts)
+        end = _isoform_end(data[i])
         pos = -1
         for j in range(len(packed)):
             if ends[j] + 5 < min_start:  # added the plus 5 for spacing between reads
@@ -107,7 +124,56 @@ def pack(data, rev=True, color=False, tosort=True):
     return packed
 
 
-def plot_blocks(data, panel, names, upper, lower, strand, height=.5, l=0.8):
+# edgewidth on all blocks
+BLOCK_EDGE_WIDTH = 1.5
+
+
+def _isoform_label(iso, upper, lower, strand):
+    "where the isoform's name goes, and whether it is right aligned there"
+    iso_start, iso_end = iso.starts[0], iso.starts[-1] + iso.sizes[-1]
+    if strand == '+':
+        right_aligned = iso_start / (upper - lower) > 0.81
+        return (iso_end if right_aligned else iso_start), right_aligned
+    right_aligned = iso_end / (upper - lower) < 0.19
+    return (iso_start if right_aligned else iso_end), right_aligned
+
+
+def _block_patches(productivity, corner, size, height, color):
+    "the rectangles of one exon block: filled when productive, hatched for a PTC, else outlined"
+    ew = BLOCK_EDGE_WIDTH
+    if productivity == 'PRO':
+        return [mplpatches.Rectangle(corner, size, height, facecolor=color, linewidth=ew,
+                                     edgecolor=color, zorder=10)]
+    if productivity == 'PTC':
+        outline = mplpatches.Rectangle(corner, size, height, facecolor='none', edgecolor=color,
+                                       linewidth=ew, zorder=10, hatch='////')
+    else:
+        outline = mplpatches.Rectangle(corner, size, height, facecolor='none', edgecolor=color,
+                                       linewidth=ew, zorder=10, alpha=1)
+    return [outline, mplpatches.Rectangle(corner, size, height, facecolor=color, linewidth=0,
+                                          zorder=10, alpha=0.2)]
+
+
+def _plot_isoform_blocks(panel, iso, y, height, l):
+    "one isoform's exon blocks, with the lines joining them"
+    for k in range(len(iso.sizes)):
+        for rectangle in _block_patches(iso.productivity, [iso.starts[k], y - height / 2],
+                                        iso.sizes[k], height, iso.color):
+            panel.add_patch(rectangle)
+        if k > 0:
+            panel.plot([iso.starts[k - 1] + iso.sizes[k - 1], iso.starts[k]], [y] * 2, 'k-', lw=l)
+
+
+def _plot_isoform(panel, iso, y, upper, lower, strand, height, l):
+    "one isoform on its row: its name, then its blocks"
+    x, right_aligned = _isoform_label(iso, upper, lower, strand)
+    panel.text(x, y - height / 2 + 1, iso.name, fontsize=8,
+               ha='right' if right_aligned else 'left', va='center')
+    _plot_isoform_blocks(panel, iso, y, height, l)
+
+
+def plot_blocks(data, panel, upper, lower, strand, height=.5, l=0.8):
+    "the packed rows of PlotIsoforms, two units apart up the panel"
     panel.set_xlim(1, upper - lower + 2)
     if strand == '-':  # flip axes so that the isoforms are plotted 5' -> 3'
         panel.set_xlim(upper - lower + 2, 1)
@@ -119,53 +185,9 @@ def plot_blocks(data, panel, names, upper, lower, strand, height=.5, l=0.8):
                       right=False, labelright=False,
                       top=False, labeltop=False)
 
-    di = 0  # data index
-    ew = 1.5  # edgewidth on all blocks
-    for i in range(0, len(data) * 2, 2):  # each line
-        read = data[di]
-
-        for j in range(len(read)):  # plot isoform block
-            line = read[j]
-            sizes, starts, color, flag, iso_name = line[0], line[1], line[2], line[3], line[4]
-
-            iso_start = data[di][0 + j][1][0]
-            iso_end = data[di][0 + j][1][-1] + data[di][0 + j][0][-1]
-            if strand == '+':
-                reverse_text_alignment = iso_start / (upper - lower) > 0.81
-                x = iso_start if not reverse_text_alignment else iso_end
-            else:
-                reverse_text_alignment = iso_end / (upper - lower) < 0.19
-                x = iso_end if not reverse_text_alignment else iso_start
-
-            if reverse_text_alignment:  # plot iso name
-                panel.text(x, i - height / 2 + 1, iso_name, fontsize=8, ha='right', va='center')
-            else:
-                panel.text(x, i - height / 2 + 1, iso_name, fontsize=8, ha='left', va='center')
-
-            for k in range(len(sizes)):  # each block of each read
-                if flag == 'PRO':
-                    rectangle = mplpatches.Rectangle([starts[k], i - height / 2],
-                                                     sizes[k], height, facecolor=color, linewidth=ew, edgecolor=color, zorder=10)
-                    panel.add_patch(rectangle)
-                elif flag == 'PTC':
-                    rectangle = mplpatches.Rectangle([starts[k], i - height / 2],
-                                                     sizes[k], height, facecolor='none', edgecolor=color,
-                                                     linewidth=ew, zorder=10, hatch='////')
-                    panel.add_patch(rectangle)
-                    rectangle = mplpatches.Rectangle([starts[k], i - height / 2],
-                                                     sizes[k], height, facecolor=color, linewidth=0, zorder=10, alpha=0.2)
-                    panel.add_patch(rectangle)
-                else:
-                    rectangle = mplpatches.Rectangle([starts[k], i - height / 2],
-                                                     sizes[k], height, facecolor='none', edgecolor=color, linewidth=ew, zorder=10, alpha=1)
-                    panel.add_patch(rectangle)
-                    rectangle = mplpatches.Rectangle([starts[k], i - height / 2],
-                                                     sizes[k], height, facecolor=color, linewidth=0, zorder=10, alpha=0.2)
-                    panel.add_patch(rectangle)
-                if k > 0:
-                    panel.plot([starts[k - 1] + sizes[k - 1], starts[k]], [i] * 2, 'k-', lw=l)
-
-        di += 1
+    for row, isoforms in enumerate(data):
+        for iso in isoforms:
+            _plot_isoform(panel, iso, row * 2, upper, lower, strand, height, l)
 
 
 def _add_counts_row(row, gray_bar, totals, proportions, sample_ids, min_reads):
@@ -284,9 +306,9 @@ def _plot_isoform_structures(args, keepiso):
     panel = fig.add_axes([0.005, 0.015, .99, 0.97], frameon=True)  # annotation
     isoforms, lower, upper, strand, names = parse_bed(args.isoforms, keepiso)
     # productivity is empty in a BED whose productivity column was never filled in
-    isoforms = sorted(isoforms, key=lambda x: x[3] or '', reverse=True)
+    isoforms = sorted(isoforms, key=lambda iso: iso.productivity or '', reverse=True)
     packed = pack(isoforms, rev=False, tosort=False)
-    plot_blocks(packed, panel, names, upper, lower, strand, l=1)
+    plot_blocks(packed, panel, upper, lower, strand, l=1)
     return fig
 
 

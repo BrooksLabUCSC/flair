@@ -72,6 +72,25 @@ def _splicing_clusters(chain_isoforms):
     return cluster_of, key_strand
 
 
+def _record_chain(chain, sample, chain_genes, coverage, novel_gene):
+    "a spliced chain's genes, and its reads in the coverage of its strand"
+    key = (chain.strand, chain.juncs)
+    chain_genes[key] = chain.genes or (novel_gene[key],)
+    for read in chain.ends:
+        coverage[chain.strand].add(read.start, read.end, sample)
+
+
+def _chain_genes_and_coverage(samples, sample_chains, novel_gene):
+    "each spliced chain's genes, by (strand, junctions), and each strand's ReadCoverage"
+    chain_genes = {}
+    coverage = {'+': ReadCoverage(), '-': ReadCoverage()}
+    for sample, chains in zip(samples, sample_chains):
+        for chain in chains:
+            if not chain.fragment:
+                _record_chain(chain, sample, chain_genes, coverage, novel_gene)
+    return chain_genes, coverage
+
+
 def group_chains(chrom, samples, sample_chains, novel_gene):
     """Each sample's reads grouped three ways, each a list per sample of
     key -> junctions -> [ReadEnds]: by cluster of junction chains linked by shared
@@ -81,41 +100,49 @@ def group_chains(chrom, samples, sample_chains, novel_gene):
     starts and its 3' fragments with its ends, under no junctions, and nowhere else.
     Also each key's strand, each chain's genes, by (strand, junctions), a novel gene's
     if of none annotated, and each strand's ReadCoverage, of its spliced reads"""
-    chain_genes = {}
-    coverage = {'+': ReadCoverage(), '-': ReadCoverage()}
-    for sample, chains in zip(samples, sample_chains):
-        for chain in chains:
-            if not chain.fragment:
-                key = (chain.strand, chain.juncs)
-                chain_genes[key] = chain.genes or (novel_gene[key],)
-                for read in chain.ends:
-                    coverage[chain.strand].add(read.start, read.end, sample)
+    chain_genes, coverage = _chain_genes_and_coverage(samples, sample_chains, novel_gene)
     isoforms = chain_isoforms(chrom, (chain for chains in sample_chains for chain in chains if not chain.fragment))
     cluster_of, key_strand = _splicing_clusters(isoforms)
     return _chain_views(sample_chains, chain_genes, cluster_of, key_strand), key_strand, chain_genes, coverage
+
+
+def _add_fragment_chain(by, chain, key_strand):
+    "a fragment chain's ends under its gene, in the five or three grouping"
+    # every fragment chain of a gene and kind is under the one empty junction key, so
+    # they are added together: a gene whose transcripts fall in two clusters of a
+    # partition gives one chain per cluster, and an assignment here reported the last
+    # of them alone
+    gene = chain.genes[0]
+    ends = by['five' if chain.fragment == 'first' else 'three'].setdefault(gene, {})
+    ends.setdefault((), []).extend(chain.ends)
+    key_strand[gene] = chain.strand
+
+
+def _add_spliced_chain(by, chain, chain_genes, cluster_of, key_strand):
+    "a spliced chain's ends under its cluster and under its 5' and 3' genes"
+    key = (chain.strand, chain.juncs)
+    genes = chain_genes[key]
+    for view, group in (('cluster', cluster_of[key]), ('five', genes[0]), ('three', genes[-1])):
+        by[view].setdefault(group, {})[chain.juncs] = chain.ends
+        key_strand[group] = chain.strand
+
+
+def _sample_chain_views(chains, chain_genes, cluster_of, key_strand):
+    "one sample's chains in the three groupings"
+    by = {'cluster': {}, 'five': {}, 'three': {}}
+    for chain in chains:
+        if chain.fragment:
+            _add_fragment_chain(by, chain, key_strand)
+        else:
+            _add_spliced_chain(by, chain, chain_genes, cluster_of, key_strand)
+    return by
 
 
 def _chain_views(sample_chains, chain_genes, cluster_of, key_strand):
     "group_chains' three groupings of each sample's chains, adding the genes' strands to key_strand"
     views = {'cluster': [], 'five': [], 'three': []}
     for chains in sample_chains:
-        by = {'cluster': {}, 'five': {}, 'three': {}}
-        for chain in chains:
-            if chain.fragment:
-                # every fragment chain of a gene and kind is under the one empty
-                # junction key, so they are added together: a gene whose transcripts
-                # fall in two clusters of a partition gives one chain per cluster,
-                # and an assignment here reported the last of them alone
-                gene = chain.genes[0]
-                ends = by['five' if chain.fragment == 'first' else 'three'].setdefault(gene, {})
-                ends.setdefault((), []).extend(chain.ends)
-                key_strand[gene] = chain.strand
-            else:
-                key = (chain.strand, chain.juncs)
-                genes = chain_genes[key]
-                for view, group in (('cluster', cluster_of[key]), ('five', genes[0]), ('three', genes[-1])):
-                    by[view].setdefault(group, {})[chain.juncs] = chain.ends
-                    key_strand[group] = chain.strand
+        by = _sample_chain_views(chains, chain_genes, cluster_of, key_strand)
         for view in views:
             views[view].append(by[view])
     return views
@@ -192,16 +219,21 @@ def annotated_event_genes(scores, annotated):
     return _top({gene: annotated.num_transcripts[gene] for gene in best})
 
 
+def _count_chain_gene_reads(reads, introns, chains, chain_genes, strand):
+    "the reads of one sample's chains containing any of the introns, counted per gene"
+    for juncs, ends in chains.items():
+        if introns.intersection(juncs):
+            for gene in chain_genes[(strand, juncs)]:
+                reads[gene] += len(ends)
+
+
 def read_event_genes(introns, cluster_chains, chain_genes, strand):
     """the genes of most reads of an event's introns, by the genes the reads were given
     in correction, each gene of a readthrough counted: for an event of no annotated
     intron or splice site"""
     reads = Counter()
     for chains in cluster_chains:
-        for juncs, ends in chains.items():
-            if introns.intersection(juncs):
-                for gene in chain_genes[(strand, juncs)]:
-                    reads[gene] += len(ends)
+        _count_chain_gene_reads(reads, introns, chains, chain_genes, strand)
     return _top(reads)
 
 

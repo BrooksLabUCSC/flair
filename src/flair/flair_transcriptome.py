@@ -381,26 +381,38 @@ SINGLE_EXON_EXPRESSION_RATIO = 1.2
 EXACT_ENDS_MIN_READS = 100
 
 
+def _exact_end_scores(curr_group):
+    "each read's ends, scored by the reads sharing each of them exactly"
+    all_starts = Counter([x.start for x in curr_group])
+    all_ends = Counter([x.end for x in curr_group])
+    return [(all_starts[read_info.start] + all_ends[read_info.end], read_info.start, read_info.end)
+            for read_info in curr_group]
+
+
+def _windowed_end_score(read_info1, curr_group, end_window):
+    "one read's ends, scored by how near the group's other ends are within end_window"
+    weighted_score = 0
+    for read_info2 in curr_group:
+        if abs(read_info1.start - read_info2.start) <= end_window and abs(read_info1.end - read_info2.end) <= end_window:
+            weighted_score += (((end_window - abs(read_info1.start - read_info2.start)) / end_window) +
+                               ((end_window - abs(read_info1.end - read_info2.end)) / end_window))
+    return weighted_score
+
+
+def _windowed_end_scores(curr_group, end_window):
+    "each read's ends with its windowed score, quadratic in the group"
+    return [(_windowed_end_score(read_info1, curr_group, end_window), read_info1.start, read_info1.end)
+            for read_info1 in curr_group]
+
+
 def get_best_ends(curr_group, end_window):
     """the start and end of the read best supported by the group's other ends.  Above
     EXACT_ENDS_MIN_READS reads the score is the count of reads sharing each end
     exactly, the windowed score below it being quadratic in the group."""
-    best_ends = []
     if len(curr_group) > EXACT_ENDS_MIN_READS:
-        all_starts = Counter([x.start for x in curr_group])
-        all_ends = Counter([x.end for x in curr_group])
-        for read_info in curr_group:
-            weighted_score = all_starts[read_info.start] + all_ends[read_info.end]
-            best_ends.append((weighted_score, read_info.start, read_info.end))
+        best_ends = _exact_end_scores(curr_group)
     else:
-        for read_info1 in curr_group:
-            score, weighted_score = 0, 0
-            for read_info2 in curr_group:
-                if abs(read_info1.start - read_info2.start) <= end_window and abs(read_info1.end - read_info2.end) <= end_window:
-                    score += 2
-                    weighted_score += (((end_window - abs(read_info1.start - read_info2.start)) / end_window) +
-                                       ((end_window - abs(read_info1.end - read_info2.end)) / end_window))
-            best_ends.append((weighted_score, read_info1.start, read_info1.end))
+        best_ends = _windowed_end_scores(curr_group, end_window)
     best_ends.sort(reverse=True)
     # FIXME: the selected ends are not moved to a nearby annotated TSS or TTS; what
     # that would change in the isoforms needs a measurement against the annotation

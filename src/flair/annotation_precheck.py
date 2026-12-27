@@ -107,23 +107,36 @@ def splice_sites_cleanly_aligned(read, introns, genome,
     return True
 
 
+def _block_window_alignment(block, read, genome, seq, lo, hi):
+    """one alignment block's bases in [lo, hi) and the mismatches among them, none of
+    either where the block is outside the window, or None where an insertion or a
+    deletion falls in it"""
+    op, bstart, bend, bquery = block
+    if op == pysam.CINS:
+        return None if lo <= bstart <= hi else (0, 0)
+    if op == pysam.CREF_SKIP:
+        return 0, 0
+    ov_lo, ov_hi = max(bstart, lo), min(bend, hi)
+    if ov_lo >= ov_hi:
+        return 0, 0
+    if op == pysam.CDEL:
+        return None
+    ref = genome.fetch(read.reference_name, ov_lo, ov_hi).upper()
+    qoff = bquery + ov_lo - bstart
+    return ov_hi - ov_lo, sum(1 for k in range(ov_hi - ov_lo) if seq[qoff + k].upper() != ref[k])
+
+
 def _window_alignment(blocks, read, genome, seq, lo, hi):
     """the bases of the read aligned across [lo, hi) and the mismatches among them, or
     None where an insertion or a deletion falls in the window"""
     covered = mismatches = 0
-    for op, bstart, bend, bquery in blocks:
-        if op == pysam.CINS:
-            if lo <= bstart <= hi:
-                return None
-        elif op != pysam.CREF_SKIP:
-            ov_lo, ov_hi = max(bstart, lo), min(bend, hi)
-            if ov_lo < ov_hi:
-                if op == pysam.CDEL:
-                    return None
-                ref = genome.fetch(read.reference_name, ov_lo, ov_hi).upper()
-                qoff = bquery + ov_lo - bstart
-                mismatches += sum(1 for k in range(ov_hi - ov_lo) if seq[qoff + k].upper() != ref[k])
-                covered += ov_hi - ov_lo
+    for block in blocks:
+        counts = _block_window_alignment(block, read, genome, seq, lo, hi)
+        if counts is None:
+            return None
+        block_covered, block_mismatches = counts
+        covered += block_covered
+        mismatches += block_mismatches
     return covered, mismatches
 
 

@@ -124,15 +124,20 @@ def fetch(vcf, path, chrom, start, end):
                                   f'{ex}') from ex
 
 
+def _record_phases(rec, gt, sample, phases):
+    "the het alts of one record that its phased genotype calls, with their haplotype"
+    for i, alt in _sequence_alts(rec):
+        if i + 1 in gt and len(set(gt)) > 1:
+            phases[(rec.pos, rec.ref, alt)] = (f'H{gt.index(i + 1) + 1}', sample.get('PS'))
+
+
 def _phases(records):
     "(pos, ref, alt) -> (haplotype, phase set) of the phased genotypes of records"
     phases = {}
     for rec in records:
         gt, sample = _genotype(rec), rec.samples[0] if len(rec.samples) else None
         if not (sample is None or not sample.phased or not gt or None in gt):
-            for i, alt in _sequence_alts(rec):
-                if i + 1 in gt and len(set(gt)) > 1:
-                    phases[(rec.pos, rec.ref, alt)] = (f'H{gt.index(i + 1) + 1}', sample.get('PS'))
+            _record_phases(rec, gt, sample, phases)
     return phases
 
 
