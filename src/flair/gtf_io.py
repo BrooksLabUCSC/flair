@@ -574,18 +574,24 @@ def _format_gtf_columns(chrom, source, feature, start, end, score, strand, frame
               _format_attrs(attrs)]
     return '\t'.join(fields)
 
+def _gtf_records_of(fh, gtf_file, include_features, attrs_parser, chroms):
+    """the records of an open GTF, those on chroms when it is given, with the file name
+    and line number on a parse error"""
+    for line_num, line in enumerate(fh, start=1):
+        if (chroms is None) or (line.split('\t', 1)[0] in chroms):
+            try:
+                rec = _parse_gtf_line(line, include_features, attrs_parser)
+            except GtfParseError as exc:
+                raise GtfParseError(f"{gtf_file}:{line_num}: invalid GTF record") from exc
+            if rec is not None:
+                yield rec
+
+
 def _gtf_record_iter(gtf_file: str, include_features, attrs_parser, chroms=None):
     """Internal: iterate parsed GTF records using an attribute parser callable,
     given chroms, only those on them, skipping the others' lines before parsing"""
     with fileOps.opengz(gtf_file) as fh:
-        for line_num, line in enumerate(fh, start=1):
-            if (chroms is None) or (line.split('\t', 1)[0] in chroms):
-                try:
-                    rec = _parse_gtf_line(line, include_features, attrs_parser)
-                    if rec is not None:
-                        yield rec
-                except GtfParseError as exc:
-                    raise GtfParseError(f"{gtf_file}:{line_num}: invalid GTF record") from exc
+        yield from _gtf_records_of(fh, gtf_file, include_features, attrs_parser, chroms)
 
 def gtf_record_parser(gtf_file: str, *, include_features: StrSetNone = None, attrs: GtfAttrsSet = GtfAttrsSet.FLAIR):
     """Parse GTF file, yields GtfRecord GtfTranscript, GtfExon, or GtfCDS objects.

@@ -67,16 +67,32 @@ def combine_temp_files_by_suffix(output, temp_prefixes, suffixes, *, headers=(),
     compress, the joined file is written under compressed_path, for a caller whose
     joined files are the run's outputs rather than intermediates it rewrites later."""
     for filesuffix in suffixes:
-        has_header = filesuffix in headers
-        header = None
-        with _open_combined(output + filesuffix, compress) as combined_fh:
-            for temp_prefix in temp_prefixes:
-                part_path = temp_prefix + filesuffix
-                with open(part_path, 'rb') as in_fh:
-                    if has_header:
-                        header = _copy_header_part(in_fh, combined_fh, part_path, header)
-                    else:
-                        _copy_part(in_fh, combined_fh)
+        _combine_suffix(output, temp_prefixes, filesuffix, filesuffix in headers, compress)
+
+
+def _copy_one_part(in_fh, combined_fh, part_path, has_header, header):
+    "one part appended to the joined file, returning the header the next part must match"
+    if not has_header:
+        _copy_part(in_fh, combined_fh)
+        return header
+    return _copy_header_part(in_fh, combined_fh, part_path, header)
+
+
+def _copy_part_file(combined_fh, part_path, has_header, header):
+    with open(part_path, 'rb') as in_fh:
+        return _copy_one_part(in_fh, combined_fh, part_path, has_header, header)
+
+
+def _combine_parts(combined_fh, temp_prefixes, filesuffix, has_header):
+    "each partition's part of one suffix, appended in partition order"
+    header = None
+    for temp_prefix in temp_prefixes:
+        header = _copy_part_file(combined_fh, temp_prefix + filesuffix, has_header, header)
+
+
+def _combine_suffix(output, temp_prefixes, filesuffix, has_header, compress):
+    with _open_combined(output + filesuffix, compress) as combined_fh:
+        _combine_parts(combined_fh, temp_prefixes, filesuffix, has_header)
 
 def _open_combined(path, compress):
     # written through a temporary file in the same directory, so a joined file

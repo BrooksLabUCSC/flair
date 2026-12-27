@@ -454,17 +454,34 @@ def write_prelim_fusions(prelim_fusions, bedfile):
     return fusionreads
 
 
+def _is_unwritten_fusion_read(a, fusionreads, seenreads):
+    "is this a primary alignment of a fusion read whose sequence is not written yet"
+    return (not a.is_secondary and not a.is_supplementary
+            and a.query_name in fusionreads and a.query_name not in seenreads)
+
+
+def _write_unseen_reads(out_fa, bamfile, fusionreads, seenreads):
+    "the sequences of the fusion reads of bamfile that no earlier bam supplied"
+    for a in bamfile:
+        if _is_unwritten_fusion_read(a, fusionreads, seenreads):
+            out_fa.write('>' + a.query_name + '\n' + a.get_forward_sequence() + '\n')
+            seenreads.add(a.query_name)
+
+
+def _write_reads_of_bam(out_fa, bam, fusionreads, seenreads):
+    with pysam.AlignmentFile(bam, 'rb') as bamfile:
+        _write_unseen_reads(out_fa, bamfile, fusionreads, seenreads)
+
+
+def _write_reads_of_bams(out_fa, bams, fusionreads, seenreads):
+    for bam in bams:
+        _write_reads_of_bam(out_fa, bam, fusionreads, seenreads)
+
+
 def write_fusion_reads(fusionreads, bams, fasta):
     "the sequences of fusionreads, from the first of the chimeric read bams containing each, to fasta"
-    seenreads = set()
     with fileOps.AtomicFileOpen(fasta) as out_fa:
-        for bam in bams:
-            with pysam.AlignmentFile(bam, 'rb') as bamfile:
-                for a in bamfile:
-                    if not a.is_secondary and not a.is_supplementary and a.query_name in fusionreads \
-                            and a.query_name not in seenreads:
-                        out_fa.write('>' + a.query_name + '\n' + a.get_forward_sequence() + '\n')
-                        seenreads.add(a.query_name)
+        _write_reads_of_bams(out_fa, bams, fusionreads, set())
 
 
 def make_synthetic_genome(annot_gtf, gtf_data, genome, prelim_bed, work):
@@ -481,24 +498,39 @@ def is_primary(a):
     return a.is_mapped and not a.is_secondary and not a.is_supplementary
 
 
+def _matched_and_inserted(a):
+    "the bases an alignment matches and the bases it inserts"
+    counts = a.get_cigar_stats()[0]
+    return counts[pysam.CIGAR_OPS.CMATCH], counts[pysam.CIGAR_OPS.CINS]
+
+
+def _matches_more_bases(nosplice, withsplice):
+    "does the alignment without splicing match more bases with fewer insertions"
+    nosplice_match, nosplice_insert = _matched_and_inserted(nosplice)
+    withsplice_match, withsplice_insert = _matched_and_inserted(withsplice)
+    return nosplice_match > withsplice_match and nosplice_insert < withsplice_insert
+
+
+def _primary_alignments(bam):
+    "read name -> its primary alignment in bam"
+    with pysam.AlignmentFile(bam, 'rb') as bamfile:
+        return {a.query_name: a for a in bamfile if is_primary(a)}
+
+
+def _take_better_alignments(rname_to_read, bamfile):
+    "each alignment of bamfile that no alignment is recorded for, or that improves on one"
+    for a in bamfile:
+        if is_primary(a) and (a.query_name not in rname_to_read
+                              or _matches_more_bases(a, rname_to_read[a.query_name])):
+            rname_to_read[a.query_name] = a
+
+
 def choose_synthetic_alignments(withsplice_bam, nosplice_bam):
     """read -> its alignment to the synthetic genome: with splicing, or without when that
     matches more bases with fewer insertions"""
-    rname_to_read = {}
-    with pysam.AlignmentFile(withsplice_bam, 'rb') as bamfile:
-        for a in bamfile:
-            if is_primary(a):
-                rname_to_read[a.query_name] = a
+    rname_to_read = _primary_alignments(withsplice_bam)
     with pysam.AlignmentFile(nosplice_bam, 'rb') as bamfile:
-        for a in bamfile:
-            if is_primary(a):
-                if a.query_name not in rname_to_read:
-                    rname_to_read[a.query_name] = a
-                else:
-                    nosplice_match, nosplice_insert = a.get_cigar_stats()[0][0], a.get_cigar_stats()[0][1]
-                    withsplice_stats = rname_to_read[a.query_name].get_cigar_stats()[0]
-                    if nosplice_match > withsplice_stats[0] and nosplice_insert < withsplice_stats[1]:
-                        rname_to_read[a.query_name] = a
+        _take_better_alignments(rname_to_read, bamfile)
     return rname_to_read
 
 

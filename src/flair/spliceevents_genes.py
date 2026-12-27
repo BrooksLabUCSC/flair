@@ -130,15 +130,23 @@ class AnnotatedSplicing:
         self.num_transcripts = {}
         self.names = {}
         if annots is not None:
-            self.num_transcripts = annots.gene_to_num_transcripts
-            self.names = annots.gene_to_name
-            for gene, juncs in annots.gene_to_annot_juncs.items():
-                strand = annots.gene_to_strand.get(gene)
-                if strand in self.intron_genes:
-                    for j in juncs:
-                        self.intron_genes[strand].setdefault((j.start, j.end), set()).add(gene)
-                        for site in (j.start, j.end):
-                            self.site_genes[strand].setdefault(site, set()).add(gene)
+            self._load_annotation(annots)
+
+    def _load_annotation(self, annots):
+        "each gene's introns and splice sites, on the strand the annotation gives it"
+        self.num_transcripts = annots.gene_to_num_transcripts
+        self.names = annots.gene_to_name
+        for gene, juncs in annots.gene_to_annot_juncs.items():
+            strand = annots.gene_to_strand.get(gene)
+            if strand in self.intron_genes:
+                self._add_gene_juncs(gene, juncs, strand)
+
+    def _add_gene_juncs(self, gene, juncs, strand):
+        "a gene recorded against each of its introns and each of their splice sites"
+        for j in juncs:
+            self.intron_genes[strand].setdefault((j.start, j.end), set()).add(gene)
+            for site in (j.start, j.end):
+                self.site_genes[strand].setdefault(site, set()).add(gene)
 
     def is_annotated(self, junc, strand):
         return junc in self.intron_genes[strand]
