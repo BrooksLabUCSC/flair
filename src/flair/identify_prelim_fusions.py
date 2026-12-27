@@ -4,6 +4,7 @@ import logging
 import pysam
 from collections import Counter, defaultdict
 from contextlib import ExitStack
+from dataclasses import dataclass, field
 from functools import partial
 from statistics import median
 from typing import NamedTuple, Union
@@ -12,6 +13,18 @@ from flair import read_usage
 from flair.run_logging import plural
 from flair.convert_synthetic_to_genome_bed import identify_fusion_problems, fusion_role
 from flair.pycbio.sys import fileOps
+
+
+@dataclass
+class GeneInfo:
+    """A gene as the fusion annotation records it (flair_fusion.parse_gtf): where its
+    transcripts span, on the chromosome of the first of them, and their 5' ends.  A
+    transcript of the gene on another chromosome is left out of start and end."""
+    chrom: str
+    start: int
+    end: int
+    strand: str
+    tss: list = field(default_factory=list)
 
 
 class PieceEnd(NamedTuple):
@@ -241,9 +254,9 @@ def prefer_shorter_gene(gene, blocks, sharing, genetoinfo, gene_to_all_exons):
     cover = exonic_overlap(blocks, gene_to_all_exons[gene])
     if cover == 0:  # nothing to compare: a gene covering none of it is no better
         return gene
-    best, best_len = gene, genetoinfo[gene][2] - genetoinfo[gene][1]
+    best, best_len = gene, genetoinfo[gene].end - genetoinfo[gene].start
     for other in sorted(sharing[gene]):
-        other_len = genetoinfo[other][2] - genetoinfo[other][1]
+        other_len = genetoinfo[other].end - genetoinfo[other].start
         if other_len < best_len and exonic_overlap(blocks, gene_to_all_exons[other]) >= SHORTER_GENE_MIN_COVER * cover:
             best, best_len = other, other_len
     return best
@@ -387,7 +400,8 @@ def transcriptomic_piece(read, genetoinfo, intronLocs, intronToGenome, sharing, 
     readdir = '-' if read.is_reverse else '+'
     qstart, qend = query_span(read)
     tname, genename = read.reference_name.split('|')
-    refchr, genedir = genetoinfo[genename][0], genetoinfo[genename][3]  # can do this because already required the read to be forward strand
+    # can do this because already required the read to be forward strand
+    refchr, genedir = genetoinfo[genename].chrom, genetoinfo[genename].strand
     refstart = getGenomicPreciseLoc(tname, read.reference_start, genedir, intronLocs, intronToGenome)
     refend = getGenomicPreciseLoc(tname, read.reference_end, genedir, intronLocs, intronToGenome)
     refstart, refend = min(refstart, refend), max(refstart, refend)
@@ -576,7 +590,7 @@ def tss_check(gene_info, bounds5, median5, max_dist_to_tss):
     """Does the 5' gene's locus run in its direction, implying a plausible promoter, with
     the distance to its TSS in max_dist_to_tss.  Returns that and the distance, -1 when no
     start is upstream, with the check off."""
-    gene_strand, gene_tss = gene_info[3], gene_info[-1]
+    gene_strand, gene_tss = gene_info.strand, gene_info.tss
     # the most upstream 5' end, shared by 2 or more reads, which with 5' truncated
     # reads is the one near the promoter, or the median one: either counts
     end5 = bounds5[0] - LOCUS_PADDING if bounds5[0] > bounds5[1] else bounds5[0] + LOCUS_PADDING
@@ -748,7 +762,7 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
     # of its annotation follow it, and differed between runs of the same data
     for fusion_genes in sorted(supported, key=lambda genes: tuple(str(g) for g in genes)):
         fusion_name = '__'.join(str(g) for g in fusion_genes)
-        chroms = [annot.genetoinfo[g][0] if g in annot.genetoinfo else g.split(':')[0] for g in fusion_genes]
+        chroms = [annot.genetoinfo[g].chrom if g in annot.genetoinfo else g.split(':')[0] for g in fusion_genes]
         if identify_fusion_problems(fusion_genes, gene_to_partners, max_partners, annot.genetoname,
                                     annot.gene_to_paralogs, chroms):
             info = call_fusion(fusion_genes, genes_to_reads[fusion_genes], read_to_pieces, annot.genetoinfo,

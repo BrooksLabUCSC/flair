@@ -5,14 +5,14 @@ The layout follows 9p21 in MCF7: a readthrough lncRNA starting with MTAP's exons
 running into CDKN2B-AS1, so reads of the MTAP--CDKN2B-AS1 fusion went to either.
 """
 from flair.identify_prelim_fusions import (exonic_overlap, exon_sharing_genes, prefer_shorter_gene,
-                                           is_foldback, getCorrectGene, PieceEnd, ReadPiece)
+                                           is_foldback, getCorrectGene, GeneInfo, PieceEnd, ReadPiece)
 
-GENES = {  # gene -> (chrom, start, end, strand), as genetoinfo without the TSS list
-    'MTAP': ('chr9', 1000, 16000, '+'),
-    'READTHROUGH': ('chr9', 1000, 60000, '+'),
-    'CDKN2B-AS1': ('chr9', 55000, 90000, '+'),
-    'CDKN2A': ('chr9', 30000, 40000, '-'),
-    'ANTISENSE': ('chr9', 2000, 5000, '-'),
+GENES = {  # genetoinfo, with no transcript 5' ends: these tests read only the extent
+    'MTAP': GeneInfo('chr9', 1000, 16000, '+'),
+    'READTHROUGH': GeneInfo('chr9', 1000, 60000, '+'),
+    'CDKN2B-AS1': GeneInfo('chr9', 55000, 90000, '+'),
+    'CDKN2A': GeneInfo('chr9', 30000, 40000, '-'),
+    'ANTISENSE': GeneInfo('chr9', 2000, 5000, '-'),
 }
 EXONS = {
     'MTAP': [(1000, 1200), (5000, 5100), (9000, 9200), (15800, 16000)],
@@ -24,7 +24,7 @@ EXONS = {
 
 
 def _sharing():
-    chrom_to_gene_pos = {'chr9': sorted((s, e, strand, g) for g, (_, s, e, strand) in GENES.items())}
+    chrom_to_gene_pos = {'chr9': sorted((i.start, i.end, i.strand, g) for g, i in GENES.items())}
     return exon_sharing_genes(chrom_to_gene_pos, EXONS)
 
 
@@ -84,7 +84,7 @@ def test_fusions_are_not_foldbacks():
 
 def _gene_for(blocks, strand='+', juncs=()):
     "getCorrectGene for a piece aligned to blocks, with GENES and EXONS as the annotation"
-    chrom_to_gene_pos = {'chr9': sorted((s, e, st, g) for g, (_, s, e, st) in GENES.items())}
+    chrom_to_gene_pos = {'chr9': sorted((i.start, i.end, i.strand, g) for g, i in GENES.items())}
     return getCorrectGene(chrom_to_gene_pos, EXONS, {'chr9': {}}, 'chr9', (list(juncs), blocks), strand)
 
 

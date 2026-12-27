@@ -7,7 +7,7 @@ from collections import namedtuple
 from flair import FlairInputDataError
 from flair.gtf_to_bed import gtf_data_to_bed
 from flair.convert_synthetic_to_genome_bed import convert_synthetic_isos, get_paralog_ref, paralog_groups_for_genes
-from flair.identify_prelim_fusions import id_chimeras, scan_genome_alignment
+from flair.identify_prelim_fusions import GeneInfo, id_chimeras, scan_genome_alignment
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.annotation_data import AnnotsByChrom
 from flair.make_synthetic_fusion_reference import make_synthetic_reference
@@ -328,28 +328,28 @@ def make_chimeric_bams(genome, gtf_data, annot_gtf, genome_aligned_bam, output, 
 
 
 def parse_gtf(gtf_data):
-    """From the parsed annotation (GtfData): gene -> [chrom, start, end, strand,
-    transcript 5' ends], gene -> transcript -> exons, gene -> name, chrom -> genes'
-    (start, end, strand, gene), and chrom -> an empty junction dict.  A gene spans its
-    transcripts on the chromosome of its first one"""
+    """From the parsed annotation (GtfData): gene -> GeneInfo, gene -> transcript ->
+    exons, gene -> name, chrom -> genes' (start, end, strand, gene), and chrom -> an
+    empty junction dict.  A gene spans its transcripts on the chromosome of its first
+    one"""
     genetoinfo, genetoexons, genetoname = {}, {}, {}
     chrom_to_gene_pos, juncs_to_gene = {}, {}
     for transcript in gtf_data.transcripts:
         gene_id = transcript.gene_id
         if gene_id not in genetoinfo:
-            genetoinfo[gene_id] = [transcript.chrom, transcript.start, transcript.end, transcript.strand, []]
+            genetoinfo[gene_id] = GeneInfo(transcript.chrom, transcript.start, transcript.end, transcript.strand)
             genetoname[gene_id] = transcript.gene_name if transcript.gene_name else gene_id
             juncs_to_gene.setdefault(transcript.chrom, {})
         info = genetoinfo[gene_id]
         # a transcript of the gene on another chromosome is left out of its bounds
-        if transcript.chrom == info[0]:
-            info[1], info[2] = min(info[1], transcript.start), max(info[2], transcript.end)
-            info[4].append(transcript.start if transcript.strand == '+' else transcript.end)
+        if transcript.chrom == info.chrom:
+            info.start, info.end = min(info.start, transcript.start), max(info.end, transcript.end)
+            info.tss.append(transcript.start if transcript.strand == '+' else transcript.end)
             if len(transcript.exons) > 0:
                 genetoexons.setdefault(gene_id, {})[transcript.transcript_id] = [(e.start, e.end)
                                                                                  for e in transcript.exons]
-    for gene_id, (chrom, start, end, strand, _) in genetoinfo.items():
-        chrom_to_gene_pos.setdefault(chrom, []).append((start, end, strand, gene_id))
+    for gene_id, info in genetoinfo.items():
+        chrom_to_gene_pos.setdefault(info.chrom, []).append((info.start, info.end, info.strand, gene_id))
     for chrom in chrom_to_gene_pos:
         chrom_to_gene_pos[chrom] = sorted(chrom_to_gene_pos[chrom])
     return genetoinfo, genetoexons, genetoname, chrom_to_gene_pos, juncs_to_gene
@@ -377,7 +377,7 @@ def gene_exons_and_junctions(genetoexons, genetoinfo, juncs_to_gene):
     gene_to_all_exons = {}
     for gene in genetoexons:
         allexons = set()
-        chrom = genetoinfo[gene][0]
+        chrom = genetoinfo[gene].chrom
         for t in genetoexons[gene]:
             exons = sorted(list(genetoexons[gene][t]))
             allexons.update(set(exons))
@@ -410,7 +410,7 @@ def read_annotation(gtf_data):
     gene_to_all_exons = gene_exons_and_junctions(genetoexons, genetoinfo, juncs_to_gene)
     intronLocs, intronToGenome = {}, {}
     for g in genetoexons:
-        strand = genetoinfo[g][3]
+        strand = genetoinfo[g].strand
         for t in genetoexons[g]:
             intronLocs[t], intronToGenome[t] = intron_locs(genetoexons[g][t], strand)
     gene_to_paralogs = paralog_groups_for_genes(
