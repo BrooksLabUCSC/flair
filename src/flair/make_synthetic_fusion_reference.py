@@ -4,7 +4,7 @@ from flair import FlairInputDataError
 from flair.io_utils import GenomeFasta
 from flair.isoform_data import get_reverse_complement
 from flair.gtf_io import gtf_data_parser, gtf_write_row, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
-from flair.pycbio.hgdata.bed import BedReader
+from flair.prelim_fusion_bed import prelim_fusion_loci
 from flair.pycbio.sys import fileOps
 
 # Makes a synthetic genome of fusion contigs, each the loci of a preliminary fusion
@@ -31,16 +31,13 @@ def read_breakpoints(chimbp):
     in order, gene -> its FusionGene over all its loci, and gene -> an empty
     transcript dict"""
     allBP, fgenes, transcripts = {}, {}, {}
-    # ['fusionName', 'geneName', 'orderInFusion', 'geneChr', 'breakpointCoord', 'outerEdgeCoord', 'readSupport']
-    for bed in BedReader(chimbp, numStdCols=6, fixScores=True):
-        chrom, name, strand = bed.chrom, bed.name, bed.strand
-        start, end = max(0, bed.chromStart), max(0, bed.chromEnd)
-        gene, fusion = name.split('__')
-        fusion = tuple(fusion.split('--'))
+    for locus in prelim_fusion_loci(chimbp):
+        gene, chrom, strand = locus.gene, locus.chrom, locus.strand
+        start, end = locus.start, locus.end
         if strand == '+':
-            allBP.setdefault(fusion, []).append((gene, chrom, start, end))
+            allBP.setdefault(locus.fusion, []).append((gene, chrom, start, end))
         else:
-            allBP.setdefault(fusion, []).append((gene, chrom, end, start))
+            allBP.setdefault(locus.fusion, []).append((gene, chrom, end, start))
         transcripts.setdefault(gene, {})
         if gene not in fgenes:
             fgenes[gene] = FusionGene(chrom, start, end, strand)

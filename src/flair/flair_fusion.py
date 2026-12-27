@@ -9,11 +9,12 @@ from flair import FlairInputDataError
 from flair.gtf_to_bed import gtf_data_to_bed
 from flair.convert_synthetic_to_genome_bed import convert_synthetic_isos, get_paralog_ref, paralog_groups_for_genes
 from flair.identify_prelim_fusions import GeneInfo, id_chimeras, scan_genome_alignment
+from flair.prelim_fusion_bed import PrelimFusionLocus, write_prelim_fusion_locus
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.annotation_data import AnnotsByChrom
 from flair.make_synthetic_fusion_reference import make_synthetic_reference
 from flair.read_processing import get_sequence_from_bed
-from flair.pycbio.hgdata.bed import Bed, BedReader
+from flair.pycbio.hgdata.bed import BedReader
 from flair.flair_bed import FlairBed
 from flair.bed_to_gtf import bed_to_gtf
 from flair.isoform_data import make_big_bed
@@ -433,23 +434,23 @@ def read_annotation(gtf_data):
                       intronLocs, intronToGenome, gene_to_paralogs)
 
 
-def write_prelim_fusions(combchim, bedfile):
-    """write the preliminary fusions' loci to bedfile, their reads the score, capped at 1000 as
-    a BED score is, and the last column, and return their reads"""
+def _write_fusion_loci(bedout, prelim):
+    "a preliminary fusion's loci, one row each, in fusion order"
+    genes = tuple(piece.gene for piece in prelim.pieces)
+    for piece in prelim.pieces:
+        strand = '+' if piece.pos5 < piece.pos3 else '-'
+        start, end = sorted((piece.pos5, piece.pos3))
+        write_prelim_fusion_locus(bedout, PrelimFusionLocus(piece.gene, genes, piece.chrom, start, end,
+                                                            strand, prelim.tss_dist, len(prelim.reads)))
+
+
+def write_prelim_fusions(prelim_fusions, bedfile):
+    "write the preliminary fusions' loci to bedfile and return their reads"
     fusionreads = set()
     with fileOps.AtomicFileOpen(bedfile) as bedout:
-        for f in combchim:
-            fusionreads.update(combchim[f]['reads'])
-            genes = f.split('__')
-            startdiststr = ','.join([str(x) for x in combchim[f]['disttostart']])
-            for g in genes:
-                piece = combchim[f][g]
-                strand = '+' if piece.pos5 < piece.pos3 else '-'
-                positions = sorted((piece.pos5, piece.pos3))
-                Bed(piece.chrom, positions[0], positions[1],
-                    name=g + '__' + '--'.join(genes), score=len(combchim[f]['reads']), strand=strand,
-                    # the reads again, as a BED score is capped at 1000
-                    extraCols=[startdiststr, str(len(combchim[f]['reads']))]).write(bedout)
+        for prelim in prelim_fusions.values():
+            fusionreads.update(prelim.reads)
+            _write_fusion_loci(bedout, prelim)
     return fusionreads
 
 

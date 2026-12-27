@@ -607,9 +607,20 @@ class LocusBounds(NamedTuple):
 
 class GenePiece(NamedTuple):
     "where a preliminary fusion's piece of one gene lies, its bounds in read direction"
+    gene: str
     chrom: str
     pos5: int
     pos3: int
+
+
+class PrelimFusion(NamedTuple):
+    """A called preliminary fusion: the reads supporting it, the distance from its 5'
+    end to the TSS of its 5' gene (-1 when no annotated start is upstream), the read
+    gaps at each junction, and its pieces in fusion order, one per gene."""
+    reads: set
+    tss_dist: int
+    read_gaps: list
+    pieces: tuple
 
 
 def locus_bounds(piece_ends):
@@ -675,7 +686,7 @@ def breakpoints_consistent(read_gaps):
 
 
 def call_fusion(fusion_genes, reads, read_to_pieces, genetoinfo, chroms, max_dist_to_tss):
-    "the fusion's reads, TSS distance, read gaps and loci, or None if it fails a check"
+    "the fusion as a PrelimFusion, or None if it fails a check"
     num_loci = len(fusion_genes)
     good_reads, read_gaps, piece_ends = fusion_read_positions(reads, read_to_pieces, num_loci)
     # the typical 5' end of the reads, for the TSS distance with the most upstream one.
@@ -689,10 +700,9 @@ def call_fusion(fusion_genes, reads, read_to_pieces, genetoinfo, chroms, max_dis
     passes, tss_dist = tss_check(genetoinfo[fusion_genes[0]], bounds[0], median5, max_dist_to_tss)
     if not passes or not breakpoints_consistent(read_gaps):
         return None
-    info = {'reads': set(good_reads), 'disttostart': [tss_dist], 'read_gaps': read_gaps}
-    for i in range(num_loci):
-        info[fusion_genes[i]] = GenePiece(chroms[i], bounds[i].pos5, bounds[i].pos3)
-    return info
+    pieces = tuple(GenePiece(fusion_genes[i], chroms[i], bounds[i].pos5, bounds[i].pos3)
+                   for i in range(num_loci))
+    return PrelimFusion(set(good_reads), tss_dist, read_gaps, pieces)
 
 
 def _num_genes(pieces):
@@ -737,8 +747,7 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
     different transcripts, so the pieces alone do not determine it.  Reads are grouped into
     fusions by reads_by_genes, and min_support and the filters apply to each fusion's
     reads from both alignments together.  annot is flair fusion's Annotation.
-    Returns the fusions' genes joined by __ -> their reads, TSS distance, read gaps and
-    loci (call_fusion)."""
+    Returns the fusions' genes joined by __ -> their PrelimFusion (call_fusion)."""
     sharing = exon_sharing_genes(annot.chrom_to_gene_pos, annot.gene_to_all_exons)
 
     # each read's pieces, from the alignment to transcripts, then the genome alignment
@@ -793,7 +802,7 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
                                 detail=f"{len(reads)} reads of {'__'.join(str(g) for g in genes)}, "
                                        f'below {min_support}')
     gene_to_partners = fusion_partners(supported, annot.gene_to_paralogs)
-    fusion_to_info = {}
+    prelim_fusions = {}
     called = 0
     # in gene order, not the order a set of gene tuples is iterated in: the rows of
     # the preliminary BED, the contigs of the synthetic genome and the transcript ids
@@ -803,10 +812,10 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
         chroms = [annot.genetoinfo[g].chrom if g in annot.genetoinfo else g.split(':')[0] for g in fusion_genes]
         if identify_fusion_problems(fusion_genes, gene_to_partners, max_partners, annot.genetoname,
                                     annot.gene_to_paralogs, chroms):
-            info = call_fusion(fusion_genes, genes_to_reads[fusion_genes], read_to_pieces, annot.genetoinfo,
-                               chroms, max_dist_to_tss)
-            if info is not None:
-                fusion_to_info[fusion_name] = info
+            prelim = call_fusion(fusion_genes, genes_to_reads[fusion_genes], read_to_pieces, annot.genetoinfo,
+                                 chroms, max_dist_to_tss)
+            if prelim is not None:
+                prelim_fusions[fusion_name] = prelim
                 called += len(genes_to_reads[fusion_genes])
             else:
                 usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.NO_FUSION_CALLED,
@@ -816,4 +825,4 @@ def id_chimeras(genome_bam, annot, min_support, usage, max_loci=10, max_dist_to_
             usage.discard_reads(read_usage.FUSION_GROUPING, read_usage.TOO_MANY_PARTNERS,
                                 genes_to_reads[fusion_genes], detail=f'of {fusion_name}')
     usage.left(read_usage.FUSION_GROUPING, called)
-    return fusion_to_info
+    return prelim_fusions

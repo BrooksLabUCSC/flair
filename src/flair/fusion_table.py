@@ -5,9 +5,10 @@ final reads.
 """
 from collections import defaultdict
 from typing import NamedTuple
+from flair.flair_bed import FlairBedReader
 from flair.output_compress import compressed_path, open_output
+from flair.prelim_fusion_bed import prelim_fusion_loci
 from flair.read_map_tsv import ReadMapReader
-from flair.pycbio.sys import fileOps
 
 FUSION_TABLE_COLUMNS = ('fusion', 'gene_ids', 'prelim_reads', 'final_reads', 'isoforms',
                         'top_breakpoint', 'top_breakpoint_reads', 'top_isoform', 'top_isoform_reads')
@@ -15,21 +16,12 @@ FUSION_TABLE_COLUMNS = ('fusion', 'gene_ids', 'prelim_reads', 'final_reads', 'is
 
 def prelim_read_counts(prelim_bed):
     "fusion (its synthetic contig name) -> its reads in the preliminary fusions"
-    counts = {}
-    for line in fileOps.iterLines(prelim_bed):
-        f = line.split('\t')
-        # the reads are the last column, as the score is capped at 1000
-        counts[f[3].split('__', 1)[1]] = int(f[-1])
-    return counts
+    return {locus.fusion_name: locus.reads for locus in prelim_fusion_loci(prelim_bed)}
 
 
 def isoform_contigs(synthetic_isoforms_bed):
     "isoform -> the synthetic fusion contig it is on"
-    contigs = {}
-    for line in fileOps.iterLines(synthetic_isoforms_bed):
-        f = line.split('\t')
-        contigs[f[3]] = f[0]
-    return contigs
+    return {bed.name: bed.chrom for bed in FlairBedReader(synthetic_isoforms_bed)}
 
 
 def isoform_read_counts(read_map):
@@ -50,9 +42,9 @@ class FusionPiece(NamedTuple):
 def isoform_pieces(fusion_isoforms_bed):
     "isoform -> its FusionPieces"
     pieces = defaultdict(list)
-    for line in fileOps.iterLines(fusion_isoforms_bed):
-        f = line.split('\t')
-        pieces[f[3]].append(FusionPiece(int(f[20]), f[0], int(f[1]), int(f[2]), f[5]))
+    for bed in FlairBedReader(fusion_isoforms_bed):
+        pieces[bed.name].append(FusionPiece(bed.pos_in_fusion, bed.chrom, bed.chromStart,
+                                            bed.chromEnd, bed.strand))
     return pieces
 
 
