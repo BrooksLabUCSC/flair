@@ -120,24 +120,29 @@ def getGenomicPreciseLoc(tname, bpCoord, genedir, intronLocs, intronToGenome):
     return genomepos
 
 
+# CIGAR operations, as pysam gives each of them as (operation, length)
+CIGAR_ALIGNED = {pysam.CMATCH, pysam.CEQUAL, pysam.CDIFF}
+CIGAR_CONSUMES_REFERENCE = CIGAR_ALIGNED | {pysam.CDEL}
+
+
 def get_exon_intron_blocks(read):
     align_start = read.reference_start
     align_end = read.reference_end
     ref_pos = align_start
     intron_blocks = []
     has_match = False
-    for block in read.cigartuples:
-        if block[0] == 3:  # intron
+    for operation, length in read.cigartuples:
+        if operation == pysam.CREF_SKIP:  # intron
             if has_match:
-                intron_blocks.append([ref_pos, ref_pos + block[1]])
+                intron_blocks.append([ref_pos, ref_pos + length])
             # this fixes weird bug if there's an intron, then an insertion, then another intron???
             elif len(intron_blocks) > 0:
-                intron_blocks[-1][1] += block[1]
+                intron_blocks[-1][1] += length
             has_match = False
-            ref_pos += block[1]
-        elif block[0] in {0, 7, 8, 2}:  # consumes reference
-            ref_pos += block[1]
-            if block[0] in {0, 7, 8}:
+            ref_pos += length
+        elif operation in CIGAR_CONSUMES_REFERENCE:
+            ref_pos += length
+            if operation in CIGAR_ALIGNED:
                 has_match = True
     intron_blocks = [tuple(x) for x in intron_blocks]
     if len(intron_blocks) == 0:
@@ -556,11 +561,17 @@ def fusion_partners(fusions, gene_to_paralogs):
     return gene_to_partners
 
 
+class LocusEnds(NamedTuple):
+    "the genome positions where the reads' pieces of one locus start and end"
+    starts: list
+    ends: list
+
+
 def fusion_read_positions(reads, read_to_pieces, num_loci):
     """of reads with a piece per locus: the reads, the read gaps between consecutive pieces
-    per junction, and per locus the reads' positions at the pieces' 5' and 3' ends"""
+    per junction, and each locus's LocusEnds"""
     read_gaps = [[] for x in range(num_loci - 1)]
-    piece_ends = [[[], []] for x in range(num_loci)]
+    piece_ends = [LocusEnds([], []) for x in range(num_loci)]
     good_reads = []
     for read in reads:
         if len(read_to_pieces[read]) == num_loci:
@@ -570,8 +581,8 @@ def fusion_read_positions(reads, read_to_pieces, num_loci):
                 # positive where the pieces overlap in the read, negative where bases between them are unaligned
                 read_gaps[i].append(pieces[i].end.qpos - pieces[i + 1].start.qpos)
             for i in range(num_loci):
-                piece_ends[i][0].append(pieces[i].start.refpos)
-                piece_ends[i][1].append(pieces[i].end.refpos)
+                piece_ends[i].starts.append(pieces[i].start.refpos)
+                piece_ends[i].ends.append(pieces[i].end.refpos)
     return good_reads, read_gaps, piece_ends
 
 
@@ -626,10 +637,10 @@ class PrelimFusion(NamedTuple):
 def locus_bounds(piece_ends):
     "per locus, its padded outer 5' and 3' bounds in the direction of its reads"
     bounds = []
-    for starts, ends in piece_ends:
-        strand = '+' if median(ends) > median(starts) else '-'
-        bounds.append(LocusBounds(outer_bound(starts, strand == '+'),
-                                  outer_bound(ends, strand == '-')))
+    for locus in piece_ends:
+        strand = '+' if median(locus.ends) > median(locus.starts) else '-'
+        bounds.append(LocusBounds(outer_bound(locus.starts, strand == '+'),
+                                  outer_bound(locus.ends, strand == '-')))
     return bounds
 
 
@@ -693,7 +704,7 @@ def call_fusion(fusion_genes, reads, read_to_pieces, genetoinfo, chroms, max_dis
     # A few reads starting further upstream than the rest set that one: in MCF7,
     # ESR1--CCDC170's reads mostly start at an annotated ESR1 TSS, but 3 start 14 kb
     # upstream, 19 kb from the nearest annotated start upstream of them
-    median5 = median(piece_ends[0][0])
+    median5 = median(piece_ends[0].starts)
     bounds = locus_bounds(piece_ends)
     if fusion_genes[0] not in genetoinfo:
         return None

@@ -10,8 +10,20 @@ from flair.output_compress import compressed_path, open_output
 from flair.prelim_fusion_bed import prelim_fusion_loci
 from flair.read_map_tsv import ReadMapReader
 
-FUSION_TABLE_COLUMNS = ('fusion', 'gene_ids', 'prelim_reads', 'final_reads', 'isoforms',
-                        'top_breakpoint', 'top_breakpoint_reads', 'top_isoform', 'top_isoform_reads')
+class FusionRow(NamedTuple):
+    "one fusion's row of the fusion table, the field names its column names"
+    fusion: str
+    gene_ids: str
+    prelim_reads: int
+    final_reads: int
+    isoforms: int
+    top_breakpoint: str
+    top_breakpoint_reads: int
+    top_isoform: str
+    top_isoform_reads: int
+
+
+FUSION_TABLE_COLUMNS = FusionRow._fields
 
 
 def prelim_read_counts(prelim_bed):
@@ -71,9 +83,10 @@ def fusion_row(genes, isos, prelim_reads, iso_contig, iso_reads, iso_pieces, gen
     top_iso = min(isos, key=lambda iso: (-iso_reads[iso], iso))
     top_bp = min(bp_reads, key=lambda bp: (-bp_reads[bp], bp))
     contigs = {iso_contig[iso] for iso in isos}
-    return ['--'.join(genetoname.get(g, g) for g in genes), '--'.join(genes),
-            sum(prelim_reads.get(contig, 0) for contig in contigs),
-            sum(iso_reads[iso] for iso in isos), len(isos), top_bp, bp_reads[top_bp], top_iso, iso_reads[top_iso]]
+    return FusionRow('--'.join(genetoname.get(g, g) for g in genes), '--'.join(genes),
+                     sum(prelim_reads.get(contig, 0) for contig in contigs),
+                     sum(iso_reads[iso] for iso in isos), len(isos), top_bp, bp_reads[top_bp],
+                     top_iso, iso_reads[top_iso])
 
 
 def fusion_rows(prelim_reads, iso_contig, iso_genes, iso_reads, iso_pieces, genetoname):
@@ -83,7 +96,7 @@ def fusion_rows(prelim_reads, iso_contig, iso_genes, iso_reads, iso_pieces, gene
         by_genes[iso_genes[iso]].append(iso)
     rows = [fusion_row(genes, isos, prelim_reads, iso_contig, iso_reads, iso_pieces, genetoname)
             for genes, isos in by_genes.items()]
-    return sorted(rows, key=lambda row: (-row[3], row[0]))
+    return sorted(rows, key=lambda row: (-row.final_reads, row.fusion))
 
 
 def _write_rows(out, rows):

@@ -3,7 +3,7 @@ OUTPUT.fusions.tsv: per final fusion, its preliminary and final reads, isoforms,
 supported breakpoint and isoform, most final reads first.
 """
 from flair.fusion_table import (piece_junction, isoform_breakpoints, fusion_rows, write_table,
-                                FUSION_TABLE_COLUMNS, FusionPiece)
+                                FUSION_TABLE_COLUMNS, FusionPiece, FusionRow)
 
 # pieces are (position in fusion, chrom, start, end, strand) in 0-based half-open coordinates
 ERGIC3 = FusionPiece(0, 'chr20', 35542078, 35548865, '+')
@@ -41,9 +41,9 @@ def test_rows_top_isoform_and_breakpoint_and_order():
     iso_genes = {iso: tuple(contig.split('--')) for iso, contig in iso_contig.items()}
     rows = fusion_rows(prelim, iso_contig, iso_genes, iso_reads, iso_pieces, names)
     assert rows == [
-        ['ERGIC3--KRAS', 'G1--G2', 32, 28, 2, 'chr20:35548865(+)--chr12:25227412(-)', 28, 'iso1', 17],
+        FusionRow('ERGIC3--KRAS', 'G1--G2', 32, 28, 2, 'chr20:35548865(+)--chr12:25227412(-)', 28, 'iso1', 17),
         # iso4 and iso5 share a breakpoint with 6 reads, more than iso3's 5
-        ['GENE3--chr2:800-900', 'G3--chr2:800-900', 12, 11, 3, 'chr1:500(+)--chr2:851(+)', 6, 'iso3', 5]]
+        FusionRow('GENE3--chr2:800-900', 'G3--chr2:800-900', 12, 11, 3, 'chr1:500(+)--chr2:851(+)', 6, 'iso3', 5)]
 
 
 def test_empty_table_has_the_header(tmp_path):
@@ -59,4 +59,4 @@ def test_rows_are_by_final_genes_with_their_contigs_prelim_reads():
     iso_genes = {'iso1': ('G1', 'G2'), 'iso2': ('G1', 'G2')}
     rows = fusion_rows({'G1--G2': 20, 'G1b--G2': 10}, iso_contig, iso_genes, {'iso1': 17, 'iso2': 11}, iso_pieces,
                        {'G1': 'ERGIC3', 'G2': 'KRAS'})
-    assert [row[:5] for row in rows] == [['ERGIC3--KRAS', 'G1--G2', 30, 28, 2]]
+    assert [row[:5] for row in rows] == [('ERGIC3--KRAS', 'G1--G2', 30, 28, 2)]
