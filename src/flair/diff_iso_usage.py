@@ -97,14 +97,22 @@ def _usage_row(sps, gene, iso, iso_counts, gene_total, min_expression):
         return ([gene, iso, sps.fisher_exact([iso_counts, other_counts]).pvalue]
                 + list(iso_counts) + list(other_counts) + iso_psi(iso_counts, other_counts))
 
+
+# the p-value column of a usage row, and where add_adjusted_pvalues puts the
+# adjusted one, directly after it
+PVALUE_COLUMN = 2
+ADJUSTED_PVALUE_COLUMN = 3
+
+
 def add_adjusted_pvalues(rows):
     """put after each row's p-value its Benjamini-Hochberg adjusted one, over the
     rows tested, empty for a row of none"""
     import scipy.stats as sps
-    tested = [i for i, row in enumerate(rows) if row[2] != '']
-    adjusted = dict(zip(tested, map(float, sps.false_discovery_control([rows[i][2] for i in tested])))) if tested else {}
+    tested = [i for i, row in enumerate(rows) if row[PVALUE_COLUMN] != '']
+    adjusted = (dict(zip(tested, map(float, sps.false_discovery_control(
+        [rows[i][PVALUE_COLUMN] for i in tested])))) if tested else {})
     for i, row in enumerate(rows):
-        row.insert(3, adjusted.get(i, ''))
+        row.insert(ADJUSTED_PVALUE_COLUMN, adjusted.get(i, ''))
     return rows
 
 def diff_iso_usage(counts_matrix_tsv, colname1, colname2, outfilename,

@@ -15,6 +15,7 @@ import logging
 import shutil
 import subprocess
 import tempfile
+from typing import NamedTuple
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from flair.io_utils import run_program
@@ -208,24 +209,40 @@ def check_bam_indexed(bam_file):
                                   f"of {bam_file}; index it with 'samtools index', or drop the option")
 
 
+class ExonSpan(NamedTuple):
+    "where one GTF exon line is, and which transcript it belongs to"
+    chrom: str
+    start: int
+    end: int
+    transcript_id: str
+
+
+class TranscriptSpan(NamedTuple):
+    "the span of all of a transcript's exons, its start zero-based"
+    chrom: str
+    start: int
+    end: int
+
+
 def _exon_span_fields(line):
     """The chrom, zero-based start, end and transcript id of a GTF exon line, or
     None for a line that is not an exon or has no transcript_id."""
-    fields = line.split('\t', 8)
-    if (len(fields) < 9) or (fields[2] != 'exon'):
+    fields = line.split('\t', gtf_io.GTF_ATTRS_COLUMN)
+    if (len(fields) < gtf_io.GTF_COLUMN_COUNT) or (fields[gtf_io.GTF_FEATURE_COLUMN] != 'exon'):
         return None
-    transcript_id = gtf_io.find_attr_value(fields[8], 'transcript_id')
+    transcript_id = gtf_io.find_attr_value(fields[gtf_io.GTF_ATTRS_COLUMN], 'transcript_id')
     if transcript_id is None:
         return None
-    return fields[0], int(fields[3]) - 1, int(fields[4]), transcript_id
+    return ExonSpan(fields[gtf_io.GTF_CHROM_COLUMN], int(fields[gtf_io.GTF_START_COLUMN]) - 1,
+                    int(fields[gtf_io.GTF_END_COLUMN]), transcript_id)
 
 def _extend_span(spans, chrom, start, end, transcript_id):
     span = spans.get(transcript_id)
     if span is None:
-        spans[transcript_id] = [chrom, start, end]
+        spans[transcript_id] = TranscriptSpan(chrom, start, end)
     else:
-        span[1] = min(span[1], start)
-        span[2] = max(span[2], end)
+        spans[transcript_id] = TranscriptSpan(span.chrom, min(span.start, start),
+                                              max(span.end, end))
 
 @functools.lru_cache(maxsize=None)
 def gtf_spans(gtf_file):
@@ -233,7 +250,7 @@ def gtf_spans(gtf_file):
     span is needed, and converting to BED12 with gtf_to_bed parses the whole GTF into
     records, which took longer than everything else here combined.  Kept, as
     --region_bed converts the inputs more than once"""
-    spans = {}  # transcript_id -> [chrom, start, end], start zero-based
+    spans = {}  # transcript_id -> TranscriptSpan
     with fileOps.opengz(gtf_file) as fh:
         for line in fh:
             exon = _exon_span_fields(line)

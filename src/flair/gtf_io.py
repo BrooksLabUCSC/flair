@@ -12,6 +12,12 @@ from flair.pycbio.sys import fileOps
 from flair import FlairInputDataError, SeqRange
 from flair.interval_index import IntervalIndex
 
+# the nine columns of a GTF line, in order
+(GTF_CHROM_COLUMN, GTF_SOURCE_COLUMN, GTF_FEATURE_COLUMN, GTF_START_COLUMN,
+ GTF_END_COLUMN, GTF_SCORE_COLUMN, GTF_STRAND_COLUMN, GTF_FRAME_COLUMN,
+ GTF_ATTRS_COLUMN) = range(9)
+GTF_COLUMN_COUNT = 9
+
 StrNone = Optional[str]
 StrSetNone = Optional[set[str]]
 Attrs = dict[str, str]
@@ -502,7 +508,7 @@ def _parse_gtf_line(line: str, include_features: StrSetNone, attrs_parser) -> Gt
     # GENCODE, CDS, UTR, and codon lines are over 40% of the file
     if include_features is not None:
         parts = line.split('\t', 3)
-        if len(parts) == 4 and parts[2] not in include_features:
+        if len(parts) == 4 and parts[GTF_FEATURE_COLUMN] not in include_features:
             return None
     # skip empty and comments
     line = line.rstrip()
@@ -510,26 +516,27 @@ def _parse_gtf_line(line: str, include_features: StrSetNone, attrs_parser) -> Gt
         return None
 
     fields = line.split('\t')
-    if len(fields) != 9:
+    if len(fields) != GTF_COLUMN_COUNT:
         raise GtfParseError(f"expected 9 tab-separated fields, got {len(fields)}; the file is not GTF, "
                             "or its fields are separated by spaces")
-    if (include_features is not None) and (fields[2] not in include_features):
+    feature = fields[GTF_FEATURE_COLUMN]
+    if (include_features is not None) and (feature not in include_features):
         return None
 
-    start, end = _parse_coordinates(fields[3], fields[4])
-    attrs = attrs_parser(fields[8], fields[2])
+    start, end = _parse_coordinates(fields[GTF_START_COLUMN], fields[GTF_END_COLUMN])
+    attrs = attrs_parser(fields[GTF_ATTRS_COLUMN], feature)
     _check_id_whitespace(attrs)
-    _check_transcript_id(attrs, fields[2])
+    _check_transcript_id(attrs, feature)
 
-    cls = _gtf_record_class(fields[2])
-    return cls(chrom=fields[0],
-               source=fields[1],
-               feature=fields[2],
+    cls = _gtf_record_class(feature)
+    return cls(chrom=fields[GTF_CHROM_COLUMN],
+               source=fields[GTF_SOURCE_COLUMN],
+               feature=feature,
                start=start,
                end=end,
-               score=_parse_score(fields[5]),
-               strand=_parse_strand(fields[6]),
-               frame=_parse_frame(fields[7]),
+               score=_parse_score(fields[GTF_SCORE_COLUMN]),
+               strand=_parse_strand(fields[GTF_STRAND_COLUMN]),
+               frame=_parse_frame(fields[GTF_FRAME_COLUMN]),
                attrs=attrs)
 
 def escape_attr_value(value: str) -> str:

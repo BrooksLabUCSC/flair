@@ -14,7 +14,7 @@ from flair.cli_retired import RetiredCheckParser
 from flair.io_utils import run_program
 from flair.run_logging import child_log_level_opt, configure_logging
 import pysam
-from flair import FlairError, FlairInputDataError
+from flair import FlairError, FlairInputDataError, SeqRange
 from flair.isoform_data import cigar_clipping, EndPair
 from flair import read_usage
 from flair.read_discards_tsv import ReadDiscardsWriter
@@ -221,7 +221,7 @@ def read_isoforms_bed(*, isoforms, fusion_breakpoints=None, unique_bound=None, t
         blocksizes = [len(blk) for blk in bed.blocks]
         # the exons of a transcript are in its own 5' to 3' order
         info.transcript_to_exons[name] = blocksizes if bed.strand == '+' else blocksizes[::-1]
-        info.transcript_to_genomic_ends[name] = (bed.chromStart, bed.chromEnd, bed.strand)
+        info.transcript_to_genomic_ends[name] = SeqRange(name, bed.chromStart, bed.chromEnd, bed.strand)
         if fusion_breakpoints:
             positions = _breakpoint_positions(chrtobp, bed.chrom, name, fusion_breakpoints)
             info.transcript_to_bp_ss_index[name] = _breakpoint_ss_indexes(bed, positions)
@@ -794,7 +794,7 @@ def get_best_transcript(tinfo, info, genomicclipping,
         terminal_exon_info = exoninfo if allow_UTR_indels else None
         indel_detected, coverage, query_clipping, blockstarts, blocksizes, tendpos = process_cigar(
             matchvals, thist.cigar, thist.startpos, terminal_exon_info, info.transcript_to_seq.get(thist.name))
-        gtstrand = info.transcript_to_genomic_ends[tname][2]
+        gtstrand = info.transcript_to_genomic_ends[tname].strand
 
         # correcting clipping values to subtract out genomic clipping
         if gtstrand == '-':

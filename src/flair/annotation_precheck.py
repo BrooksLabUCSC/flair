@@ -20,6 +20,7 @@ transcript alignment would find.
 from bisect import bisect_left
 import pysam
 from flair.count_sam_transcripts import SPLICE_SITE_FLANK
+from typing import NamedTuple
 from flair.isoform_data import Junc
 from flair.read_processing import fetch_reads
 
@@ -64,6 +65,14 @@ class AnnotJunctionIndex:
         return self._near(self._intron_ends, start, dist) or self._near(self._intron_starts, end, dist)
 
 
+class AlignBlock(NamedTuple):
+    "one CIGAR operation, placed on the reference and on the query"
+    op: int
+    ref_start: int
+    ref_end: int
+    query_start: int
+
+
 def _alignment_blocks(read):
     """CIGAR operations as (op, reference start, reference end, query start), with
     an insertion at the reference position it precedes"""
@@ -71,14 +80,14 @@ def _alignment_blocks(read):
     rpos, qpos = read.reference_start, 0
     for op, length in read.cigartuples:
         if op in _REF_AND_QUERY:
-            blocks.append((op, rpos, rpos + length, qpos))
+            blocks.append(AlignBlock(op, rpos, rpos + length, qpos))
             rpos += length
             qpos += length
         elif op in (pysam.CDEL, pysam.CREF_SKIP):
-            blocks.append((op, rpos, rpos + length, qpos))
+            blocks.append(AlignBlock(op, rpos, rpos + length, qpos))
             rpos += length
         elif op == pysam.CINS:
-            blocks.append((op, rpos, rpos, qpos))
+            blocks.append(AlignBlock(op, rpos, rpos, qpos))
             qpos += length
         elif op == pysam.CSOFT_CLIP:
             qpos += length
@@ -87,7 +96,8 @@ def _alignment_blocks(read):
 
 def read_introns(read):
     "the read's introns, from the reference skips in its CIGAR"
-    return tuple((b[1], b[2]) for b in _alignment_blocks(read) if b[0] == pysam.CREF_SKIP)
+    return tuple(Junc(b.ref_start, b.ref_end) for b in _alignment_blocks(read)
+                 if b.op == pysam.CREF_SKIP)
 
 
 def splice_sites_cleanly_aligned(read, introns, genome,

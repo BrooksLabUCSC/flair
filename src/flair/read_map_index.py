@@ -17,6 +17,8 @@ from flair import FlairInputDataError
 from flair.read_map_tsv import COLUMNS, FORMER_ID_COLUMN, check_read_map_columns
 
 _GZIP_MAGIC = b'\x1f\x8b'
+_GZIP_FLAGS_OFFSET = 3  # the FLG byte of a gzip header
+_GZIP_FEXTRA = 0x04
 _HEADER = '\t'.join(COLUMNS)
 
 
@@ -25,7 +27,8 @@ def is_bgzip(path):
     subfield BC"""
     with open(path, 'rb') as fh:
         head = fh.read(18)
-    return len(head) == 18 and head[:2] == _GZIP_MAGIC and head[3] & 4 and head[12:14] == b'BC'
+    return (len(head) == 18 and head[:2] == _GZIP_MAGIC
+            and head[_GZIP_FLAGS_OFFSET] & _GZIP_FEXTRA and head[12:14] == b'BC')
 
 
 def is_gzip(path):

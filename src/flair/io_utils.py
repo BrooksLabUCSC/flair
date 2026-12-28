@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
+from typing import NamedTuple
 import pipettor
 import pysam
 from flair import FlairError, FlairInputDataError, FlairToolError
@@ -115,6 +116,7 @@ def read_manifest_rows(path, field_counts, line_format, file_fields, *, named='s
 
 # a bgzip file is gzip with an extra field whose two id bytes are BC
 GZIP_MAGIC = b'\x1f\x8b'
+GZIP_FLAGS_OFFSET = 3  # the FLG byte of a gzip header
 GZIP_FEXTRA = 0x04
 BGZF_EXTRA_ID = b'BC'
 
@@ -123,7 +125,7 @@ def is_bgzip(fasta):
     with open(fasta, 'rb') as fh:
         header = fh.read(14)
     return ((len(header) == 14) and (header[:2] == GZIP_MAGIC)
-            and bool(header[3] & GZIP_FEXTRA) and (header[12:14] == BGZF_EXTRA_ID))
+            and bool(header[GZIP_FLAGS_OFFSET] & GZIP_FEXTRA) and (header[12:14] == BGZF_EXTRA_ID))
 
 def check_genome_fasta(genome):
     """Check a genome FASTA before a run starts, rather than after the setup that
@@ -304,8 +306,15 @@ def vcf_contig_order(header):
     return {line.id: num for num, line in enumerate(header.get_lines('contig'))}
 
 
+class VcfSortKey(NamedTuple):
+    "a VCF record's position, ordered by the contig order the header declares"
+    contig_order: int
+    chrom: str
+    pos: int
+
+
 def _vcf_sort_key(order, record):
-    return (order.get(record.CHROM, len(order)), record.CHROM, record.POS)
+    return VcfSortKey(order.get(record.CHROM, len(order)), record.CHROM, record.POS)
 
 
 def write_vcf(path, header, records):
@@ -337,7 +346,8 @@ def _write_vcf_records(writer, order, records, out_path):
     for record in records:
         key = _vcf_sort_key(order, record)
         if (previous is not None) and (key < previous):
-            raise FlairError(f"{out_path}: {record.CHROM}:{record.POS} comes after {previous[1]}:{previous[2]}, "
+            raise FlairError(f"{out_path}: {record.CHROM}:{record.POS} comes after "
+                             f"{previous.chrom}:{previous.pos}, "
                              "so the records are not in the order the VCF header declares the contigs; "
                              "sort them before calling write_vcf, and give it regions that do not overlap")
         writer.write_record(record)

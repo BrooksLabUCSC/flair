@@ -29,14 +29,14 @@ def build_transcript(genome, iso, variants):
     the CDS ends.  The exon sizes, 5' to 3', include the variants' indels, for the
     premature stop rule.  A variant isn't applied if it isn't wholly in one exon,
     overlaps another, or has a ref allele that does not match the genome."""
-    exons = sorted((b.start, b.end) for b in iso.blocks)
+    exons = sorted(PosRange(b.start, b.end) for b in iso.blocks)
     pieces = [[(base, s + k) for k, base in enumerate(genome.fetch(iso.chrom, s, e).upper())] for s, e in exons]
     skipped, taken = [], []
     for key in sorted(variants, key=lambda k: -k.pos):  # from the right, so earlier positions don't shift
         _, pos, ref, alt = key
         i = exon_index(exons, pos, ref)
-        offset = None if i is None else pos - 1 - exons[i][0]
-        if i is None or any(t[1] < pos + len(ref) and pos < t[1] + len(t[2]) for t in taken):
+        offset = None if i is None else pos - 1 - exons[i].start
+        if i is None or any(t.pos < pos + len(ref) and pos < t.pos + len(t.ref) for t in taken):
             skipped.append(key)
         elif ''.join(b for b, _ in pieces[i][offset:offset + len(ref)]) != ref.upper():
             skipped.append(key)

@@ -340,8 +340,9 @@ def name_nongenic_loci(converted):
 
 def _synth_loci(synthchrtoinfo, chrom):
     "the loci of a synthetic fusion contig, as its name records them"
-    return [SynthLocus(y[0], y[1], int(y[2]), int(y[3]))
-            for y in (x.split('..') for x in synthchrtoinfo[chrom].split('--'))]
+    return [SynthLocus(chrom_name, strand, int(start), int(end))
+            for chrom_name, strand, start, end
+            in (x.split('..') for x in synthchrtoinfo[chrom].split('--'))]
 
 
 def _isoform_pieces(bed, synthinfo, locusbounds, min_dist, annots_by_chrom):

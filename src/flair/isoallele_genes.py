@@ -66,6 +66,13 @@ def site_class(iso, key):
     return GUARANTEED if end <= blocks[-1].start + SPLICE_SITE_FLANK else TERMINAL
 
 
+class SampleCoverage(NamedTuple):
+    "one sample's reads over the gene: spliced, spliced and assigned, and assigned"
+    spliced: int
+    assigned_spliced: int
+    assigned: int
+
+
 class ProteinEntry(NamedTuple):
     "one protein, with the names of the isoform alleles that encode it"
     aaseq: str
@@ -140,7 +147,7 @@ def _scan_sample(ctx, sample, region, isoforms, candidates, hets, depth_sites):
             seen.add(name)
             reads[name] = ReadInfo(iso, haplotype(read), phase_set(read),
                                    {k: alleles.allele(k) for k in sites_of[iso]})
-    coverage = (spliced, assigned_spliced, len(assigned))
+    coverage = SampleCoverage(spliced, assigned_spliced, len(assigned))
     return reads, depth, coverage, len(set(assigned) - seen)
 
 
@@ -307,7 +314,7 @@ def _count_read_usage(out, coverage, missing, reads_by_sample):
     contain (read_usage)"""
     for sample, reads in reads_by_sample.items():
         usage = out.usages.setdefault(sample, ReadUsage(sample=sample))
-        usage.entered(read_usage.ALLELE_GROUPING, coverage[sample][2])
+        usage.entered(read_usage.ALLELE_GROUPING, coverage[sample].assigned)
         usage.count(read_usage.ALLELE_GROUPING, read_usage.NOT_IN_THE_BAM, missing[sample])
         usage.left(read_usage.ALLELE_GROUPING, len(reads))
 

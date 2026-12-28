@@ -6,6 +6,10 @@ from flair.pycbio import PycbioDataError
 from flair.pycbio.hgdata.bed import Bed, BedException, BedReader, defaultIfNone
 from flair.pycbio.hgdata.autoSql import strArraySplitNone, strArrayJoin
 
+# the standard BED columns, which the flair columns follow
+STD_BED_COLUMNS = 12
+
+
 def parse_str_or_none(s):
     return None if len(s) == 0 else s
 
@@ -40,7 +44,7 @@ class FlairBed(Bed):
                  fused_genes=(), pos_in_fusion=None, samples=(), aaseq_id=None, source_isoform=None, allele_group=None):
         super().__init__(chrom=chrom, chromStart=chromStart, chromEnd=chromEnd,
                          name=name, score=score, strand=strand, thickStart=thickStart, thickEnd=thickEnd,
-                         itemRgb=itemRgb, blocks=blocks, numStdCols=12)
+                         itemRgb=itemRgb, blocks=blocks, numStdCols=STD_BED_COLUMNS)
         self.gene_id = gene_id
         self.ref_transcript_id = ref_transcript_id
         self.ref_gene_mappings = [] if ref_gene_mappings is None else list(ref_gene_mappings)
@@ -106,29 +110,34 @@ class FlairBed(Bed):
 
     @classmethod
     def _parse(cls, row, fixScores=None, rawScores=False):
-        base = Bed.parse(row[:12], numStdCols=12, fixScores=fixScores, rawScores=rawScores)
+        base = Bed.parse(row[:STD_BED_COLUMNS], numStdCols=STD_BED_COLUMNS,
+                         fixScores=fixScores, rawScores=rawScores)
         bed = cls(base.chrom, base.chromStart, base.chromEnd,
                   name=base.name, score=base.score, strand=base.strand,
                   thickStart=base.thickStart, thickEnd=base.thickEnd,
                   itemRgb=base.itemRgb, blocks=base.blocks)
-        bed.gene_id = parse_str_or_none(row[12])
-        bed.ref_transcript_id = parse_str_or_none(row[13])
-        bed.ref_gene_mappings = tuple(strArraySplitNone(row[14]))
-        bed.read_support = int(row[15]) if row[15] != '' else None
-        bed.frac_support = float(row[16]) if row[16] != '' else None
-        bed.productivity = parse_str_or_none(row[17])
-        bed.transcript_class = row[18]
-        bed.fused_genes = tuple(strArraySplitNone(row[19]))
-        bed.pos_in_fusion = int(row[20]) if row[20] != '' else None
-        bed.samples = tuple(strArraySplitNone(row[21]))
-        bed.source_isoform = parse_str_or_none(row[22])
-        bed.allele_group = parse_str_or_none(row[23])
-        bed.aaseq_id = parse_str_or_none(row[24])
+        # unpacked in __slots__ order, which is the order toRow writes them
+        (gene_id, ref_transcript_id, ref_gene_mappings, read_support, frac_support,
+         productivity, transcript_class, fused_genes, pos_in_fusion, samples,
+         source_isoform, allele_group, aaseq_id) = row[STD_BED_COLUMNS:]
+        bed.gene_id = parse_str_or_none(gene_id)
+        bed.ref_transcript_id = parse_str_or_none(ref_transcript_id)
+        bed.ref_gene_mappings = tuple(strArraySplitNone(ref_gene_mappings))
+        bed.read_support = int(read_support) if read_support != '' else None
+        bed.frac_support = float(frac_support) if frac_support != '' else None
+        bed.productivity = parse_str_or_none(productivity)
+        bed.transcript_class = transcript_class
+        bed.fused_genes = tuple(strArraySplitNone(fused_genes))
+        bed.pos_in_fusion = int(pos_in_fusion) if pos_in_fusion != '' else None
+        bed.samples = tuple(strArraySplitNone(samples))
+        bed.source_isoform = parse_str_or_none(source_isoform)
+        bed.allele_group = parse_str_or_none(allele_group)
+        bed.aaseq_id = parse_str_or_none(aaseq_id)
         return bed
 
     @classmethod
     def parse(cls, row, numStdCols=None, fixScores=None, rawScores=False):  # numStdCols is only here for compatibility with BedReader
-        needed_cols = 12 + len(cls.__slots__)
+        needed_cols = STD_BED_COLUMNS + len(cls.__slots__)
         if len(row) != needed_cols:
             raise BedException(f"a flair BED row has {needed_cols} columns, found {len(row)}: {row}")
         try:

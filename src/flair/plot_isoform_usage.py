@@ -190,6 +190,12 @@ def plot_blocks(data, panel, upper, lower, strand, height=.5, l=0.8):
             _plot_isoform(panel, iso, row * 2, upper, lower, strand, height, l)
 
 
+# a proportions row is [name] + one count per sample + [total]; a row to plot has
+# its colour appended, which puts its total second from the end
+PROPORTIONS_ROW_TOTAL = -1
+PLOT_ROW_TOTAL = -2
+
+
 def _add_counts_row(row, gray_bar, totals, proportions, sample_ids, min_reads):
     """One counts-matrix row: an isoform below min_reads in every sample goes into the
     gray minor-isoform bar, the rest get their own bar."""
@@ -198,7 +204,7 @@ def _add_counts_row(row, gray_bar, totals, proportions, sample_ids, min_reads):
         for i in range(len(sample_ids)):
             gray_bar[0][i + 1] += counts[i]   # add to gray bar bc expression is too low
             totals[i] += counts[i]
-        gray_bar[0][-2] += sum(counts)
+        gray_bar[0][PLOT_ROW_TOTAL] += sum(counts)
     else:
         # a kept isoform's counts reach totals in the colour loop below
         proportions += [[row.isoform_id] + counts + [sum(counts)]]
@@ -232,14 +238,14 @@ def _color_proportions(proportions, gray_bar, totals, sample_ids, color_palette)
     to plot and the isoform -> color of the ones plotted separately"""
     keepiso = {}  # isoforms that they have a sufficient proportion of reads mapping to them
     colored = []
-    for p in sorted(proportions, key=lambda x: x[-1], reverse=True):  # sort by expression
+    for p in sorted(proportions, key=lambda x: x[PROPORTIONS_ROW_TOTAL], reverse=True):  # by expression
         counts = p[1:-1]
         for i in range(len(sample_ids)):
             totals[i] += counts[i]
         if len(colored) == len(color_palette):  # the colors ran out: into the gray bar
             for i in range(len(sample_ids)):
                 gray_bar[0][i + 1] += counts[i]
-            gray_bar[0][-2] += p[-1]
+            gray_bar[0][PLOT_ROW_TOTAL] += p[PROPORTIONS_ROW_TOTAL]
         else:
             keepiso[p[0]] = color_palette[len(colored)]
             colored.append(p + [color_palette[len(colored)]])
@@ -277,7 +283,7 @@ def _draw_usage_bars(panel, proportions, totals, sample_ids):
     the first sample's count alone, every sample's bar was stacked in sample 1's
     order and the rest were not in usage order"""
     heights = [0] * len(sample_ids)
-    for iso in sorted(proportions, key=lambda x: x[-2], reverse=True):
+    for iso in sorted(proportions, key=lambda x: x[PLOT_ROW_TOTAL], reverse=True):
         for i in range(len(sample_ids)):
             # a sample with no reads of the gene has no bar
             if totals[i] > 0:

@@ -932,6 +932,11 @@ def group_se_by_overlap(chrom, isoform, se_support, trust_strand, usage, keep_in
             new_key = (chrom, median([x.start for x in read_group]), median([x.end for x in read_group]), (), new_strand)
             yield new_key, new_strand, read_group
 
+
+# the junction chain field of an IsoformOverlapGroups key, empty for single-exon reads
+GROUP_KEY_JUNCS = 3
+
+
 class IsoformOverlapGroups:
     """Isoforms grouped by junction chain with overlap-clustered ends.
 
@@ -1021,7 +1026,7 @@ def _spliced_group_reads(groups):
     and they are not counted for another isoform after being named as discarded.
     The junction chain is the fourth field of a group's key, empty for single-exon
     reads, which are not realigned (IsoformOverlapGroups)"""
-    return [read for key, isoform in groups.items() if key[3] != ()
+    return [read for key, isoform in groups.items() if key[GROUP_KEY_JUNCS] != ()
             for read in isoform.reads]
 
 ####
