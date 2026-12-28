@@ -237,14 +237,15 @@ def group_nongenic_loci(nongenicloci):
 
 
 def exonic_overlap(blocks, exons):
-    """Bases of the sorted blocks that fall in the sorted, merged exons."""
+    """Bases of the sorted blocks that fall in the sorted, merged exons, both
+    PosRanges."""
     total, i = 0, 0
-    for s, e in blocks:
-        while i < len(exons) and exons[i][1] <= s:
+    for block in blocks:
+        while i < len(exons) and exons[i].end <= block.start:
             i += 1
         j = i
-        while j < len(exons) and exons[j][0] < e:
-            total += min(e, exons[j][1]) - max(s, exons[j][0])
+        while j < len(exons) and exons[j].start < block.end:
+            total += min(block.end, exons[j].end) - max(block.start, exons[j].start)
             j += 1
     return total
 
@@ -282,7 +283,7 @@ SHORTER_GENE_MIN_COVER = 0.95
 
 
 def prefer_shorter_gene(gene, blocks, sharing, genetoinfo, gene_to_all_exons):
-    """The gene for a read piece aligned to blocks (sorted genomic intervals): of gene
+    """The gene for a read piece aligned to blocks (sorted PosRanges): of gene
     and the genes sharing exons with it, the shortest whose exons cover the blocks
     about as well as gene's, so a readthrough or other long annotation gives way to
     the gene it contains.  Otherwise a fusion's reads are split between the two,
@@ -448,7 +449,8 @@ def transcriptomic_piece(read, genetoinfo, intronLocs, intronToGenome, sharing, 
     refstart = getGenomicPreciseLoc(tname, read.reference_start, genedir, intronLocs, intronToGenome)
     refend = getGenomicPreciseLoc(tname, read.reference_end, genedir, intronLocs, intronToGenome)
     refstart, refend = min(refstart, refend), max(refstart, refend)
-    genename = prefer_shorter_gene(genename, [(refstart, refend)], sharing, genetoinfo, gene_to_all_exons)
+    genename = prefer_shorter_gene(genename, [PosRange(refstart, refend)], sharing, genetoinfo,
+                                   gene_to_all_exons)
     if genedir == '+':
         return ReadPiece(PieceEnd(qstart, refstart), PieceEnd(qend, refend), genename, readdir, refchr)
     return ReadPiece(PieceEnd(qstart, refend), PieceEnd(qend, refstart), genename, genedir, refchr)

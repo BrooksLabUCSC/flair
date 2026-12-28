@@ -193,10 +193,21 @@ def _check_one_sample(bedfile, bed):
                                   f"sample's BED in a single run rather than combining combined BEDs")
 
 
+class PieceJuncs(NamedTuple):
+    """How one piece of an isoform is grouped with the same piece of another: isoforms
+    are combined only where every piece matches.  A piece is the whole isoform unless
+    it is a fusion, and fusion_sites is empty for a piece that is not one of a fusion."""
+    pos_in_fusion: int | None
+    chrom: str
+    strand: str
+    juncs: tuple
+    fusion_sites: tuple = ()
+
+
 class IsoformRecord(NamedTuple):
     """One BED record of one sample with the junction chain information an isoform is
     grouped by.  For a fusion this is one piece of the isoform."""
-    juncs: tuple
+    juncs: PieceJuncs
     bed: object
 
 
@@ -231,7 +242,7 @@ def load_isos_by_id(bedfile):
         num_alleles += _has_allele_info(bed)
         # by strand too: a single-exon isoform and one antisense to it, with
         # similar ends, aren't the same isoform
-        juncchaininfo = (bed.pos_in_fusion, bed.chrom, bed.strand, bed.getGaps())
+        juncchaininfo = PieceJuncs(bed.pos_in_fusion, bed.chrom, bed.strand, bed.getGaps())
         # a fusion isoform's pieces share its name and can be on different
         # chromosomes, so the name alone identifies an isoform within a sample
         if bed.name in isotoinfo:
@@ -273,8 +284,9 @@ def organize_isos_by_junc_chain(isotoinfo, intronchaintoisos):
             # orders them: FlairBed defines no ordering, and sorting the records
             # whole ends the run with a TypeError where two compare equal before it
             bed_records.sort(key=lambda record: record.bed.pos_in_fusion)
-            juncchaininfo = tuple(record.juncs + (_fusion_junction_sites(record.bed, order, len(bed_records)),)
-                                  for order, record in enumerate(bed_records))
+            juncchaininfo = tuple(record.juncs._replace(
+                fusion_sites=_fusion_junction_sites(record.bed, order, len(bed_records)))
+                for order, record in enumerate(bed_records))
         else:
             juncchaininfo = tuple(record.juncs for record in bed_records)
         beds = tuple(record.bed for record in bed_records)
@@ -782,7 +794,7 @@ def combine(*, manifest, prefixes, isoform_beds, genome, output, end_window,
     combined = []
     usage = ReadUsage()
     for juncchaininfo in intronchaintoisos:
-        all_juncs = [x[3] for x in juncchaininfo]
+        all_juncs = [piece.juncs for piece in juncchaininfo]
         og_isos = intronchaintoisos[juncchaininfo]
         _count_entering(usage, og_isos)
         if not remove_single_exon or (len(all_juncs) > 1 or len(all_juncs[0]) > 0):

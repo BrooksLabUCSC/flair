@@ -17,13 +17,14 @@ GENES = {  # genetoinfo, with no transcript 5' ends: these tests read only the e
     'CDKN2A': GeneInfo('chr9', 30000, 40000, '-'),
     'ANTISENSE': GeneInfo('chr9', 2000, 5000, '-'),
 }
-EXONS = {
+# merged exons, as merge_exons builds them
+EXONS = {gene: [PosRange(*exon) for exon in exons] for gene, exons in {
     'MTAP': [(1000, 1200), (5000, 5100), (9000, 9200), (15800, 16000)],
     'READTHROUGH': [(1000, 1200), (5000, 5100), (9000, 9200), (15800, 16000), (30500, 30600), (58000, 60000)],
     'CDKN2B-AS1': [(55000, 55300), (58500, 59000), (89000, 90000)],
     'CDKN2A': [(30000, 30700), (39000, 40000)],
     'ANTISENSE': [(1000, 1200), (4000, 5000)],
-}
+}.items()}
 
 
 def _sharing():
@@ -32,8 +33,8 @@ def _sharing():
 
 
 def test_exonic_overlap():
-    assert exonic_overlap([(1100, 5050)], EXONS['MTAP']) == 100 + 50
-    assert exonic_overlap([(1200, 5000)], EXONS['MTAP']) == 0
+    assert exonic_overlap([PosRange(1100, 5050)], EXONS['MTAP']) == 100 + 50
+    assert exonic_overlap([PosRange(1200, 5000)], EXONS['MTAP']) == 0
 
 
 def test_exon_sharing_is_same_strand_only():
@@ -45,19 +46,19 @@ def test_exon_sharing_is_same_strand_only():
 
 def test_readthrough_piece_goes_to_contained_gene():
     "a piece on MTAP's exons 1-4 assigned to the readthrough is MTAP's"
-    piece = [(1050, 1200), (5000, 5100), (9000, 9200), (15800, 15950)]
+    piece = [PosRange(1050, 1200), PosRange(5000, 5100), PosRange(9000, 9200), PosRange(15800, 15950)]
     assert prefer_shorter_gene('READTHROUGH', piece, _sharing(), GENES, EXONS) == 'MTAP'
 
 
 def test_partner_piece_is_not_pulled_into_the_readthrough():
     "the 3' piece stays CDKN2B-AS1, so the fusion doesn't become one gene"
-    piece = [(58500, 59000)]
+    piece = [PosRange(58500, 59000)]
     assert prefer_shorter_gene('CDKN2B-AS1', piece, _sharing(), GENES, EXONS) == 'CDKN2B-AS1'
 
 
 def test_readthrough_kept_where_only_it_has_the_exons():
     "a piece on the readthrough's own exon isn't moved to a gene that lacks it"
-    piece = [(15800, 16000), (30500, 30600)]
+    piece = [PosRange(15800, 16000), PosRange(30500, 30600)]
     assert prefer_shorter_gene('READTHROUGH', piece, _sharing(), GENES, EXONS) == 'READTHROUGH'
 
 
@@ -108,4 +109,4 @@ def test_piece_spliced_across_an_exon_without_aligning_to_it_is_not_genic():
 
 def test_shorter_gene_not_taken_for_a_piece_off_the_genes_exons():
     "a piece covering none of the assigned gene's exons isn't moved to a nested shorter gene"
-    assert prefer_shorter_gene('READTHROUGH', [(20000, 20500)], _sharing(), GENES, EXONS) == 'READTHROUGH'
+    assert prefer_shorter_gene('READTHROUGH', [PosRange(20000, 20500)], _sharing(), GENES, EXONS) == 'READTHROUGH'

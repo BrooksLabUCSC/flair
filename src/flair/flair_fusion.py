@@ -17,7 +17,7 @@ from flair.read_processing import get_sequence_from_bed
 from flair.pycbio.hgdata.bed import BedReader
 from flair.flair_bed import FlairBed
 from flair.bed_to_gtf import bed_to_gtf
-from flair.isoform_data import make_big_bed
+from flair.isoform_data import make_big_bed, Junc
 from flair.fusion_table import write_fusion_table, write_table
 from flair.flair_transcriptome import DEFAULT_FILTER, parse_filter
 from flair.io_utils import (GenomeFasta, index_bam, index_fasta, keep_or_remove,
@@ -372,18 +372,18 @@ def parse_gtf(gtf_data):
 
 
 def merge_exons(exons):
-    "sorted exons merged where they overlap"
+    "sorted exons merged where they overlap, as PosRanges"
     newexons = []
     laststart, lastend = -1, -1
     for s, e in exons:
         if s > lastend:
             if laststart != -1:
-                newexons.append((laststart, lastend))
+                newexons.append(PosRange(laststart, lastend))
             laststart, lastend = s, e
         else:
             lastend = max(lastend, e)
     if laststart != -1:
-        newexons.append((laststart, lastend))
+        newexons.append(PosRange(laststart, lastend))
     return newexons
 
 
@@ -398,7 +398,7 @@ def gene_exons_and_junctions(genetoexons, genetoinfo, juncs_to_gene):
             exons = sorted(list(genetoexons[gene][t]))
             allexons.update(set(exons))
             for x in range(len(exons) - 1):
-                juncs_to_gene[chrom].setdefault((exons[x][1], exons[x + 1][0]), set()).add(gene)
+                juncs_to_gene[chrom].setdefault(Junc(exons[x][1], exons[x + 1][0]), set()).add(gene)
         gene_to_all_exons[gene] = merge_exons(sorted(list(allexons)))
     return gene_to_all_exons
 
@@ -413,14 +413,14 @@ class SpliceSiteLoc(NamedTuple):
 def intron_locs(exons, strand):
     """transcript positions of a transcript's splice sites, with its two ends, each with
     the genomic interval around it: the intron, or 500 bases past an end"""
-    myexons = sorted(exons)
-    mylocs = [SpliceSiteLoc(0, myexons[0][0] - 500, myexons[0][0])]  # add start of transcript
+    myexons = [PosRange(*exon) for exon in sorted(exons)]
+    mylocs = [SpliceSiteLoc(0, myexons[0].start - 500, myexons[0].start)]  # add start of transcript
     runningtot = 0
     for i in range(len(myexons) - 1):
-        runningtot += myexons[i][1] - myexons[i][0]  # add size of last exon
-        mylocs.append(SpliceSiteLoc(runningtot, myexons[i][1], myexons[i + 1][0]))  # add intron
-    runningtot += myexons[-1][1] - myexons[-1][0]
-    mylocs.append(SpliceSiteLoc(runningtot, myexons[-1][1], myexons[-1][1] + 500))
+        runningtot += len(myexons[i])  # add size of last exon
+        mylocs.append(SpliceSiteLoc(runningtot, myexons[i].end, myexons[i + 1].start))  # add intron
+    runningtot += len(myexons[-1])
+    mylocs.append(SpliceSiteLoc(runningtot, myexons[-1].end, myexons[-1].end + 500))
     if strand == '-':
         # transcript positions are from the transcript's own 5' end
         mylocs = [loc._replace(tpos=runningtot - loc.tpos) for loc in mylocs]
@@ -738,7 +738,7 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
     gtf_data = gtf_data_parser(annot_gtf, attrs=GtfAttrsSet.FLAIR, include_features=TRANSCRIPT_EXON_FEATURES)
     check_annotation(gtf_data, genome)
     # the intermediate files go in a directory of this run's own, removed at the end
-    # unless they were asked for.  The chimeric reads bams and the preliminary fusions
+    # unless they were requested.  The chimeric reads bams and the preliminary fusions
     # are beside the output, where a later run finds them
     run_dir = make_run_temp_dir(output, temp_dir)
     logging.info(f'temporary files in {run_dir}')

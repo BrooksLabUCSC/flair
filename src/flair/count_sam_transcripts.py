@@ -644,7 +644,7 @@ def _end_dist(read_end):
 
 def _least_clipped(fits):
     """the clipping at each end of the least clipped alignment, which is the
-    threshold the others are held to.  The sum is broken by transcript name, since
+    threshold the others are compared against.  The sum is broken by transcript name, since
     alignments tied on it can split it differently between the ends"""
     least = min(fits, key=lambda fit: (fit.left_end.clipping + fit.right_end.clipping, fit.tname))
     return (least.left_end.clipping, least.right_end.clipping)
@@ -928,7 +928,7 @@ def parse_sam(sam, info, readstoclipping, usage,
     curr_transcripts = {}
     transcript_to_reads = {}
     # what became of this read's alignments, counted for its own row and cleared with
-    # it, so nothing is held beyond the read in hand
+    # it, so nothing is retained beyond the read in hand
     outcomes = collections.Counter()
     samfile = pysam.AlignmentFile(sam, 'r')
     check_transcript_lengths(samfile, info, sam)
@@ -1089,7 +1089,7 @@ def main():
     args = parse_args()
     configure_logging()
     with cli.ErrorHandler(), ExitStack() as stack:
-        # written as each read is finished, so a run holds no row
+        # written as each read is finished, so a run buffers no row
         discards = stack.enter_context(ReadDiscardsWriter(args.read_discards)) if args.read_discards else None
         _run(args, ReadUsage(discards=discards))
 
