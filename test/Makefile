@@ -388,6 +388,14 @@ SEMICANON_READS_FA = $O/basic.semicanonical.reads.fa
 SEMICANON_ALIGN_BAM = $O/basic.semicanonical.bam
 SEMICANON_INTRONS = $I/basic.semicanonical_introns.txt
 
+##
+# the basic alignments with eight reads over KRAS's skipped exon given a mapping
+# quality of 10, where minimap2 gives every read of this data 60, so that --quality
+# has a threshold between the reads rather than above or below all of them
+##
+LOWQUAL_READS = $I/basic.low_quality_reads.txt
+LOWQUAL_ALIGN_BAM = $O/basic.lowquality.bam
+
 COMBINE_MANIFEST = $I/combine.bed_only.manifest.txt
 ##
 # Manifests name BAMs that make built, so the committed copy names the default
@@ -396,7 +404,7 @@ COMBINE_MANIFEST = $I/combine.bed_only.manifest.txt
 ##
 MANIFEST_NAMES = basic.bam_manifest.txt spliceevents.manifest.tsv \
 	spliceevents.multi.manifest.tsv spliceevents.conditions.manifest.tsv \
-	spliceevents.semicanonical.manifest.tsv
+	spliceevents.semicanonical.manifest.tsv spliceevents.lowquality.manifest.tsv
 OUT_MANIFESTS = ${MANIFEST_NAMES:%=$O/%}
 OUT_MANIFEST_GZS = $O/basic.bam_manifest.txt.gz $O/spliceevents.manifest.tsv.gz
 
@@ -415,6 +423,9 @@ SPLICEEVENTS_MANIFEST = $O/spliceevents.manifest.tsv
 SPLICEEVENTS_MULTI_MANIFEST = $O/spliceevents.multi.manifest.tsv
 # the one sample of ${SEMICANON_ALIGN_BAM}, for the junction options
 SPLICEEVENTS_SEMICANON_MANIFEST = $O/spliceevents.semicanonical.manifest.tsv
+# the one sample of ${LOWQUAL_ALIGN_BAM}, named as the one of ${SPLICEEVENTS_MANIFEST}
+# is, so that the two runs' results differ by the reads alone
+SPLICEEVENTS_LOWQUAL_MANIFEST = $O/spliceevents.lowquality.manifest.tsv
 SPLICEEVENTS_MULTI_BAMS = $O/spliceevents.s1.bam $O/spliceevents.s2.bam $O/spliceevents.s3.bam $O/spliceevents.s4.bam \
 	$O/spliceevents.exon_inclusion.bam $O/spliceevents.intron_retention.bam
 
@@ -2103,6 +2114,10 @@ ${SEMICANON_READS_FA}: ${BASIC_READS_FA} ${SEMICANON_INTRONS} ${GENOME_FA}
 	bin/add-semicanonical-junction ${GENOME_FA} ${SEMICANON_INTRONS} < $< > $@.tmp
 	mv -f $@.tmp $@
 
+${LOWQUAL_ALIGN_BAM}: ${BASIC_ALIGN_BAM} ${LOWQUAL_READS} bin/bam-lower-quality | mkdirs
+	bin/bam-lower-quality ${BASIC_ALIGN_BAM} ${LOWQUAL_READS} $@.$$$$.tmp && mv -f $@.$$$$.tmp $@
+	samtools index $@
+
 ${SEMICANON_ALIGN_BAM}: ${SEMICANON_READS_FA} ${GENOME_FA}
 	$(call minimap2_genome_align,${SEMICANON_READS_FA},${GENOME_FA},-s 80 -G 200k)
 
@@ -2115,7 +2130,8 @@ spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceev
 		test-spliceevents-temp-dir test-spliceevents-keep-intermediate-with-temp-dir test-spliceevents-reuse-other-options \
 		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help \
 		test-spliceevents-semicanonical test-spliceevents-trust-junctions \
-		test-spliceevents-junction-support test-spliceevents-noalign
+		test-spliceevents-junction-support test-spliceevents-noalign \
+		test-spliceevents-lowquality test-spliceevents-quality
 
 # a rerun with --keep_intermediate and other correction options corrects the samples
 # again rather than reading the first run's corrected reads, which are not what this
@@ -2180,6 +2196,16 @@ define spliceevents_diff
 	$(call cmp_expect,$(1).spliceevents.regions.bed)
 endef
 
+# the same comparisons against another target's expected files
+define spliceevents_diff_named
+	$(call cmp_expect_named,$(1).spliceevents.bed,$(2).spliceevents.bed)
+	$(call cmp_expect_named,$(1).spliceevents.counts.tsv,$(2).spliceevents.counts.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.psi_junc.tsv,$(2).spliceevents.psi_junc.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.psi_tot.tsv,$(2).spliceevents.psi_tot.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.totals.tsv,$(2).spliceevents.totals.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.regions.bed,$(2).spliceevents.regions.bed)
+endef
+
 ##
 # junction evidence given to flair spliceevents, which no other target gives it.  The
 # reads are the basic ones with five added over the GC-AG intron
@@ -2224,6 +2250,21 @@ test-spliceevents: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	$(call spliceevents_diff,$@)
 	$(call cmp_expect,$@.read_usage.tsv)
 	$(call cmp_expect,$@.read_discards.tsv)
+
+##
+# --quality, on the alignments with eight reads lowered to 10.  At the default of 1
+# they give test-spliceevents' results byte for byte, which the first target checks,
+# so the second target's results differ from those by the option alone: the eight
+# reads are dropped at intake and KRAS's events lose them.
+##
+test-spliceevents-lowquality: mkdirs ${LOWQUAL_ALIGN_BAM} ${SPLICEEVENTS_LOWQUAL_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_LOWQUAL_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	$(call spliceevents_diff_named,$@,test-spliceevents)
+
+test-spliceevents-quality: mkdirs ${LOWQUAL_ALIGN_BAM} ${SPLICEEVENTS_LOWQUAL_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_LOWQUAL_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --quality 30 -o $O/$@
+	! diff -q $E/test-spliceevents.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
 
 # the reads corrected without being aligned to the annotation first, where
 # test-spliceevents aligns them: three events are each supported by one read fewer,
