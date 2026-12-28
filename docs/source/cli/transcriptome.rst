@@ -16,7 +16,7 @@
                               [--keep_internally_primed]
                               [--subset_backup_support SUBSET_BACKUP_SUPPORT]
                               [--frac_support FRAC_SUPPORT] [--directRNA]
-                              [--trust_strand] [--trust_junctions]
+                              [--stranded] [--trust_junctions]
                               [--no_align_to_annot] [--max_ends MAX_ENDS]
                               [--filter {nosubset,comprehensive,ginormous,<N>X}]
                               [--keep_supplementary] [--quality QUALITY]
@@ -88,11 +88,11 @@
 
 .. option:: --directRNA
 
-   the reads are direct RNA: this implies --trust_strand, and large deletions in UTRs, an artifact of cDNA amplification, are not allowed
+   the reads are direct RNA: this implies --stranded, and large deletions in UTRs, an artifact of cDNA amplification, are not allowed
 
-.. option:: --trust_strand
+.. option:: --stranded
 
-   trust the stranding of the input reads and do not attempt strand correction: reads keep the strand of their alignment, and spliced reads are corrected only with splice junctions on that strand, and are only assigned to transcripts on that strand
+   the reads are in their sense orientation, so each keeps the strand of its alignment and no strand correction is attempted: a spliced read is corrected only with splice junctions on that strand, and is assigned only to transcripts on that strand
 
 .. option:: --trust_junctions
 

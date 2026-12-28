@@ -23,13 +23,13 @@ from flair.read_chains_tsv import read_chains_writer
 
 def _correct_from_alignments(bam_file, temp_prefix, region, annots, genome, windows,
                              junction_corrector, sj_to_ends, usage, *, no_align_to_annot,
-                             trust_strand, trust_junctions, quality, keep_supplementary):
+                             stranded, trust_junctions, quality, keep_supplementary):
     "the region's reads matched to the annotation, then corrected and grouped, into sj_to_ends"
     generate_genomic_alignment_read_to_clipping_file(temp_prefix, bam_file, region.name, region.start,
                                                      region.end, windows)
     read_to_transcript = identify_good_match_to_annot(
         temp_prefix, region, annots, genome, bam_file, no_align_to_annot=no_align_to_annot,
-        directRNA=False, trust_strand=trust_strand, fusion_breakpoints=None, windows=windows)
+        directRNA=False, stranded=stranded, fusion_breakpoints=None, windows=windows)
     filter_correct_group_reads(bam_file=bam_file, region=region,
                                read_to_annot_transcript=read_to_transcript,
                                annots=annots, junction_corrector=junction_corrector,
@@ -37,7 +37,7 @@ def _correct_from_alignments(bam_file, temp_prefix, region, annots, genome, wind
                                quality=quality, keep_sup=keep_supplementary,
                                sj_to_ends=sj_to_ends, usage=usage,
                                allow_outside_range=True,
-                               keep_single_exon=True, trust_strand=trust_strand,
+                               keep_single_exon=True, stranded=stranded,
                                check_motifs=not trust_junctions, windows=windows)
 
 
@@ -51,7 +51,7 @@ def _write_region_read_fasta(bam, out, region, windows):
 
 
 def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junction_corrector, *,
-                         no_align_to_annot, trust_strand, trust_junctions, quality, keep_supplementary,
+                         no_align_to_annot, stranded, trust_junctions, quality, keep_supplementary,
                          usage, windows=None):
     """The sample's reads in region, corrected as flair transcriptome corrects them,
     grouped by junction chain: aligned to the annotated transcripts, then their
@@ -71,7 +71,7 @@ def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junctio
         with pysam.AlignmentFile(bamfile_name, 'rb') as bam_file:
             _correct_from_alignments(bam_file, temp_prefix, region, annots, genome, windows,
                                      junction_corrector, sj_to_ends, usage,
-                                     no_align_to_annot=no_align_to_annot, trust_strand=trust_strand,
+                                     no_align_to_annot=no_align_to_annot, stranded=stranded,
                                      trust_junctions=trust_junctions, quality=quality,
                                      keep_supplementary=keep_supplementary)
     finally:
@@ -167,12 +167,12 @@ def annotated_genes(isoform, annots):
     return tuple(sorted(genes, key=lambda g: annots.gene_to_exons[g][0][0], reverse=(strand == '-'))), strand
 
 
-def fragment_chains(reads, fragment_exons, trust_strand, usage):
+def fragment_chains(reads, fragment_exons, stranded, usage):
     """the unspliced reads that are fragments of one gene (AnnotatedFragmentExons), as a ReadChain
     per gene and kind, counting into usage the reads that are a fragment of none"""
     by_fragment, of_no_exon = {}, []
     for read in reads:
-        found = fragment_exons.fragment(read.start, read.end, read.strand if trust_strand else None)
+        found = fragment_exons.fragment(read.start, read.end, read.strand if stranded else None)
         if found is None:
             of_no_exon.append(read.name)
         else:
@@ -182,7 +182,7 @@ def fragment_chains(reads, fragment_exons, trust_strand, usage):
 
 
 def sample_read_chains(region, work_dir, bamfile_name, genome, junction_corrector, annots, terminal_exons, *,
-                       no_align_to_annot, trust_strand, trust_junctions, quality, keep_supplementary,
+                       no_align_to_annot, stranded, trust_junctions, quality, keep_supplementary,
                        usage, windows=None):
     """A sample's reads in region, corrected and grouped into junction chains with
     their annotated genes, and the unspliced reads that are fragments of one gene's
@@ -190,7 +190,7 @@ def sample_read_chains(region, work_dir, bamfile_name, genome, junction_correcto
     genes in event calling, over all samples.  The alignment's intermediates go in
     work_dir"""
     sj_to_ends = correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junction_corrector,
-                                      no_align_to_annot=no_align_to_annot, trust_strand=trust_strand,
+                                      no_align_to_annot=no_align_to_annot, stranded=stranded,
                                       trust_junctions=trust_junctions, quality=quality,
                                       keep_supplementary=keep_supplementary, usage=usage,
                                       windows=windows)
@@ -207,7 +207,7 @@ def sample_read_chains(region, work_dir, bamfile_name, genome, junction_correcto
             else:
                 chains.append(ReadChain(genes, tuple(juncs), strand, isoform.reads))
         else:
-            chains.extend(fragment_chains(isoform.reads, fragment_exons, trust_strand, usage))
+            chains.extend(fragment_chains(isoform.reads, fragment_exons, stranded, usage))
     usage.left(read_usage.GROUPING, sum(len(chain.ends) for chain in chains))
     return chains
 

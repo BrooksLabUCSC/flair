@@ -11,27 +11,27 @@ def _read(start, end, strand, polyA=(0, 0), intprim=(False, False)):
                            polyA=EndPair(*polyA), intprim=EndPair(*intprim))
 
 
-def _groups(reads, trust_strand, se_support=2):
+def _groups(reads, stranded, se_support=2):
     isoform = Isoform('chr1', '+', (), reads=reads)
     return sorted((strand, [(r.start, r.end) for r in group])
-                  for _, strand, group in group_se_by_overlap('chr1', isoform, se_support, trust_strand, ReadUsage()))
+                  for _, strand, group in group_se_by_overlap('chr1', isoform, se_support, stranded, ReadUsage()))
 
 
-def test_trust_strand_groups_each_strand_separately():
+def test_stranded_groups_each_strand_separately():
     # a sense and an antisense transcript at the same locus
     reads = [_read(1000, 2000, '+'), _read(1010, 1990, '+'), _read(1005, 1995, '-')]
-    assert _groups(reads, trust_strand=True) == [('+', [(1000, 2000), (1010, 1990)]), ('-', [(1005, 1995)])]
+    assert _groups(reads, stranded=True) == [('+', [(1000, 2000), (1010, 1990)]), ('-', [(1005, 1995)])]
 
 
-def test_without_trust_strand_overlapping_reads_group_and_poly_a_gives_the_strand():
+def test_without_stranded_overlapping_reads_group_and_poly_a_gives_the_strand():
     # alignment strands mean nothing; two right poly(A) tails make the group +
     reads = [_read(1000, 2000, '-', (0, 20)), _read(1010, 1990, '+', (0, 15)), _read(1005, 1995, '-')]
-    assert _groups(reads, trust_strand=False) == [('+', [(1000, 2000), (1005, 1995), (1010, 1990)])]
+    assert _groups(reads, stranded=False) == [('+', [(1000, 2000), (1005, 1995), (1010, 1990)])]
 
 
 def test_without_a_poly_a_consensus_the_group_is_dropped():
     reads = [_read(1000, 2000, '+', (0, 20)), _read(1010, 1990, '+', (20, 0))]
-    assert _groups(reads, trust_strand=False) == []
+    assert _groups(reads, stranded=False) == []
 
 
 def _candidates(isoforms):
@@ -167,16 +167,16 @@ def test_internally_primed_reads_are_left_out_before_stranding():
     # two reads internally primed at their right ends
     reads = [_read(1000, 2000, '+', (0, 20)), _read(1010, 1990, '+', (0, 15)), _read(1005, 1995, '+', (0, 18)),
              _read(1002, 1998, '+', intprim=(False, True)), _read(1003, 1997, '+', intprim=(False, True))]
-    ((strand, reads_kept),) = _groups(reads, trust_strand=False, se_support=3)
+    ((strand, reads_kept),) = _groups(reads, stranded=False, se_support=3)
     assert strand == '+' and reads_kept == [(1000, 2000), (1005, 1995), (1010, 1990)]
 
 
-def test_with_trust_strand_only_the_3_prime_end_is_checked():
+def test_with_stranded_only_the_3_prime_end_is_checked():
     # priming at the start of a + read is at its 5' end: not priming
     five_prime = [_read(1000, 2000, '+', intprim=(True, False))] * 2
     three_prime = [_read(1000, 2000, '+', intprim=(False, True))] * 2
-    assert _groups(five_prime, trust_strand=True) == [('+', [(1000, 2000), (1000, 2000)])]
-    assert _groups(three_prime, trust_strand=True) == []
+    assert _groups(five_prime, stranded=True) == [('+', [(1000, 2000), (1000, 2000)])]
+    assert _groups(three_prime, stranded=True) == []
 
 
 def test_keep_internally_primed_keeps_internally_primed_reads():

@@ -91,7 +91,7 @@ def _write_fasta_lines_kept(in_fh, out_fh, skip):
     return nwritten
 
 def identify_good_match_to_annot(temp_prefix, region, annots, genome, bam_file, *, no_align_to_annot, directRNA,
-                                 trust_strand, fusion_breakpoints, windows=None):
+                                 stranded, fusion_breakpoints, windows=None):
     """read -> (annotated transcript, start splice site index and distance, end splice
     site index and distance) of the reads in region that align well to an annotated
     transcript, of the reads in temp_prefix.reads.fasta, their genomic clipping in
@@ -121,7 +121,7 @@ def identify_good_match_to_annot(temp_prefix, region, annots, genome, bam_file, 
                                       None, True,
                                       clipping_file,
                                       directRNA=directRNA,
-                                      trust_strand=trust_strand, fusion_breakpoints=fusion_breakpoints)
+                                      stranded=stranded, fusion_breakpoints=fusion_breakpoints)
         for row in ReadEndsReader(temp_prefix + '.matchannot.ends.tsv'):
             # an empty junction index means a single exon transcript, which has no
             # splice junction to measure the read's ends from
@@ -133,7 +133,7 @@ def identify_good_match_to_annot(temp_prefix, region, annots, genome, bam_file, 
 
 
 def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_name, map_file, is_annot, clipping_file,
-                                  *, unique_bound=None, directRNA, trust_strand, fusion_breakpoints,
+                                  *, unique_bound=None, directRNA, stranded, fusion_breakpoints,
                                   read_usage_tsv=None, read_discards_tsv=None,
                                   secondary_alignments=MINIMAP2_SECONDARY_ALIGNMENTS):
     """Align reads to transcripts with minimap2 and assign each to its best
@@ -179,7 +179,7 @@ def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_
             fusion_breakpoints=fusion_breakpoints,
             # reads come from samtools fasta in their sequenced orientation, and
             # transcript sequences are sense, so an antisense read aligns reversed
-            stranded=trust_strand,
+            stranded=stranded,
             read_usage_tsv=read_usage_tsv,
             read_discards_tsv=read_discards_tsv,
             # in the annotation pass, an alignment clipped where the read runs past the

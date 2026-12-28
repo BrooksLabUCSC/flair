@@ -1320,7 +1320,7 @@ test-plot-usage-help: mkdirs
 ###
 
 transcriptome-tests: test-transcriptome test-transcriptome-directrna test-transcriptome-region test-transcriptome-readthrough-region test-transcriptome-lowannot test-transcriptome-noannot test-transcriptome-noannot-trust-junctions test-transcriptome-normends test-transcriptome-comprehensive test-transcriptome-comprehensive-basic test-transcriptome-ginormous-basic test-transcriptome-comprehensive-subsets \
-                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-trust-strand test-transcriptome-read-discards test-transcriptome-semicanonical test-transcriptome-intprimed-removed test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-no-trust-strand test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
+                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-stranded test-transcriptome-read-discards test-transcriptome-semicanonical test-transcriptome-intprimed-removed test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-unstranded test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
 					test-transcriptome-seg1-badannot test-transcriptome-seg1-badannot-multends test-transcriptome-help \
 					test-transcriptome-keep-intermediate-no-temp-dir test-transcriptome-trust-ends-removed \
 					test-transcriptome-no-stringent-removed test-transcriptome-no-check-splice-removed \
@@ -1395,12 +1395,12 @@ test-transcriptome-comprehensive: mkdirs ${KRAS_MUT_SPLICE_BAM}
 # one.
 ##
 test-transcriptome-comprehensive-basic: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --single_exon_support 2 --filter comprehensive
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --single_exon_support 2 --filter comprehensive
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 test-transcriptome-ginormous-basic: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --single_exon_support 2 --filter ginormous
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --single_exon_support 2 --filter ginormous
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
@@ -1616,7 +1616,7 @@ ${DDX5_BYSUPPORT_BAM}: ${DDX5_READTHROUGH_BAM} ${DDX5_BYSUPPORT_DROP_READS}
 	samtools index $@
 
 # basic reads with poly(A) trimmed, keeping single-exon isoforms.  Without poly(A),
-# single-exon reads can only be stranded with --trust_strand, so compare these two
+# single-exon reads can only be stranded with --stranded, so compare these two
 test-transcriptome-nopolya: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \
 	   --filter ginormous --single_exon_support 2
@@ -1626,9 +1626,9 @@ test-transcriptome-nopolya: mkdirs ${NOPOLYA_ALIGN_BAM}
 	$(call cmp_expect,$@.isoforms.fa)
 	$(call cmp_expect,$@.regions.bed)
 
-test-transcriptome-nopolya-trust-strand: mkdirs ${NOPOLYA_ALIGN_BAM}
+test-transcriptome-nopolya-stranded: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \
-	   --filter ginormous --single_exon_support 2 --trust_strand
+	   --filter ginormous --single_exon_support 2 --stranded
 	$(diff_bed_gtf)
 	$(call cmp_expect_named,$@.aaseq.tsv,test-transcriptome.aaseq.tsv)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
@@ -1720,7 +1720,7 @@ test-transcriptome-keep-intermediate-no-temp-dir: mkdirs ${BASIC_ALIGN_BAM}
 # --read_discards was tested.
 ##
 test-transcriptome-read-discards: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --read_discards
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --read_discards
 	$(call cmp_expect,$@.read_discards.tsv)
 	$(call cmp_expect,$@.read_usage.tsv)
 
@@ -1734,19 +1734,19 @@ test-transcriptome-read-discards: mkdirs ${BASIC_ALIGN_BAM}
 # nothing and these targets compared files byte-identical to test-transcriptome's.
 ##
 test-transcriptome-intprimed-removed: mkdirs ${INTPRIM_ALIGN_BAM}
-	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand \
+	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded \
 	   --filter ginormous --single_exon_support 2
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 test-transcriptome-keep-intprimed: mkdirs ${INTPRIM_ALIGN_BAM}
-	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --keep_internally_primed \
+	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --keep_internally_primed \
 	   --filter ginormous --single_exon_support 2
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 ##
-# --keep_internally_primed without --trust_strand: single-exon groups are stranded by
+# --keep_internally_primed without --stranded: single-exon groups are stranded by
 # their poly(A) tails, and the added reads have none, so the isoform the target above
 # keeps is dropped here for being unstranded and this run gives the 9 isoforms of
 # test-transcriptome-intprimed-removed.  The added reads carry no tail because flair
@@ -1754,7 +1754,7 @@ test-transcriptome-keep-intprimed: mkdirs ${INTPRIM_ALIGN_BAM}
 # was clipped there; a read given a tail has minimap2 align it into that same genomic
 # A run, which moves the end.
 ##
-test-transcriptome-keep-intprimed-no-trust-strand: mkdirs ${INTPRIM_ALIGN_BAM}
+test-transcriptome-keep-intprimed-unstranded: mkdirs ${INTPRIM_ALIGN_BAM}
 	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_internally_primed \
 	   --filter ginormous --single_exon_support 2
 	$(diff_bed_gtf)
@@ -1765,7 +1765,7 @@ test-transcriptome-keep-intprimed-no-trust-strand: mkdirs ${INTPRIM_ALIGN_BAM}
 # their cluster's reads
 test-transcriptome-frac-support-0: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \
-	   --filter ginormous --single_exon_support 2 --trust_strand --frac_support 0
+	   --filter ginormous --single_exon_support 2 --stranded --frac_support 0
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.aaseq.tsv)
 	$(call cmp_expect,$@.isoforms.counts.tsv)

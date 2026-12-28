@@ -10,7 +10,7 @@ usage: flair transcriptome [-h] -b GENOME_ALIGNED_BAM -g GENOME
                            [--keep_internally_primed]
                            [--subset_backup_support SUBSET_BACKUP_SUPPORT]
                            [--frac_support FRAC_SUPPORT] [--directRNA]
-                           [--trust_strand] [--trust_junctions]
+                           [--stranded] [--trust_junctions]
                            [--no_align_to_annot] [--max_ends MAX_ENDS]
                            [--filter {nosubset,comprehensive,ginormous,<N>X}]
                            [--keep_supplementary] [--quality QUALITY]
@@ -82,14 +82,14 @@ options:
                         the frac_support column. An isoform at exactly this
                         fraction is kept. Set to 0 for max recall (default:
                         0.05)
-  --directRNA           the reads are direct RNA: this implies --trust_strand,
-                        and large deletions in UTRs, an artifact of cDNA
+  --directRNA           the reads are direct RNA: this implies --stranded, and
+                        large deletions in UTRs, an artifact of cDNA
                         amplification, are not allowed
-  --trust_strand        trust the stranding of the input reads and do not
-                        attempt strand correction: reads keep the strand of
-                        their alignment, and spliced reads are corrected only
-                        with splice junctions on that strand, and are only
-                        assigned to transcripts on that strand
+  --stranded            the reads are in their sense orientation, so each
+                        keeps the strand of its alignment and no strand
+                        correction is attempted: a spliced read is corrected
+                        only with splice junctions on that strand, and is
+                        assigned only to transcripts on that strand
   --trust_junctions     trust the strand of every input splice junction for
                         read correction, without checking splice motifs. By
                         default, an unannotated junction without a GT-AG

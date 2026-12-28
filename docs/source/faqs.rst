@@ -35,7 +35,8 @@ A read that is kept must also pass two tests:
 - ``--single_exon_support`` reads at the same clustered ends, 3 by default
 - a poly(A) consensus across the group giving it a strand, a group that gets none
   being dropped; a single exon read's alignment has no strand, unless
-  ``--trust_strand`` or ``--directRNA`` states that the library is directional
+  ``--stranded`` or ``--directRNA`` states that the library is directional
+  (:ref:`strand-label`)
 
 ``--annotation_reliant`` is gone.  Reads are aligned to the annotation's transcripts
 by default when a GTF is given with ``-f``, and ``--no_align_to_annot`` turns that

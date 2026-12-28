@@ -78,7 +78,7 @@ def genes_sharing_splice_sites(sites, strand, annots):
                 gene_to_sites.setdefault(gene_id, set()).add(site)
     return gene_to_sites
 
-def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=(), *, trust_strand=False):
+def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=(), *, stranded=False):
     """Assign a spliced isoform to annotated genes by the junctions and individual
     splice sites it shares with them, with extra_sites, splice sites it has outside
     its junctions, as a fusion piece's at its fusion junctions.  A gene is dropped
@@ -95,13 +95,13 @@ def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=(), *, trust_
     read through it.
 
     A junction is a pair of genomic coordinates, so an annotated gene on the other
-    strand has it as well where the two genes share an intron.  With trust_strand
+    strand has it as well where the two genes share an intron.  With stranded
     those genes are left out, the strand being the read's: the splice site search
     already takes only genes on it."""
     gene_to_juncs = {}
     for j in juncs:
         for transcript_id, gene_id in annots.junc_to_gene.get(j, ()):
-            if (not trust_strand) or (annots.gene_to_strand[gene_id] == strand):
+            if (not stranded) or (annots.gene_to_strand[gene_id] == strand):
                 gene_to_juncs.setdefault(gene_id, set()).add(j)
     sites = {site for j in juncs for site in (j.start, j.end)} | set(extra_sites)
     if not sites:
@@ -207,13 +207,13 @@ def _get_transcript_gene_from_annot(iso_readrec, annots):
         return None, None
 
 
-def _find_gene_id_by_splicing(iso_readrec, annots, *, trust_strand=False):
+def _find_gene_id_by_splicing(iso_readrec, annots, *, stranded=False):
     """Genes sharing junctions or splice sites with a spliced isoform, or, for a
     single-exon isoform, the best overlapping single-exon gene, as a tuple of gene
     ids, or None"""
     if iso_readrec.juncs != ():
         gene_hits = get_genes_with_shared_juncs(iso_readrec.juncs, iso_readrec.strand, annots,
-                                                trust_strand=trust_strand)
+                                                stranded=stranded)
         if gene_hits:
             return gene_hits
     else:
@@ -248,11 +248,11 @@ def _find_gene_id_by_exon_overlap(iso_readrec, annots):
         return None
 
 
-def _find_gene_id_by_overlap(iso_readrec, annots, *, trust_strand=False):
+def _find_gene_id_by_overlap(iso_readrec, annots, *, stranded=False):
     """Find gene_id for an isoform without a matching junction chain, using junction or exon overlap."""
     # this all requires that the strand of the transcript is already correct
     # returns tuple of matching genes, will go into ref_gene_id field
-    return (_find_gene_id_by_splicing(iso_readrec, annots, trust_strand=trust_strand)
+    return (_find_gene_id_by_splicing(iso_readrec, annots, stranded=stranded)
             or _find_gene_id_by_exon_overlap(iso_readrec, annots))
 
 
@@ -284,13 +284,13 @@ def get_gene_name_unknown_strand(isoform, annots):
     return None, None, None
 
 
-def get_gene_name_firstpass(isoform, annots, *, trust_strand=False):
+def get_gene_name_firstpass(isoform, annots, *, stranded=False):
     """the annotated genes of an isoform whose strand is resolved, and the annotated
-    transcript its junction chain matches.  With trust_strand only genes on the
+    transcript its junction chain matches.  With stranded only genes on the
     isoform's strand are returned, so the isoform keeps the strand of its reads"""
     transcript_id, gene_id = _get_transcript_gene_from_annot(isoform, annots)
     if transcript_id is None:
-        gene_id = _find_gene_id_by_overlap(isoform, annots, trust_strand=trust_strand)
+        gene_id = _find_gene_id_by_overlap(isoform, annots, stranded=stranded)
     return gene_id, transcript_id
 
 def add_gene_isoform(genes, gene_id, isoform, strand, is_novel):
@@ -306,7 +306,7 @@ def add_gene_isoform(genes, gene_id, isoform, strand, is_novel):
     genes[hashed_id].add_isoform(isoform)
 
 
-def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups, usage, *, trust_strand=False):
+def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups, usage, *, stranded=False):
     """Assign gene names to firstpass isoforms, building Gene objects.
 
     Returns (genes, novel_gene_isos_to_group) where:
@@ -324,7 +324,7 @@ def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups, usage,
             if gene_id is not None:
                 isoform.strand = strand
         else:
-            gene_id, isoform_id = get_gene_name_firstpass(isoform, annots, trust_strand=trust_strand)
+            gene_id, isoform_id = get_gene_name_firstpass(isoform, annots, stranded=stranded)
         # still unknown: gene identification found no gene on one strand for it
         if isoform.strand == UNKNOWN_STRAND:
             usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
@@ -337,8 +337,8 @@ def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups, usage,
                 # removing this strand correction breaks the unusual junction (due to underlying variant?) test
                 # currently just using first gene in list, ideally would use the most 5' annotated gene for this
                 # strand correction, if we want to do strand correction at all.  With
-                # trust_strand the genes are on the isoform's strand already, so this
-                # keeps the strand of its reads, as --trust_strand and --directRNA state
+                # stranded the genes are on the isoform's strand already, so this
+                # keeps the strand of its reads, as --stranded and --directRNA state
                 isoform.strand = annots.gene_to_strand[gene_id[0]]
                 add_gene_isoform(genes, gene_id, isoform, annots.gene_to_strand[gene_id[0]], is_novel=False)
             else:

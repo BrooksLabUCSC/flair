@@ -88,7 +88,7 @@ def test_adjust_both(basic_corrector):
     assert readrec.strand == expt.strand
 
 ###
-# trust_strand: the read's strand is kept and only introns on it are used
+# stranded: the read's strand is kept and only introns on it are used
 ###
 def _stranded_corrector(*supports):
     intron_support = IntronSupport()
@@ -105,24 +105,24 @@ def test_opposite_strand_support():
     readrec = _plus_read()
     assert corrector.correct_readrec(readrec) is True
     assert readrec.strand == '-'
-    assert corrector.correct_readrec(_plus_read(), trust_strand=True) is False
+    assert corrector.correct_readrec(_plus_read(), stranded=True) is False
 
-def test_trust_strand_uses_same_strand_support():
-    # the closest support is on the other strand, so it is only used without trust_strand
+def test_stranded_uses_same_strand_support():
+    # the closest support is on the other strand, so it is only used without stranded
     corrector = _stranded_corrector((1000, 2000, '-'), (1004, 2004, '+'))
     readrec = _plus_read()
     assert corrector.correct_readrec(readrec) is True
     assert (readrec.juncs, readrec.strand) == ((Junc(1000, 2000),), '-')
     readrec = _plus_read()
-    assert corrector.correct_readrec(readrec, trust_strand=True) is True
+    assert corrector.correct_readrec(readrec, stranded=True) is True
     assert (readrec.juncs, readrec.strand) == ((Junc(1004, 2004),), '+')
 
-def test_trust_strand_unknown_strand_support():
+def test_stranded_unknown_strand_support():
     # support of unknown strand can't give a strand, but the read's can
     corrector = _stranded_corrector((1000, 2000, '.'))
     assert corrector.correct_readrec(_plus_read()) is False
     readrec = _plus_read()
-    assert corrector.correct_readrec(readrec, trust_strand=True) is True
+    assert corrector.correct_readrec(readrec, stranded=True) is True
     assert readrec.strand == '+'
 
 ###

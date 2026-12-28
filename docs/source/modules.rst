@@ -40,7 +40,8 @@ The simplest alignment is minimap2 followed by ``samtools sort``, in one line:
 The reads can be FASTA or FASTQ, gzipped or not.  Stranded reads with their poly(A)
 tails still on give the most: the strand of a single exon isoform comes from the
 poly(A) tail, and ``flair fusion`` requires stranded reads.  Unstranded reads, and
-reads with the tails trimmed, are read as well.
+reads with the tails trimmed, are read as well.  How a read is stranded, and what
+``--stranded`` changes, is in :ref:`strand-label`.
 
 Options to consider:
 
@@ -212,6 +213,44 @@ as the genes of interest, rather than over the whole genome.
 - Isoform and gene ids are numbered within a run, so they are not the ids a whole-genome
   run gives the same transcripts.
 - The BAM must be indexed.
+
+.. rst-class:: module-detail
+
+.. _strand-label:
+
+Strand, and single exon reads
+-----------------------------
+
+A read's strand determines which transcripts it can be assigned to, and an alignment
+does not give it: minimap2 reports the genomic strand of the alignment, which is the
+strand of the library fragment, not of the transcript, unless the reads are
+directional.
+
+- A spliced read is stranded by its junctions.  An annotated junction, or an
+  unannotated GT-AG, is strong evidence; a GC-AG or AT-AC junction is weak, and
+  ``--trust_junctions`` takes every input junction's strand as given.
+- A read whose junctions are only weak evidence takes the strand of the gene whose
+  junction chain or exons it matches.  One matching no gene is dropped, and counted
+  as ``strand_unresolved`` in ``<output>.read_usage.tsv``.
+- An unspliced read has no strand of its own.  Its single-exon isoform's strand comes
+  from the poly(A) tails of the reads grouped at the same locus, and a group whose
+  reads give none is dropped.
+- ``--stranded``, which ``--directRNA`` implies, states that the reads are in their
+  sense orientation.  Every read then keeps its alignment's strand, is corrected only
+  with junctions on that strand, and is assigned only to transcripts on that strand.
+
+``--stranded`` changes what happens to unspliced reads in two ways:
+
+- Reads are grouped into single-exon isoforms by strand as well as by overlap, so a
+  sense and an antisense transcript at one locus are both reported.  Without it, the
+  reads of a locus are one group whichever strand they came from.
+- The internal priming check reads the 3' end alone, the end the read's strand gives.
+  Without a strand, either end in A-rich genome makes the read internally primed, so
+  reads are dropped that ``--stranded`` keeps.  ``--keep_internally_primed`` keeps
+  them in either case.
+
+``flair quantify`` does not have ``--stranded``: an unspliced read there is counted
+for the single-exon isoform it covers of either strand (:ref:`quantify-label`).
 
 
 ----
@@ -430,7 +469,7 @@ isoform's is the shorter isoform's, not the longer one's, which it does not cove
 - An unspliced read is counted for the single-exon isoform it covers more than half
   of whose ends are nearest its own, and never for a spliced isoform, as in ``flair
   transcriptome``.  An unspliced read's strand is not known, so a single-exon isoform of
-  either strand can take it.
+  either strand can take it; see :ref:`strand-label`.
 - A fusion's reads are its chimeric reads, those with a supplementary alignment or 40
   or more bases clipped at an end, aligned to its fused transcript, its pieces' exons
   in order: a read must be full-length across the fusion junctions too.  They are not
@@ -762,7 +801,7 @@ one whose 3' end lies in an annotated first exon, or within the same 100 bases o
 splice site, is a 5' fragment, whose start counts as a start.  A
 read overlapping several genes' exons is the fragment of the one whose exons share the
 most bases with it, if it's at that gene's first or last exon; a tie leaves it out.
-Without ``--trust_strand``, the genes of both strands count, as an unspliced read's
+Without ``--stranded``, the genes of both strands count, as an unspliced read's
 strand is not known.  The first and last exons are those of ``--annot_basic``, if
 given.  Other unspliced reads are left out.  It finds these events:
 

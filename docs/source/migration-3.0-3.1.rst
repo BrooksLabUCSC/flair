@@ -149,7 +149,7 @@ flair transcriptome
    * - ``--nvrna``
      - removed
      - Correcting a read's strand against the annotation is what correction does;
-       ``--trust_strand`` and ``--directRNA`` keep the alignment's strand instead.
+       ``--stranded`` and ``--directRNA`` keep the alignment's strand instead.
    * - ``--promoters``, ``--3prime_regions``, ``--gene_tss``,
        ``--no_gtf_end_adjustment``
      - removed
@@ -179,7 +179,7 @@ flair transcriptome
      - ``--sample_name``
      - Required, and recorded in the output files.
    * -
-     - ``--trust_strand``, ``--trust_junctions``, ``--normalize_ends``
+     - ``--stranded``, ``--trust_junctions``, ``--normalize_ends``
      -
    * -
      - ``--directRNA``, ``--keep_internally_primed``
