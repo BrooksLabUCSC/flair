@@ -581,7 +581,7 @@ def _contained_in_novel_iso(novel_iso_id, name, support, all_isoforms, juncs, fi
     but one with too few reads to keep can't take a well-supported isoform with it: its
     reads, which don't cover the superset's extra exons, would be left unassigned.
 
-    It is contained only in an isoform holding both its first and its last exon: with the
+    It is contained only in an isoform containing both its first and its last exon: with the
     two from different isoforms, no one isoform contains it.  Unique sequence boundaries
     come from any isoform with its junctions, whose truncated reads could otherwise look
     like this one's."""

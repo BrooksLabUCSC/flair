@@ -297,7 +297,7 @@ def _count_read_groups(ctx, gene_id, reads_by_sample, group, out):
 def _count_read_usage(out, coverage, missing, reads_by_sample):
     """Each sample's reads that flair quantify assigned to this gene's isoforms, and
     those of them the bam does not contain, which are the reads no allele group can
-    hold (read_usage)"""
+    contain (read_usage)"""
     for sample, reads in reads_by_sample.items():
         usage = out.usages.setdefault(sample, ReadUsage(sample=sample))
         usage.entered(read_usage.ALLELE_GROUPING, coverage[sample][2])
@@ -427,7 +427,7 @@ def _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample, haplo
     return alleles, blocks
 
 
-def _terminal_added(gene_id, name, terminal, wanted, reads_by_sample, group, out):
+def _terminal_added(gene_id, name, terminal, identified, reads_by_sample, group, out):
     """the terminal-exon somatic sites added to each group's sequence: those the
     group's reads that reach them all have, at least one.  Every sample's reads count,
     the normal's of a pair included: a group's sequence represents that group's reads,
@@ -435,7 +435,7 @@ def _terminal_added(gene_id, name, terminal, wanted, reads_by_sample, group, out
     somatic site contains no normal read anyway, the normal having no somatic allele."""
     added = collections.defaultdict(list)
     for key in terminal[name]:
-        for g in sorted(wanted):
+        for g in sorted(identified):
             seen = [info.alleles.get(key) for reads in reads_by_sample.values() for info in reads.values()
                     if info.isoform == name and group(info) == g and info.alleles.get(key) is not None]
             n_alt = seen.count('alt')
@@ -454,8 +454,8 @@ def _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, termi
     # the groups the reads show, not PHASED_HAPLOTYPES: H1 and H2 were written for an
     # isoform with no tagged read, read support 0 and no sample, and the untagged
     # group got no sequence at all
-    wanted = {g for g in groups if not g.endswith(UNKNOWN_SET)}
-    haplotypes = {g.partition('-')[0] for g in wanted}
+    identified = {g for g in groups if not g.endswith(UNKNOWN_SET)}
+    haplotypes = {g.partition('-')[0] for g in identified}
     alleles, blocks = _haplotype_alleles(ctx, gene_id, name, iso, germline, reads_by_sample,
                                          haplotypes, read_haplotype, out)
     for key in low_depth:
@@ -464,7 +464,7 @@ def _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, termi
                                  f'{variant_label(key)}: fewer than {ctx.min_normal_depth} normal reads, germline '
                                  'can\'t be ruled out; kept as somatic, as --variant or --somatic_vcf gives it'])
 
-    added = _terminal_added(gene_id, name, terminal, wanted, reads_by_sample, group, out)
+    added = _terminal_added(gene_id, name, terminal, identified, reads_by_sample, group, out)
 
     # the reference CDS and protein, to compare each group's with.  An isoform the annotation
     # calls productive although its stop is premature stays exempt from the premature stop rule
@@ -472,7 +472,7 @@ def _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, termi
     ref_prod, ref_protein, _, _ = call_cds(iso, ref_seq, ref_origins, ref_sizes, False)
     exempt = iso.productivity == 'PRO' and ref_prod == 'PTC'
     germline_protein = {}
-    for g in sorted(wanted):
+    for g in sorted(identified):
         hap, _, sid = g.partition('-')
         variants = alleles.get(hap, []) + list(sets_by_id.get(sid, ())) + added[g]
         seq, origins, sizes, skipped = build_transcript(ctx.genome, iso, variants)

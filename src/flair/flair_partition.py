@@ -467,7 +467,7 @@ def report_stats(part_counts):
 
 def _build_checked_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
                               part_merge_dist, regions, part_fh, part_counts):
-    "the partitions written, with regions that hold no input reported as an error"
+    "the partitions written, with regions that contain no input reported as an error"
     build_partitions(bed_files, bam_files, gtf_files, nthreads, min_partition_items,
                      part_merge_dist, regions, part_fh, part_counts)
     if (regions is not None) and (part_counts.part_count == 0):

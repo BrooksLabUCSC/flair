@@ -175,8 +175,8 @@ class AnnotsByChrom:
     when first requested, as a flair transcriptome partition makes it for its region.
 
     The last KEPT_CHROMS are kept: a run works through the isoforms in position order,
-    so it asks for one chromosome at a time, and keeping every one it had touched held
-    a whole genome's gene exon sets and junction maps beside the GtfData they are
+    so it requests one chromosome at a time, and keeping every one it had touched
+    retained a whole genome's gene exon sets and junction maps beside the GtfData they are
     built from.  More than one, since a fusion isoform has pieces on two."""
 
     # chromosomes whose AnnotData is kept, the one in hand and those of a fusion's pieces

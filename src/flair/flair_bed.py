@@ -138,7 +138,7 @@ class FlairBed(Bed):
 
     def get_named_extra_attrs(self):
         """the extra columns that have a value, as (name, value) in column order.
-        transcript_class is written whatever it holds, as every row has one"""
+        transcript_class is written whatever its value, as every row has one"""
         values = (('ref_transcript_id', self.ref_transcript_id),
                   ('ref_gene_mappings', strArrayJoin(self.ref_gene_mappings) if self.ref_gene_mappings else None),
                   ('read_support', self.read_support),

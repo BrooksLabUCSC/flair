@@ -250,7 +250,7 @@ def _find_gene_id_by_exon_overlap(iso_readrec, annots):
 
 def _find_gene_id_by_overlap(iso_readrec, annots, *, trust_strand=False):
     """Find gene_id for an isoform without a matching junction chain, using junction or exon overlap."""
-    # this all requires that we already trust the strand of the transcript
+    # this all requires that the strand of the transcript is already correct
     # returns tuple of matching genes, will go into ref_gene_id field
     return (_find_gene_id_by_splicing(iso_readrec, annots, trust_strand=trust_strand)
             or _find_gene_id_by_exon_overlap(iso_readrec, annots))

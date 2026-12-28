@@ -98,7 +98,7 @@ def add_subparser(subparsers):
 def diffsplice_cmd(args):
     if bool(args.condition_a) != bool(args.condition_b):
         # checked here as well as in select_condition_pair, which only runs when
-        # testing is asked for; --condition_b alone would otherwise be ignored.
+        # testing is requested; --condition_b alone would otherwise be ignored.
         # raise, not return 1: flair_cli discards the return value, so
         # flair diffsplice --condition_a X printed a line and exited 0 having
         # done no testing at all
@@ -158,7 +158,7 @@ def diff_splice(*, isoform_bed, counts_matrix, output, threads, test, min_samps_
     check_isoform_ids(isoform_bed, counts_matrix)
 
     # the event tables DRIMSeq is given and its diagnostics, in a directory of this
-    # run's own, removed at the end unless they were asked for
+    # run's own, removed at the end unless they were requested
     workdir = make_run_temp_dir(output, temp_dir)
 
     with keep_or_remove(workdir, keep_intermediate):

@@ -473,7 +473,7 @@ def calculate_sig(*, counts_matrix, output, condition_a, condition_b, min_expres
     _check_sample_design(quant_table_tsv, groups, batches)
 
     # the unfiltered tables and the R scripts' other intermediates, in a directory
-    # of this run's own, removed at the end unless they were asked for
+    # of this run's own, removed at the end unless they were requested
     workdir = make_run_temp_dir(output, temp_dir)
 
     with keep_or_remove(workdir, keep_intermediate):

@@ -39,7 +39,7 @@ class FlankedJunc(namedtuple("FlankedJunc", ("junc", "prev_exon_start", "next_ex
     __slots__ = ()
 
 def event_quant_path(args, event):
-    "the file one event type is written to, gzipped when asked for"
+    "the file one event type is written to, gzipped when requested"
     path = f'{args.out_prefix}.{event}.events.quant.tsv'
     return path + '.gz' if args.compress else path
 

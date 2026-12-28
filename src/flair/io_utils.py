@@ -53,7 +53,7 @@ def make_run_temp_dir(out_prefix, temp_dir=None):
 @contextmanager
 def keep_or_remove(run_dir, keep):
     """Remove the run's temporary directory at the end, or report where it is when
-    it was asked for.  It goes on a failure too, so a run leaves nothing of its
+    it was requested.  It goes on a failure too, so a run leaves nothing of its
     own."""
     try:
         yield run_dir

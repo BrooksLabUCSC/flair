@@ -69,7 +69,7 @@ def check_input_files(files):
 def check_inputs_not_outputs(outputs, files):
     """no input of a run is one of the files it writes, which would destroy it.  An
     output prefix that is also where an input was written makes this reachable:
-    combining a combined transcriptome in the directory holding it, or a mistyped
+    combining a combined transcriptome in the directory containing it, or a mistyped
     --output.  outputs is every path the run writes; files maps what an input is, for
     the message, to its path or to several, as check_input_files takes them"""
     written = {os.path.realpath(path) for path in outputs}
@@ -146,7 +146,7 @@ def check_annotation(gtf_data, genome, *, region_filtered=False):
     """A parsed annotation has transcripts, on the genome's sequences.  An annotation
     that matches nothing is otherwise the same as no annotation at all: the run
     finishes, with fewer isoforms and none of them named.  With region_filtered the
-    parse kept only the transcripts of the regions asked for, so having none of them is
+    parse kept only the transcripts of the regions requested, so having none of them is
     not an error."""
     chroms = set(gtf_data.get_chroms())
     if len(chroms) == 0:

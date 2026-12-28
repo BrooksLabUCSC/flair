@@ -29,9 +29,9 @@ RETIRED_EVERYWHERE = {
 }
 
 _STRINGENT = ("has been removed: a read must be full length on an isoform to count toward it, "
-              "which --stringent asked for")
+              "which --stringent requested")
 _CHECK_SPLICE = ("has been removed: a read must align accurately at the splice sites to count "
-                 "toward an isoform, which --check_splice asked for")
+                 "toward an isoform, which --check_splice requested")
 _NO_STRINGENT = ("has been removed, with {other}: they counted reads that do not support an "
                  "isoform toward it, the first by dropping the requirement that the read be full "
                  "length on it, the second by dropping the check that it aligns accurately at the "
@@ -304,7 +304,7 @@ class RetiredCheckParser(argparse.ArgumentParser):
 
 def _bundled_short_options(retired, parser):
     """the retired names argparse would read as a live short option with its value,
-    as -of is -o with the value f.  Such a name cannot be told from a command line
+    as -of is -o with the value f.  Such a name cannot be distinguished from a command line
     the parser accepts, and reporting it stops a run that is correct"""
     return sorted(name for name in retired
                   if len(name) > 2 and not name.startswith('--')

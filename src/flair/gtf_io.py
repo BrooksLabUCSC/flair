@@ -645,7 +645,7 @@ def _load_gtf_records(gtf_file, gtf_data, transcript_id_to_exons, transcript_id_
     """load the records into gtf_data and the dicts; returns the number of transcript
     records read.  transcript_ids_read takes the id of every transcript line, those
     the region filter drops as well, so that an exon line of a transcript the file
-    never declares can be told from one the filter dropped"""
+    never declares can be distinguished from one the filter dropped"""
     chroms = None if regions_by_chrom is None else set(regions_by_chrom)
     transcripts_read = 0
     for rec in _gtf_record_iter(gtf_file, include_features, attrs_parser, chroms):
@@ -721,7 +721,7 @@ def _add_children(gtf_file, transcript, exons, cds_recs, start_codon):
 
 def _resolve_gtf_records(gtf_file, gtf_data, transcript_id_to_exons, transcript_id_to_cds_recs, transcript_id_to_start_codons):
     """add exon and CDS records to transcripts and sort.  The exons of the transcripts
-    the region filter dropped are dropped with them, rather than held until the parse
+    the region filter dropped are dropped with them, rather than retained until the parse
     returns: a region of one locus read every exon line of its chromosome"""
     kept = set()
     for transcript in gtf_data.transcripts:

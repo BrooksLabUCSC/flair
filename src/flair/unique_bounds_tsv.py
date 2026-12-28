@@ -21,7 +21,7 @@ from flair.pycbio.tsv import TsvReader, TsvWriter
 
 COLUMNS = ('isoform_id', 'side', 'distance')
 
-# a side as the code holds it: the isoform's own 5' and 3' ends, whatever strand it
+# a side as the code stores it: the isoform's own 5' and 3' ends, whatever strand it
 # is on.  covers_unique_bounds maps them to the genome
 FIVE_PRIME = 0
 THREE_PRIME = 1

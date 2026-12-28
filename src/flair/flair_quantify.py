@@ -917,7 +917,7 @@ def write_cpm_matrix(cpm_tsv, samples, rows, totals):
             writer.writeCountsRow(CountsRow(row.gene_id, row.isoform_id, cpm))
 
 def _count_batch_sample(assigned, counts, waiting_sample, num_samples, i, generate_map):
-    "one sample's assignments of one batch added to its counts, and its reads held for its map"
+    "one sample's assignments of one batch added to its counts, and its reads retained for its map"
     for name, reads in assigned.items():
         counts.setdefault(name, [0] * num_samples)[i] += len(reads) if generate_map else reads
         if generate_map:
@@ -931,7 +931,7 @@ def _write_finished_isoforms(writer, waiting_sample, own):
 def _collect_batch_results(batch_isoforms, results_iter, counts, waiting, map_writers,
                            num_samples, generate_map):
     """Each batch's counts per sample, and its reads written to each sample's map as the
-    batch that owns an isoform finishes, so no map holds every read at once.  What is
+    batch that owns an isoform finishes, so no map contains every read at once.  What is
     left over at the end is the isoforms no batch owned."""
     for own, results in zip(batch_isoforms, results_iter):
         for i, assigned in enumerate(results):

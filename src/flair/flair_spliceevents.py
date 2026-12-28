@@ -294,8 +294,8 @@ def _run_region(*, partition, gtf_data, junction_corrector, args, allsamples, re
 
 def write_counts_sample_info(output, sample_infos):
     """The conditions of the counts table's columns, beside it, as flair quantify
-    writes them, so that flair diffexp reads the events without a file written by
-    hand.  A manifest that names no conditions gets none."""
+    writes them, so that flair diffexp reads the events without a file the user
+    writes.  A manifest that names no conditions gets none."""
     if sample_infos is None:
         return
     counts_tsv = compressed_path(output + '.spliceevents.counts.tsv')

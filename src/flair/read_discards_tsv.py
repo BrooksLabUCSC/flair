@@ -36,7 +36,7 @@ COLUMNS = ('read', 'aln', 'sample', 'region', 'stage', 'reason', 'detail')
 TYPE_MAP = {'read': str, 'aln': str, 'sample': str, 'region': str, 'stage': str,
             'reason': str, 'detail': str}
 
-# what aln holds, by what the alignment is
+# what aln contains, by what the alignment is
 PRIMARY = 'p'
 SECONDARY = 's'
 SUPPLEMENTARY = 'S'

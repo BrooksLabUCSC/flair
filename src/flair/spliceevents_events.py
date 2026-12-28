@@ -339,19 +339,20 @@ def _exon_skip_event(caller, info, exon, exon_outers, inc, exc, es_juncs, seen):
     if not (caller.supported(inc) and caller.supported(exc) and caller.alternative(inc, tot)):
         return None
     # the skipping junctions whose inclusion is a large enough part of the event
-    good = {outer for outer in exon_outers if caller.supported(info.junc_pairs[_flanking(outer, exon)])
-            and caller.alternative(info.junc_pairs[_flanking(outer, exon)], tot)}
-    flanking = {j for outer in good for j in _flanking(outer, exon)}
+    alternative = {outer for outer in exon_outers if caller.supported(info.junc_pairs[_flanking(outer, exon)])
+                   and caller.alternative(info.junc_pairs[_flanking(outer, exon)], tot)}
+    flanking = {j for outer in alternative for j in _flanking(outer, exon)}
     event = caller.event('es', *exon, tot)
     event.introns = {j for outer in exon_outers for j in _flanking(outer, exon)} | (exon_outers & info.juncs.keys())
-    event.add('inc', inc, flanking, (), good, [exon], [junction_blocks(outer, [exon]) for outer in good])
-    event.add('exc', exc, (), flanking, good, [exon])
-    for outer in good:
+    event.add('inc', inc, flanking, (), alternative, [exon],
+              [junction_blocks(outer, [exon]) for outer in alternative])
+    event.add('exc', exc, (), flanking, alternative, [exon])
+    for outer in alternative:
         for j in _flanking(outer, exon):
             add_counts(es_juncs.setdefault(j, {}), outer, info.junc_pairs[_flanking(outer, exon)])
-    ref = good or exon_outers
+    ref = alternative or exon_outers
     event.totoverlap = caller.covering((max(j[0] for j in ref), min(j[1] for j in ref)))
-    seen.add(frozenset(good | flanking))
+    seen.add(frozenset(alternative | flanking))
     return event
 
 
