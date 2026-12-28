@@ -91,6 +91,15 @@ def _parse_manifest_line(where, line, field_counts, line_format, file_fields):
     return fields
 
 
+def _read_manifest_lines(fh, rows, path, field_counts, line_format, file_fields):
+    "each line of an open manifest, parsed into rows; blank and '#' lines are left out"
+    for lineno, line in enumerate(fh, 1):
+        line = line.rstrip('\r\n')
+        if (line.strip() != '') and not line.startswith('#'):
+            rows.append(_parse_manifest_line(f'{path}:{lineno}', line, field_counts,
+                                             line_format, file_fields))
+
+
 def read_manifest_rows(path, field_counts, line_format, file_fields, *, named='samples'):
     """A manifest's rows, each a list of its tab-separated fields, for a line each but
     blank lines and '#' comments.  A line has one of field_counts fields, none of them
@@ -101,10 +110,7 @@ def read_manifest_rows(path, field_counts, line_format, file_fields, *, named='s
     rows = []
     # plain or compressed, as every flair text input may be
     with fileOps.opengz(path) as fh:
-        for lineno, line in enumerate(fh, 1):
-            line = line.rstrip('\r\n')
-            if (line.strip() != '') and not line.startswith('#'):
-                rows.append(_parse_manifest_line(f'{path}:{lineno}', line, field_counts, line_format, file_fields))
+        _read_manifest_lines(fh, rows, path, field_counts, line_format, file_fields)
     if len(rows) == 0:
         raise FlairInputDataError(f'{path}: manifest has no {named}')
     names = [row[0] for row in rows]

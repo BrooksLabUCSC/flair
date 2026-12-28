@@ -854,13 +854,10 @@ def correct_se_strand_polyA(read_group, se_support):
     left_polyA_frac = left_polyA_count / num_reads
     right_polyA_frac = right_polyA_count / num_reads
 
-    if abs(left_polyA_frac - right_polyA_frac) > MIN_POLYA_FRAC_DIFF_FOR_SE_STRANDING:
-        if max((left_polyA_count, right_polyA_count)) >= se_support:
-            if right_polyA_count > left_polyA_count:
-                return '+'
-            else:
-                return '-'
-    return None
+    if (abs(left_polyA_frac - right_polyA_frac) <= MIN_POLYA_FRAC_DIFF_FOR_SE_STRANDING
+            or max((left_polyA_count, right_polyA_count)) < se_support):
+        return None
+    return '+' if right_polyA_count > left_polyA_count else '-'
 
 def _group_se_reads_by_overlap(reads):
     """Group single-exon reads into clusters by coordinate overlap."""
@@ -2062,38 +2059,53 @@ def combine_chunks(args, output, partitions):
         combine_temp_files_by_suffix(output, [p.file_prefix for p in partitions], [READ_DISCARDS_SUFFIX],
                                      headers=(READ_DISCARDS_SUFFIX,), compress=True)
 
+class _RunIds:
+    """The id given to each isoform, gene and protein of a run, in the order the
+    joined BED lists them, by the hash the partitions named it with."""
+
+    def __init__(self):
+        self.iso_hash_to_id = {}
+        self.gene_hash_to_id = {}
+        self.aaseq_to_id = {}
+
+    @staticmethod
+    def _id_of(table, key, prefix):
+        "the id of key, a new one in prefix's series the first time it is seen"
+        if key not in table:
+            table[key] = f'{prefix}{len(table) + 1:08d}'
+        return table[key]
+
+    def rename(self, bed_rec, joined):
+        "the record with its hashes replaced by the ids of this run"
+        if bed_rec.name in self.iso_hash_to_id:
+            # one id on two isoforms, which the counts matrix and the read map
+            # would contain as one; the names are hashes of the exons (store_by_name)
+            raise FlairError(f'two isoforms of {joined} have the name {bed_rec.name}, '
+                             f'the second at {bed_rec.chrom}:{bed_rec.chromStart}-{bed_rec.chromEnd}; '
+                             'report it at https://github.com/BrooksLabUCSC/flair/issues with this message')
+        bed_rec.name = self._id_of(self.iso_hash_to_id, bed_rec.name, 'FLT')
+        bed_rec.gene_id = self._id_of(self.gene_hash_to_id, bed_rec.gene_id, 'FLG')
+        if bed_rec.aaseq_id is not None:
+            bed_rec.aaseq_id = self._id_of(self.aaseq_to_id, bed_rec.aaseq_id, 'FLP')
+        return bed_rec
+
+
+def _write_renamed_isoforms(joined, run_ids, fh):
+    "each isoform of the joined BED, under the ids of this run"
+    for bed_rec in BedReader(joined, bedClass=FlairBed):
+        run_ids.rename(bed_rec, joined).write(fh)
+
+
 def get_new_ids(output):
     """the run's isoform BED, written from the joined one with an id per isoform, gene
     and protein in place of the hashes, and the map from hash to isoform id for the
     other files"""
     joined = output + JOINED_PREFIX + '.isoforms.bed'
-    iso_hash_to_id, gene_hash_to_id, aaseq_to_id = {}, {}, {}
-    iso_count, gene_count, aaseq_count = 1, 1, 1
+    run_ids = _RunIds()
     with open_sorted_bed(compressed_path(output + '.isoforms.bed')) as fh:
-        for bed_rec in BedReader(joined, bedClass=FlairBed):
-            if bed_rec.name in iso_hash_to_id:
-                # one id on two isoforms, which the counts matrix and the read map
-                # would contain as one; the names are hashes of the exons (store_by_name)
-                raise FlairError(f'two isoforms of {joined} have the name {bed_rec.name}, '
-                                 f'the second at {bed_rec.chrom}:{bed_rec.chromStart}-{bed_rec.chromEnd}; '
-                                 'report it at https://github.com/BrooksLabUCSC/flair/issues with this message')
-            iso_hash_to_id[bed_rec.name] = f'FLT{iso_count:08d}'
-            iso_count += 1
-            if bed_rec.gene_id not in gene_hash_to_id:
-                gene_id = f'FLG{gene_count:08d}'
-                gene_hash_to_id[bed_rec.gene_id] = gene_id
-                gene_count += 1
-            if bed_rec.aaseq_id is not None and bed_rec.aaseq_id not in aaseq_to_id:
-                aaseq_id = f'FLP{aaseq_count:08d}'
-                aaseq_to_id[bed_rec.aaseq_id] = aaseq_id
-                aaseq_count += 1
-            bed_rec.name = iso_hash_to_id[bed_rec.name]
-            bed_rec.gene_id = gene_hash_to_id[bed_rec.gene_id]
-            if bed_rec.aaseq_id is not None:
-                bed_rec.aaseq_id = aaseq_to_id[bed_rec.aaseq_id]
-            bed_rec.write(fh)
-    write_aaseqs(compressed_path(output + '.aaseq.tsv'), aaseq_to_id)
-    return iso_hash_to_id
+        _write_renamed_isoforms(joined, run_ids, fh)
+    write_aaseqs(compressed_path(output + '.aaseq.tsv'), run_ids.aaseq_to_id)
+    return run_ids.iso_hash_to_id
 
 def _write_renamed_rows(in_fh, fh, iso_hash_to_id):
     """the header, then each row whose first field is an isoform of the output under its

@@ -207,6 +207,16 @@ def do_mtc_ttest(rows, norm_rows, gene_to_tot_counts, ref_cols, test_cols, unrep
     return allids, alldeltas, corrpval
 
 
+def _write_significant_usage_changes(out, allids, alldeltas, corrpval):
+    "the isoforms whose adjusted p-value is under 0.05, with their usage change"
+    for i in range(len(corrpval)):
+        gene_id, isoform_id = allids[i]
+        if corrpval[i] < 0.05:
+            out.writeColumns(gene_id=gene_id, isoform_id=isoform_id,
+                             delta_usage=round(alldeltas[i], 3),
+                             adj_pval=corrpval[i])
+
+
 def get_sig_from_norm_by_gene(outname, rows, norm_rows, ref_cols, test_cols, unreported, counts_format):
     """
     This function runs t-tests with multiple testing correction on isoform counts normalized by gene
@@ -219,12 +229,7 @@ def get_sig_from_norm_by_gene(outname, rows, norm_rows, ref_cols, test_cols, unr
                                                test_cols, unreported, counts_format)
 
     with iso_usage_change_writer(outname) as out:
-        for i in range(len(corrpval)):
-            gene_id, isoform_id = allids[i]
-            if corrpval[i] < 0.05:
-                out.writeColumns(gene_id=gene_id, isoform_id=isoform_id,
-                                 delta_usage=round(alldeltas[i], 3),
-                                 adj_pval=corrpval[i])
+        _write_significant_usage_changes(out, allids, alldeltas, corrpval)
 
 def add_counts_row(genes, isoforms, row):
     """add one counts row to its gene and to the isoform table.  The ids do not

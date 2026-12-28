@@ -526,29 +526,46 @@ def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, cl
     (single_exon_isoform), in this batch or not.  Reads counted for a fusion
     (count_fusions), fusion_reads, are skipped.  The alignments read, those the batch
     counts and what became of each are counted into usage, a ReadUsage."""
-    direct, num_realign, num_intake = {}, 0, 0
-    fetched = 0
-    loci, prev_end = batch['loci'], batch['prev_end']
+    direct = {}
     with open(fasta, 'w') as fa_fh, open(clipping, 'w') as clip_fh:
-        for read in _batch_alignments(bam_file, batch):
-            fetched += 1
-            reason = _batch_intake_reason(read, loci, prev_end, fusion_reads)
-            if reason is not None:
-                usage.discard(read_usage.BATCH_INTAKE, reason, read.query_name,
-                              unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
-            else:
-                num_intake += 1
-                num_realign += _assign_batch_read(read, direct, fa_fh, clip_fh, chains=chains,
-                                                  genome=genome, trust_ends=trust_ends,
-                                                  se_index=se_index, usage=usage)
-    usage.entered(read_usage.BATCH_INTAKE, fetched, unit=read_usage.ALIGNMENT)
-    usage.left(read_usage.BATCH_INTAKE, num_intake, unit=read_usage.ALIGNMENT)
-    usage.entered(read_usage.DIRECT_ASSIGNMENT, num_intake)
+        intake = _take_batch_alignments(bam_file, batch, direct, fa_fh, clip_fh,
+                                        fusion_reads=fusion_reads, chains=chains, genome=genome,
+                                        trust_ends=trust_ends, se_index=se_index, usage=usage)
+    usage.entered(read_usage.BATCH_INTAKE, intake.fetched, unit=read_usage.ALIGNMENT)
+    usage.left(read_usage.BATCH_INTAKE, intake.taken, unit=read_usage.ALIGNMENT)
+    usage.entered(read_usage.DIRECT_ASSIGNMENT, intake.taken)
     # a read passed to the realignment goes no further in this stage, and is what
     # enters the next one
-    usage.count(read_usage.DIRECT_ASSIGNMENT, read_usage.REALIGNED, num_realign)  # a handoff, not a discard
+    usage.count(read_usage.DIRECT_ASSIGNMENT, read_usage.REALIGNED, intake.realign)  # a handoff, not a discard
     usage.left(read_usage.DIRECT_ASSIGNMENT, sum(len(reads) for reads in direct.values()))
-    return direct, num_realign, num_intake
+    return direct, intake.realign, intake.taken
+
+
+class BatchIntake(NamedTuple):
+    "a batch's alignments: those read, those taken in, and those written for realignment"
+    fetched: int
+    taken: int
+    realign: int
+
+
+def _take_batch_alignments(bam_file, batch, direct, fa_fh, clip_fh, *, fusion_reads,
+                           chains, genome, trust_ends, se_index, usage):
+    """each alignment of the batch, counted into usage: one the batch takes in is
+    assigned directly or written to fa_fh and clip_fh for realignment"""
+    fetched = taken = realign = 0
+    loci, prev_end = batch['loci'], batch['prev_end']
+    for read in _batch_alignments(bam_file, batch):
+        fetched += 1
+        reason = _batch_intake_reason(read, loci, prev_end, fusion_reads)
+        if reason is not None:
+            usage.discard(read_usage.BATCH_INTAKE, reason, read.query_name,
+                          unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
+        else:
+            taken += 1
+            realign += _assign_batch_read(read, direct, fa_fh, clip_fh, chains=chains,
+                                          genome=genome, trust_ends=trust_ends,
+                                          se_index=se_index, usage=usage)
+    return BatchIntake(fetched, taken, realign)
 
 def read_count_sam_results(counts_file, read_map_file, assigned):
     """Add count_sam_transcripts' assignments, from its read map, or its counts without
@@ -740,12 +757,17 @@ def write_fusion_reference(fusions, genome, temp_prefix):
     counts for a fusion only full-length across all of them, with each splice site,
     those of the fusion junctions too, checked as for any isoform."""
     with open(temp_prefix + 'fusions.bed', 'w') as fh_bed, open(temp_prefix + 'fusions.fa', 'w') as fh_fa:
-        for name, pieces in fusions.items():
-            seq, sizes = fused_transcript(pieces, genome)
-            fh_fa.write('>' + name + '\n' + seq + '\n')
-            starts = [sum(sizes[:i]) for i in range(len(sizes))]
-            fh_bed.write('\t'.join([name, '0', str(len(seq)), name, '0', '+', '0', '0', '0', str(len(sizes)),
-                                    ','.join(map(str, sizes)) + ',', ','.join(map(str, starts)) + ',']) + '\n')
+        _write_fusion_records(fusions, genome, fh_bed, fh_fa)
+
+
+def _write_fusion_records(fusions, genome, fh_bed, fh_fa):
+    "each fusion's fused transcript as a fasta record and a BED record of its exons"
+    for name, pieces in fusions.items():
+        seq, sizes = fused_transcript(pieces, genome)
+        fh_fa.write('>' + name + '\n' + seq + '\n')
+        starts = [sum(sizes[:i]) for i in range(len(sizes))]
+        fh_bed.write('\t'.join([name, '0', str(len(seq)), name, '0', '+', '0', '0', '0', str(len(sizes)),
+                                ','.join(map(str, sizes)) + ',', ','.join(map(str, starts)) + ',']) + '\n')
 
 def _fusion_piece_spans(fusions):
     "chrom -> the spans of the fusions' pieces on it, overlapping ones merged"
@@ -911,10 +933,15 @@ def write_cpm_matrix(cpm_tsv, samples, rows, totals):
     fragmented, so the counts are not normalized by isoform length."""
     scales = [total / 1e6 for total in totals]
     with cpm_writer(cpm_tsv, samples) as writer:
-        for row in rows:
-            cpm = [round(count / scale, 5) if scale > 0 else 0
-                   for count, scale in zip(row.counts, scales)]
-            writer.writeCountsRow(CountsRow(row.gene_id, row.isoform_id, cpm))
+        _write_cpm_rows(writer, rows, scales)
+
+
+def _write_cpm_rows(writer, rows, scales):
+    "each counts row scaled to counts per million, a sample with no reads counted zero"
+    for row in rows:
+        cpm = [round(count / scale, 5) if scale > 0 else 0
+               for count, scale in zip(row.counts, scales)]
+        writer.writeCountsRow(CountsRow(row.gene_id, row.isoform_id, cpm))
 
 def _count_batch_sample(assigned, counts, waiting_sample, num_samples, i, generate_map):
     "one sample's assignments of one batch added to its counts, and its reads retained for its map"

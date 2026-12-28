@@ -75,14 +75,19 @@ def generate_transcriptome_reference(temp_prefix, annots, chrom, genome):
 
 def _write_reads_subset(in_fasta, out_fasta, skip):
     "write the reads of a FASTA not named in skip; returns the number written"
-    nwritten, keep = 0, False
     with open(in_fasta) as in_fh, open(out_fasta, 'w') as out_fh:
-        for line in in_fh:
-            if line.startswith('>'):
-                keep = line[1:].split()[0] not in skip
-                nwritten += keep
-            if keep:
-                out_fh.write(line)
+        return _write_fasta_lines_kept(in_fh, out_fh, skip)
+
+
+def _write_fasta_lines_kept(in_fh, out_fh, skip):
+    "the lines of each read not named in skip; returns how many reads were written"
+    nwritten, keep = 0, False
+    for line in in_fh:
+        if line.startswith('>'):
+            keep = line[1:].split()[0] not in skip
+            nwritten += keep
+        if keep:
+            out_fh.write(line)
     return nwritten
 
 def identify_good_match_to_annot(temp_prefix, region, annots, genome, bam_file, *, no_align_to_annot, directRNA,

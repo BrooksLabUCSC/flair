@@ -470,6 +470,18 @@ def transcriptomic_piece(read, genetoinfo, intronLocs, intronToGenome, sharing, 
     return ReadPiece(PieceEnd(qstart, refend), PieceEnd(qend, refstart), genename, genedir, refchr)
 
 
+def _collect_read_pieces(bam_file, read_to_pieces, low_quality, *, mode, piece_of, min_mapq, only_reads):
+    """each chimeric alignment of the open BAM, added to read_to_pieces by read name;
+    a genomic read below min_mapq is named in low_quality instead"""
+    for read in bam_file:
+        if mode == 'genomic' and is_low_quality(read, min_mapq):
+            low_quality.add(read.query_name)
+        if read.is_mapped and not read.is_secondary and read.has_tag('SA') \
+                and (mode == 'genomic' or not read.is_reverse) \
+                and (only_reads is None or read.query_name in only_reads):
+            read_to_pieces.setdefault(read.query_name, []).append(piece_of(read))
+
+
 def read_pieces(mode, bam, piece_of, min_mapq, only_reads):
     """read -> its chimeric pieces, made by piece_of.  Aligned to transcripts, a piece must
     be on the transcript's strand.  Mapping quality is only used for genome alignments:
@@ -480,13 +492,8 @@ def read_pieces(mode, bam, piece_of, min_mapq, only_reads):
     low_quality = set()
     read_to_pieces = {}
     with pysam.AlignmentFile(bam, "rb") as bam_file:
-        for read in bam_file:
-            if mode == 'genomic' and is_low_quality(read, min_mapq):
-                low_quality.add(read.query_name)
-            if read.is_mapped and not read.is_secondary and read.has_tag('SA') \
-                    and (mode == 'genomic' or not read.is_reverse) \
-                    and (only_reads is None or read.query_name in only_reads):
-                read_to_pieces.setdefault(read.query_name, []).append(piece_of(read))
+        _collect_read_pieces(bam_file, read_to_pieces, low_quality, mode=mode, piece_of=piece_of,
+                             min_mapq=min_mapq, only_reads=only_reads)
     for read in low_quality:
         read_to_pieces.pop(read, None)
     return read_to_pieces, low_quality

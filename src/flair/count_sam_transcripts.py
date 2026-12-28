@@ -846,12 +846,17 @@ def read_clipping(trimmedreads):
     so it is an error rather than the last line taking precedence."""
     readstoclipping = {}
     with open(trimmedreads) as fh:
-        for line in fh:
-            rname, left_clipping, right_clipping = line.rstrip().split('\t')
-            if rname in readstoclipping:
-                raise repeated_read_id_error(rname)
-            readstoclipping[rname] = EndPair(int(left_clipping), int(right_clipping))
+        _read_clipping_rows(fh, readstoclipping)
     return readstoclipping
+
+
+def _read_clipping_rows(fh, readstoclipping):
+    "each row of an open clipping file, read into readstoclipping by read name"
+    for line in fh:
+        rname, left_clipping, right_clipping = line.rstrip().split('\t')
+        if rname in readstoclipping:
+            raise repeated_read_id_error(rname)
+        readstoclipping[rname] = EndPair(int(left_clipping), int(right_clipping))
 
 def _read_alignment(read, samfile):
     "one alignment of a read to a transcript, as get_best_transcript compares them"

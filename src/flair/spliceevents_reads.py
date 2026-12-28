@@ -41,6 +41,15 @@ def _correct_from_alignments(bam_file, temp_prefix, region, annots, genome, wind
                                check_motifs=not trust_junctions, windows=windows)
 
 
+def _write_region_read_fasta(bam, out, region, windows):
+    """the region's primary reads as FASTA, in each read's own orientation; one with
+    no SEQ has no sequence to align to the transcripts and is left out"""
+    for read in fetch_reads(bam, region.name, region.start, region.end, windows):
+        sequence = None if (read.is_secondary or read.is_supplementary) else read.get_forward_sequence()
+        if sequence is not None:
+            out.write(f'>{read.query_name}\n{sequence}\n')
+
+
 def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junction_corrector, *,
                          no_align_to_annot, trust_strand, trust_junctions, quality, keep_supplementary,
                          usage, windows=None):
@@ -56,10 +65,7 @@ def correct_sample_reads(region, work_dir, bamfile_name, genome, annots, junctio
     # and get_forward_sequence gives None, which was written as the literal None;
     # its junctions are corrected from its alignment either way
     with pysam.AlignmentFile(bamfile_name, 'rb') as bam, open(temp_prefix + '.reads.fasta', 'w') as out:
-        for read in fetch_reads(bam, region.name, region.start, region.end, windows):
-            sequence = None if (read.is_secondary or read.is_supplementary) else read.get_forward_sequence()
-            if sequence is not None:
-                out.write(f'>{read.query_name}\n{sequence}\n')
+        _write_region_read_fasta(bam, out, region, windows)
     sj_to_ends = {}
     try:
         with pysam.AlignmentFile(bamfile_name, 'rb') as bam_file:
@@ -122,11 +128,16 @@ def _read_headerless_chains(path):
     "the read chains of an earlier spliceevents' file, without header or fragments"
     chains = []
     with open(path) as fh:
-        for line in fh:
-            genes, _, juncs, strand, ends, *fragment = line.rstrip('\n').split('\t')
-            chains.append(ReadChain(tuple(genes.split(',')) if genes else (), _ranges(juncs), strand,
-                                    [ReadEnds(*pair) for pair in _ranges(ends)], *fragment))
+        _read_chain_lines(fh, chains)
     return chains
+
+
+def _read_chain_lines(fh, chains):
+    "each line of an open headerless chain file, read into chains"
+    for line in fh:
+        genes, _, juncs, strand, ends, *fragment = line.rstrip('\n').split('\t')
+        chains.append(ReadChain(tuple(genes.split(',')) if genes else (), _ranges(juncs), strand,
+                                [ReadEnds(*pair) for pair in _ranges(ends)], *fragment))
 
 
 def read_read_chains(path):

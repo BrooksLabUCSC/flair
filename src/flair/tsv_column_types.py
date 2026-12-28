@@ -79,10 +79,18 @@ def read_header_columns(tsv):
     TsvReader reads it: a name containing a quote is written quoted, and splitting the
     line on tabs gave a name the readers of the same file do not have."""
     with fileOps.opengz(tsv) as fh:
-        for row in csv.reader(fh, dialect=csv.excel_tab):
-            # the leading # of a UCSC style header is not part of the name, as
-            # TsvReader._dehashHeader also takes it, with the space that can follow
-            if (len(row) > 0) and row[0].startswith('#'):
-                row[0] = row[0][1:].strip()
-            return row
-    raise FlairInputDataError(f"{tsv}: file is empty, expected a header line")
+        row = _first_csv_row(fh)
+    if row is None:
+        raise FlairInputDataError(f"{tsv}: file is empty, expected a header line")
+    return row
+
+
+def _first_csv_row(fh):
+    "the first row of an open TSV, its UCSC style leading # taken off, None when empty"
+    for row in csv.reader(fh, dialect=csv.excel_tab):
+        # the leading # of a UCSC style header is not part of the name, as
+        # TsvReader._dehashHeader also takes it, with the space that can follow
+        if (len(row) > 0) and row[0].startswith('#'):
+            row[0] = row[0][1:].strip()
+        return row
+    return None

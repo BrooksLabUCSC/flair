@@ -189,6 +189,13 @@ def _call_partition_func(packed):
         thread_share.task_done()
 
 
+def _read_region_counts(fh, regions, item_counts):
+    "each region of flair partition's BED4, with the item count of its extra column"
+    for bed in BedReader(fh, numStdCols=4):
+        regions.append(SeqRange(bed.chrom, bed.chromStart, bed.chromEnd))
+        item_counts.append(int(bed.extraCols[0]))
+
+
 def run_flair_partition(bam_files, annot_gtf, threads, *, region_bed=None, min_partition_items=0):
     """Run flair_partition and return a list of SeqRanges and a list of the number of
     input items in each.  No read and no annotated transcript crosses a partition, as
@@ -208,9 +215,7 @@ def run_flair_partition(bam_files, annot_gtf, threads, *, region_bed=None, min_p
     regions, item_counts = [], []
     try:
         with pipettor.Popen(cmd) as fh:
-            for bed in BedReader(fh, numStdCols=4):
-                regions.append(SeqRange(bed.chrom, bed.chromStart, bed.chromEnd))
-                item_counts.append(int(bed.extraCols[0]))
+            _read_region_counts(fh, regions, item_counts)
     except pipettor.ProcessException as exc:
         raise FlairToolError(program_failed_msg([cmd], exc)) from exc
     return regions, item_counts

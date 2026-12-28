@@ -146,9 +146,14 @@ def read_genes(flair_isoforms):
 def call_skipped_exons(flair_isoforms, out_fh):
     genes = read_genes(flair_isoforms)
     with EsEventsWriter(None, outFh=out_fh) as writer:
-        for gene in genes.values():
-            gene.build_graph()
-            gene.find_skipped_exons(writer)
+        _write_gene_skipped_exons(genes, writer)
+
+
+def _write_gene_skipped_exons(genes, writer):
+    "each gene's skipped exons, from the graph built from its isoforms"
+    for gene in genes.values():
+        gene.build_graph()
+        gene.find_skipped_exons(writer)
 
 
 def build_parser():

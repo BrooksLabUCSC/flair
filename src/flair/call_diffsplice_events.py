@@ -251,11 +251,16 @@ def call_events(args):
         find_altss(a5_junctions, writer, search_threeprime=False)
 
     with event_quant_writer(event_quant_path(args, 'ir'), sample_names) as writer:
-        for chrom in ir_junctions:
-            _add_ir_inclusions(ir_junctions[chrom], exon_index[chrom], sample_names, iso_counts)
-            _write_ir_events(writer, chrom, ir_junctions[chrom], sample_names)
-            # a chromosome's junctions are not read again, and they are large
-            ir_junctions[chrom] = None
+        _write_ir_chroms(writer, ir_junctions, exon_index, sample_names, iso_counts)
+
+
+def _write_ir_chroms(writer, ir_junctions, exon_index, sample_names, iso_counts):
+    "each chromosome's intron retention events, its junctions dropped once written"
+    for chrom in ir_junctions:
+        _add_ir_inclusions(ir_junctions[chrom], exon_index[chrom], sample_names, iso_counts)
+        _write_ir_events(writer, chrom, ir_junctions[chrom], sample_names)
+        # a chromosome's junctions are not read again, and they are large
+        ir_junctions[chrom] = None
 
 
 if __name__ == '__main__':

@@ -252,11 +252,16 @@ def gtf_spans(gtf_file):
     --region_bed converts the inputs more than once"""
     spans = {}  # transcript_id -> TranscriptSpan
     with fileOps.opengz(gtf_file) as fh:
-        for line in fh:
-            exon = _exon_span_fields(line)
-            if exon is not None:
-                _extend_span(spans, *exon)
+        _extend_spans_from_gtf(fh, spans)
     return spans
+
+
+def _extend_spans_from_gtf(fh, spans):
+    "each exon line of an open GTF, widening its transcript's span"
+    for line in fh:
+        exon = _exon_span_fields(line)
+        if exon is not None:
+            _extend_span(spans, *exon)
 
 def gtf_to_file(gtf_file, out_bed, regions=None):
     "the span of each GTF transcript, as a BED3, restricted to regions if given"

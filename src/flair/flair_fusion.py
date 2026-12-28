@@ -457,10 +457,15 @@ def write_prelim_fusions(prelim_fusions, bedfile):
     "write the preliminary fusions' loci to bedfile and return their reads"
     fusionreads = set()
     with fileOps.AtomicFileOpen(bedfile) as bedout:
-        for prelim in prelim_fusions.values():
-            fusionreads.update(prelim.reads)
-            _write_fusion_loci(bedout, prelim)
+        _write_prelim_fusion_loci(prelim_fusions, bedout, fusionreads)
     return fusionreads
+
+
+def _write_prelim_fusion_loci(prelim_fusions, bedout, fusionreads):
+    "each preliminary fusion's loci, its reads added to fusionreads"
+    for prelim in prelim_fusions.values():
+        fusionreads.update(prelim.reads)
+        _write_fusion_loci(bedout, prelim)
 
 
 def _is_unwritten_fusion_read(a, fusionreads, seenreads):
