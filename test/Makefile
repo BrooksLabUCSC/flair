@@ -404,7 +404,8 @@ COMBINE_MANIFEST = $I/combine.bed_only.manifest.txt
 ##
 MANIFEST_NAMES = basic.bam_manifest.txt spliceevents.manifest.tsv \
 	spliceevents.multi.manifest.tsv spliceevents.conditions.manifest.tsv \
-	spliceevents.semicanonical.manifest.tsv spliceevents.lowquality.manifest.tsv
+	spliceevents.semicanonical.manifest.tsv spliceevents.lowquality.manifest.tsv \
+	spliceevents.fusion.manifest.tsv
 OUT_MANIFESTS = ${MANIFEST_NAMES:%=$O/%}
 OUT_MANIFEST_GZS = $O/basic.bam_manifest.txt.gz $O/spliceevents.manifest.tsv.gz
 
@@ -426,6 +427,9 @@ SPLICEEVENTS_SEMICANON_MANIFEST = $O/spliceevents.semicanonical.manifest.tsv
 # the one sample of ${LOWQUAL_ALIGN_BAM}, named as the one of ${SPLICEEVENTS_MANIFEST}
 # is, so that the two runs' results differ by the reads alone
 SPLICEEVENTS_LOWQUAL_MANIFEST = $O/spliceevents.lowquality.manifest.tsv
+# the basic reads and the three gene fusion reads as two samples: the events are
+# called from the first, and the second is where supplementary alignments are
+SPLICEEVENTS_FUSION_MANIFEST = $O/spliceevents.fusion.manifest.tsv
 SPLICEEVENTS_MULTI_BAMS = $O/spliceevents.s1.bam $O/spliceevents.s2.bam $O/spliceevents.s3.bam $O/spliceevents.s4.bam \
 	$O/spliceevents.exon_inclusion.bam $O/spliceevents.intron_retention.bam
 
@@ -2131,7 +2135,8 @@ spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceev
 		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help \
 		test-spliceevents-semicanonical test-spliceevents-trust-junctions \
 		test-spliceevents-junction-support test-spliceevents-noalign \
-		test-spliceevents-lowquality test-spliceevents-quality
+		test-spliceevents-lowquality test-spliceevents-quality \
+		test-spliceevents-fusionreads test-spliceevents-keep-supplementary
 
 # a rerun with --keep_intermediate and other correction options corrects the samples
 # again rather than reading the first run's corrected reads, which are not what this
@@ -2250,6 +2255,26 @@ test-spliceevents: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	$(call spliceevents_diff,$@)
 	$(call cmp_expect,$@.read_usage.tsv)
 	$(call cmp_expect,$@.read_discards.tsv)
+
+##
+# --keep_supplementary, over two samples: the basic reads, which the events are
+# called from, and the fusion reads, which are the only alignments of this data that
+# a read has more than one of.  Without the option the fusion sample's 21
+# supplementary alignments are dropped at intake; with it they are counted, which
+# adds a tss event of DDX5 at chr17:64506289-64503571 and moves the end of one of its
+# tts events.  Those alignments are also counted as reads from then on, which
+# read_usage.tsv records as a change of unit.
+##
+test-spliceevents-fusionreads: mkdirs ${BASIC_ALIGN_BAM} ${FUSION3_TEST_BAM} ${SPLICEEVENTS_FUSION_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_FUSION_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	$(call spliceevents_diff,$@)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+test-spliceevents-keep-supplementary: mkdirs ${BASIC_ALIGN_BAM} ${FUSION3_TEST_BAM} ${SPLICEEVENTS_FUSION_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_FUSION_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_supplementary -o $O/$@
+	! diff -q $E/test-spliceevents-fusionreads.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 ##
 # --quality, on the alignments with eight reads lowered to 10.  At the default of 1
