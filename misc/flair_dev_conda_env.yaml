@@ -20,6 +20,9 @@ dependencies:
   - bedtools =2.31.1
   - samtools =1.25
   - ucsc-bedtobigbed
+  # reads the .bb outputs back for make test-big-beds, which compares them against
+  # the BED each was built from; FLAIR itself does not run it
+  - ucsc-bigbedtobed
   - intron-prospector >=1.6,<2.0
   # longshot calls the variants the isoalleles test inputs are phased from.  whatshap
   # is not here: FLAIR does not run it, bioconda builds it through python 3.13, which
