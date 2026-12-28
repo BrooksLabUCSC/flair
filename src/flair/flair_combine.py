@@ -8,7 +8,7 @@ from flair.cli_options import option_values
 from flair.combined_map_tsv import CombinedMapWriter
 from flair.counts_matrix_tsv import CountsRow, write_counts_matrix
 from flair import read_usage
-from flair.io_utils import GenomeFasta, open_sorted_bed, read_manifest_rows
+from flair.io_utils import GenomeFasta, open_sorted_bed, read_isoform_bed_manifest
 from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_annotation, check_input_files, check_option_ranges, precheck,
                               report_result_count, count_records)
@@ -142,13 +142,13 @@ def combineIsos(beds, endwindow):
     return isoendgroups
 
 
-def _check_distinct(paths, option):
-    """each isoform BED is combined once, as a manifest's are (read_manifest_rows):
-    a sample given twice has its read support counted twice in the combined
-    isoforms and in its counts column"""
+def _check_distinct(paths, named_by):
+    """each isoform BED is combined once: a sample given twice has its read support
+    counted twice in the combined isoforms and in its counts column.  named_by is the
+    option or the manifest the paths came from"""
     repeated = sorted({path for path in paths if paths.count(path) > 1})
     if repeated:
-        raise FlairInputDataError(f'{option} names the same isoform BED more than once: '
+        raise FlairInputDataError(f'{named_by} names the same isoform BED more than once: '
                                   f'{", ".join(repeated)}; combine each sample once')
     return paths
 
@@ -157,9 +157,7 @@ def parse_input(manifest, prefixes, input_beds):
     # requires that only one input is not None; prefixes and input_beds are their
     # options' values, one per time the option was given
     if manifest is not None:
-        return [row[0] for row in read_manifest_rows(manifest, (1,), "the path of one sample's flair "
-                                                     'isoform BED', {0: 'isoform BED'},
-                                                     named='isoform BEDs')]
+        return _check_distinct(read_isoform_bed_manifest(manifest), manifest)
     elif prefixes is not None:
         return _check_distinct([resolved_input_path(prefix + '.isoforms.bed')
                                 for prefix in option_values(prefixes)], '--prefixes')

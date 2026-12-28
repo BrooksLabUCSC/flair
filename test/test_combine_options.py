@@ -48,7 +48,7 @@ def test_a_bed_named_twice_is_an_error(tmp_path):
     write_beds(tmp_path, ('one',))
     manifest = tmp_path / 'manifest.txt'
     manifest.write_text(f'{tmp_path}/one.isoforms.bed\n{tmp_path}/one.isoforms.bed\n')
-    with pytest.raises(FlairInputDataError, match='named more than once'):
+    with pytest.raises(FlairInputDataError, match='names the same isoform BED more than once'):
         parse_input(str(manifest), None, None)
 
 
@@ -56,6 +56,15 @@ def test_a_bed_the_manifest_names_must_exist(tmp_path):
     manifest = tmp_path / 'manifest.txt'
     manifest.write_text('nosuch.isoforms.bed\n')
     with pytest.raises(FlairInputDataError, match='isoform BED nosuch.isoforms.bed does not exist'):
+        parse_input(str(manifest), None, None)
+
+
+def test_a_manifest_line_with_a_tab_is_an_error(tmp_path):
+    "a quantify manifest row, with its columns, given to flair combine"
+    manifest = tmp_path / 'manifest.txt'
+    manifest.write_text('s1\tA\tbatch1\ts1.bam\n')
+    with pytest.raises(FlairInputDataError,
+                       match='manifest.txt:1: a manifest line is the path of one isoform BED'):
         parse_input(str(manifest), None, None)
 
 

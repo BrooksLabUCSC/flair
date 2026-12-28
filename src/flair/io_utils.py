@@ -79,45 +79,31 @@ def remove_on_failure(path, remove):
         raise
 
 
-def _parse_manifest_line(where, line, field_counts, line_format, file_fields):
-    "the fields of one manifest line, checked"
-    fields = line.split('\t')
-    if len(fields) not in field_counts or '' in fields:
-        spaces = '; fields are separated by tabs, not spaces' if len(fields) == 1 and ' ' in line.strip() else ''
-        raise FlairInputDataError(f'{where}: a manifest line is {line_format}, tab-separated{spaces}: {line!r}')
-    for index, what in file_fields.items():
-        if index < len(fields) and not os.path.exists(fields[index]):
-            raise FlairInputDataError(f'{where}: {what} {fields[index]} does not exist')
-    return fields
+def _manifest_bed(where, line):
+    "the isoform BED one manifest line names, checked"
+    if '\t' in line:
+        raise FlairInputDataError(f'{where}: a manifest line is the path of one isoform BED, '
+                                  f'with no tab: {line!r}')
+    if not os.path.exists(line):
+        raise FlairInputDataError(f'{where}: isoform BED {line} does not exist')
+    return line
 
 
-def _read_manifest_lines(fh, rows, path, field_counts, line_format, file_fields):
-    "each line of an open manifest, parsed into rows; blank and '#' lines are left out"
-    for lineno, line in enumerate(fh, 1):
-        line = line.rstrip('\r\n')
-        if (line.strip() != '') and not line.startswith('#'):
-            rows.append(_parse_manifest_line(f'{path}:{lineno}', line, field_counts,
-                                             line_format, file_fields))
+def _manifest_lines(fh):
+    "the lines of an open manifest that name a BED, with their numbers"
+    return [(lineno, line.rstrip('\r\n')) for lineno, line in enumerate(fh, 1)
+            if (line.strip() != '') and not line.startswith('#')]
 
 
-def read_manifest_rows(path, field_counts, line_format, file_fields, *, named='samples'):
-    """A manifest's rows, each a list of its tab-separated fields, for a line each but
-    blank lines and '#' comments.  A line has one of field_counts fields, none of them
-    empty, as line_format describes for errors; the fields at the indexes of
-    file_fields, index -> what the file is, name files that must exist; and the first
-    field is unique.  named is what that field names, for the messages about an empty
-    manifest and a repeated one."""
-    rows = []
+def read_isoform_bed_manifest(path):
+    """The isoform BEDs a manifest names, one a line, each of which must exist.  Blank
+    lines and '#' comments are left out."""
     # plain or compressed, as every flair text input may be
     with fileOps.opengz(path) as fh:
-        _read_manifest_lines(fh, rows, path, field_counts, line_format, file_fields)
-    if len(rows) == 0:
-        raise FlairInputDataError(f'{path}: manifest has no {named}')
-    names = [row[0] for row in rows]
-    duplicated = sorted({name for name in names if names.count(name) > 1})
-    if duplicated:
-        raise FlairInputDataError(f'{path}: {named} named more than once: {", ".join(duplicated)}')
-    return rows
+        lines = _manifest_lines(fh)
+    if len(lines) == 0:
+        raise FlairInputDataError(f'{path}: manifest has no isoform BEDs')
+    return [_manifest_bed(f'{path}:{lineno}', line) for lineno, line in lines]
 
 
 # a bgzip file is gzip with an extra field whose two id bytes are BC
