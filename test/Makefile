@@ -267,6 +267,12 @@ BASIC_DIFFSPLICE_MATRIX = $I/basic.counts_matrix.diffsplice.tsv
 # isoforms matching BASIC_DIFFSPLICE_MATRIX; test-collapse-annot.isoforms.bed
 # is a different generation of the data and does not match the counts
 BASIC_DIFFSPLICE_BED = $I/basic.isoforms.diffsplice.bed
+# the filter and batch tests of BrooksLabUCSC/flair#729: 24 synthetic genes over
+# eight samples in two batches, written by bin/make-diffsplice-filter-data, whose
+# docstring states what each gene's counts are for.  The basic data above has six
+# events in one batch, which no value of the four filters or --batch changes
+DIFFSPLICE_FILTERS_BED = $I/diffsplice_filters.isoforms.bed
+DIFFSPLICE_FILTERS_MATRIX = $I/diffsplice_filters.counts_matrix.tsv
 STRANDS_DIFFSPLICE_BED = $I/strands.isoforms.diffsplice.bed
 STRANDS_DIFFSPLICE_MATRIX = $I/strands.counts_matrix.diffsplice.tsv
 COLLAPSE_ANNOT_ISOFORMS_BED = $I/test-collapse-annot.isoforms.bed
@@ -1051,7 +1057,80 @@ test-diffexp-help: mkdirs
 # FLAIR DIFFSPLICE
 ###
 diffsplice-tests: test-diffsplice test-diffsplice-cond test-diffsplice-strands test-diffsplice-help test-diffsplice-compress \
-	test-diffsplice-keep-intermediate
+	test-diffsplice-keep-intermediate test-diffsplice-filters \
+	test-diffsplice-min-samps-gene-expr test-diffsplice-min-gene-expr \
+	test-diffsplice-min-feature-expr test-diffsplice-min-samps-feature-expr \
+	test-diffsplice-batch
+
+##
+# the four dmFilter options and --batch, over the synthetic genes of
+# DIFFSPLICE_FILTERS_MATRIX.  What a filter changes is which events DRIMSeq tests,
+# and no final table reports that: a final table holds the events under the
+# significance cut alone.  So each run keeps its intermediates and the events are
+# read from the results R wrote, which has a row per feature of every tested event.
+##
+define diffsplice_filters_run
+	rm -rf $O/$(1).tmp
+	mkdir -p $O/$(1).tmp
+	flair diffsplice --isoform_bed ${DIFFSPLICE_FILTERS_BED} --counts_matrix ${DIFFSPLICE_FILTERS_MATRIX} \
+	   --test --temp_dir $O/$(1).tmp --keep_intermediate $(2) -o $O/$(1)
+endef
+
+define diffsplice_tested_events
+	for type in alt3 alt5 es ir ; do \
+	    awk -v type=$$type -F'\t' 'NR > 1 {print type "\t" $$2}' \
+	       $O/$(1).tmp/*.intermediate/$${type}_A_v_B_drimseq_results.tsv ; \
+	done | sort -u > $O/$(1).tested_events.tsv
+endef
+
+# the events the default thresholds test: the strong and batch genes of each event
+# type, and the two whose counts are above the default filters
+test-diffsplice-filters: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,)
+	$(call diffsplice_tested_events,$@)
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_samps_gene_expr 4: the sparse_gene genes, which have counts in four samples
+# of eight, are tested where the default 6 leaves them out
+test-diffsplice-min-samps-gene-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_samps_gene_expr 4)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_gene_expr 8: the low_gene genes, twelve reads an event, are tested where the
+# default 15 leaves them out
+test-diffsplice-min-gene-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_gene_expr 8)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_feature_expr 6: the low_feature genes, whose exclusion has four reads, are
+# left out where the default 5 tests them
+test-diffsplice-min-feature-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_feature_expr 6)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_samps_feature_expr 5: the few_feature_samples genes, whose exclusion is
+# expressed in four samples, are left out where the default 3 tests them
+test-diffsplice-min-samps-feature-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_samps_feature_expr 5)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --batch: the batch term changes no event's place in the filter, so the same events
+# are tested, and every p-value DRIMSeq reports differs from the run without it
+test-diffsplice-batch: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--batch)
+	$(call diffsplice_tested_events,$@)
+	$(call cmp_expect_named,$@.tested_events.tsv,test-diffsplice-filters.tested_events.tsv)
+	$(call diffsplice_filters_run,$@-nobatch,)
+	! diff -q $O/$@.tmp/*.intermediate/es_A_v_B_drimseq_results.tsv \
+	   $O/$@-nobatch.tmp/*.intermediate/es_A_v_B_drimseq_results.tsv > /dev/null
 
 test-diffsplice: mkdirs
 	flair diffsplice --isoform_bed $(BASIC_DIFFSPLICE_BED) --counts_matrix $(BASIC_DIFFSPLICE_MATRIX) --test -o $O/$@
