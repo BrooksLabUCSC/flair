@@ -4,6 +4,7 @@ between.  The workers of a run each write their own counts, which the parent sum
 BrooksLabUCSC/flair#739.
 """
 import os
+import pysam
 import pytest
 from flair.read_usage import (ReadUsage, UsageRow, combine_usage_files, region_name,
                               write_usage_rows, ENTERED, LEFT, INTAKE, CORRECTION,
@@ -11,8 +12,11 @@ from flair.read_usage import (ReadUsage, UsageRow, combine_usage_files, region_n
                               JUNCTION_CORRECTION_FAILED, SUPPORT_BELOW_THRESHOLD,
                               UNNAMED_REASONS, READ, ISOFORM, ALIGNMENT,
                               DIRECT_ASSIGNMENT, REALIGNED, NO_SINGLE_EXON_ISOFORM,
-                              CHIMERA_INTAKE, FOLDBACK)
-from flair.read_discards_tsv import ReadDiscardsReader
+                              CHIMERA_INTAKE, FOLDBACK, SECONDARY_ALIGNMENT,
+                              SUPPLEMENTARY_ALIGNMENT, WRONG_REFERENCE)
+from flair.read_discards_tsv import (ReadDiscardsReader, ReadDiscardsWriter,
+                                     SECONDARY, SUPPLEMENTARY)
+from flair.read_processing import should_process_read
 from flair.read_usage_tsv import COLUMNS, ReadUsageReader
 from flair.region_spec import SeqRange
 
@@ -188,13 +192,13 @@ def _discard_counts(path):
     return counts, named
 
 
-def _read_unit_counts(path):
-    """(stage, reason) -> the reads counted, of the reasons rather than the stage ends,
-    and not of a reason that names no read: one that passes the read to the next
-    stage, or that restates a loss an earlier stage named"""
+def _unit_counts(path, unit=READ):
+    """(stage, reason) -> the items of that unit counted, of the reasons rather than the
+    stage ends, and not of a reason that names no read: one that passes the read to the
+    next stage, or that restates a loss an earlier stage named"""
     counts = {}
     for row in ReadUsageReader(path):
-        if row.unit == READ and row.reason not in (ENTERED, LEFT) + UNNAMED_REASONS:
+        if row.unit == unit and row.reason not in (ENTERED, LEFT) + UNNAMED_REASONS:
             key = (row.stage, row.reason)
             counts[key] = counts.get(key, 0) + row.count
     return counts
@@ -204,13 +208,91 @@ def _read_unit_counts(path):
                                  'test-fusion'))
 def test_the_named_reads_count_the_same_as_the_counts(run):
     discards, named = _discard_counts(usage_table(f'{run}.read_discards.tsv'))
-    counted = _read_unit_counts(usage_table(f'{run}.read_usage.tsv'))
+    counted = _unit_counts(usage_table(f'{run}.read_usage.tsv'))
     assert discards == counted
     # one row per read per stage.  A name repeats across samples and regions, and
     # across stages: a read whose junction correction failed is still given to the
     # realignment, so it can be discarded by both.  Twice in one stage would be a
     # read counted twice
     assert len(set(named)) == len(named)
+
+
+# The two checks above are of the committed runs, and none of those drops an alignment
+# at intake: every intake and batch_intake row has entered equal to left.  So neither
+# check has met the case it is for.  This builds a run that does drop at intake, by
+# the path that counts every intake reason, should_process_read.
+
+_INTAKE_HEADER = pysam.AlignmentHeader.from_dict(
+    {'SQ': [{'SN': 'chr1', 'LN': 10000}, {'SN': 'chr2', 'LN': 10000}]})
+_INTAKE_REGION = SeqRange('chr1', 0, 1000)
+_MIN_QUALITY = 10
+
+
+def _alignment(name, *, start=100, chrom=0, mapq=60, secondary=False, supplementary=False):
+    read = pysam.AlignedSegment(_INTAKE_HEADER)
+    read.query_name, read.reference_id, read.reference_start = name, chrom, start
+    read.cigartuples = [(pysam.CMATCH, 50)]
+    read.query_sequence = 'A' * 50
+    read.mapping_quality = mapq
+    read.is_secondary = secondary
+    read.is_supplementary = supplementary
+    return read
+
+
+@pytest.fixture
+def intake_run(tmp_path):
+    """a run of one region whose intake drops an alignment for each reason it has, with
+    the two alignments of one read that is used through its primary"""
+    alignments = [_alignment('used'), _alignment('used', secondary=True),
+                  _alignment('also_used', start=200),
+                  _alignment('poor', mapq=0),
+                  _alignment('split', supplementary=True),
+                  _alignment('elsewhere', chrom=1),
+                  _alignment('past_the_end', start=990)]
+    usage_path = str(tmp_path / 'r.read_usage.tsv')
+    discards_path = str(tmp_path / 'r.read_discards.tsv')
+    with ReadDiscardsWriter(discards_path) as discards:
+        usage = ReadUsage(sample='s1', region=_INTAKE_REGION, discards=discards)
+        usage.entered(INTAKE, len(alignments), unit=ALIGNMENT)
+        taken = [read for read in alignments
+                 if should_process_read(read, _INTAKE_REGION, _MIN_QUALITY, False, usage)]
+        usage.left(INTAKE, len(taken), unit=ALIGNMENT)
+    usage.write(usage_path)
+    return usage_path, discards_path, taken
+
+
+def test_the_intake_run_drops_alignments(intake_run):
+    "the two checks below are of no use unless this run drops something"
+    usage_path, _, taken = intake_run
+    assert [read.query_name for read in taken] == ['used', 'also_used']
+    assert set(_unit_counts(usage_path, ALIGNMENT)) == {
+        (INTAKE, LOW_QUALITY), (INTAKE, SECONDARY_ALIGNMENT),
+        (INTAKE, SUPPLEMENTARY_ALIGNMENT), (INTAKE, WRONG_REFERENCE),
+        (INTAKE, OUTSIDE_REGION)}
+
+
+def test_a_stage_that_drops_at_intake_closes(intake_run):
+    usage_path, _, _ = intake_run
+    totals = _stage_totals(usage_path)
+    assert len(totals) == 1
+    assert {key: total for key, total in totals.items()
+            if total[0] - total[1] != total[2]} == {}
+
+
+def test_the_dropped_alignments_count_the_same_as_the_rows(intake_run):
+    usage_path, discards_path, _ = intake_run
+    discards, _ = _discard_counts(discards_path)
+    assert discards == _unit_counts(usage_path, ALIGNMENT)
+
+
+def test_an_intake_row_names_which_alignment_of_the_read_it_is(intake_run):
+    _, discards_path, _ = intake_run
+    rows = [(row.read, row.aln, row.reason) for row in ReadDiscardsReader(discards_path)]
+    assert ('used', SECONDARY, SECONDARY_ALIGNMENT) in rows
+    assert ('split', SUPPLEMENTARY, SUPPLEMENTARY_ALIGNMENT) in rows
+    # a row per alignment, so the read used through its primary still has one here
+    assert len(set(rows)) == len(rows)
+    assert 'used' in {read for read, _, _ in rows}
 
 
 class _Rows:
