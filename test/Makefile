@@ -1173,7 +1173,8 @@ transcriptome-tests: test-transcriptome test-transcriptome-directrna test-transc
 					test-transcriptome-seg1-badannot test-transcriptome-seg1-badannot-multends test-transcriptome-help \
 					test-transcriptome-keep-intermediate-no-temp-dir test-transcriptome-trust-ends-removed \
 					test-transcriptome-no-stringent-removed test-transcriptome-no-check-splice-removed \
-					test-transcriptome-frac-support-0 test-transcriptome-frac-support-0-basic test-transcriptome-compress
+					test-transcriptome-frac-support-0 test-transcriptome-frac-support-0-basic test-transcriptome-compress \
+					test-transcriptome-fusionreads test-transcriptome-keep-supplementary
 
 update-transcriptome-tests:
 	$(call update_expected,test-transcriptome)
@@ -1334,6 +1335,29 @@ test-transcriptome-noannot: mkdirs ${BASIC_ALIGN_BAM}
 # differ.  On ${BASIC_ALIGN_BAM}, every junction of which is GT-AG, no read was
 # stranded this way and the option changed nothing.
 ##
+##
+# --keep_supplementary, over the three gene fusion reads, the only alignments of this
+# data that one read has more than one of.  The isoforms are the same either way,
+# which the second target checks against the first's expected files; what the option
+# changes is the accounting, and read_usage.tsv is where that shows.  Without it the
+# supplementary alignments are dropped at intake; with it every stage after intake
+# counts alignments where it counted reads.  Both runs take the same --sample_name,
+# so the counts column is named the same in each.
+##
+test-transcriptome-fusionreads: mkdirs ${FUSION3_TEST_BAM}
+	flair transcriptome -b ${FUSION3_TEST_BAM} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name fusionreads
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+test-transcriptome-keep-supplementary: mkdirs ${FUSION3_TEST_BAM}
+	flair transcriptome -b ${FUSION3_TEST_BAM} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name fusionreads --keep_supplementary
+	! diff -q $E/test-transcriptome-fusionreads.read_usage.tsv $O/$@.read_usage.tsv > /dev/null
+	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect_named,$@.isoforms.bed,test-transcriptome-fusionreads.isoforms.bed)
+	$(call cmp_expect_named,$@.isoforms.gtf,test-transcriptome-fusionreads.isoforms.gtf)
+	$(call cmp_expect_named,$@.isoforms.counts.tsv,test-transcriptome-fusionreads.isoforms.counts.tsv)
+
 test-transcriptome-semicanonical: mkdirs ${SEMICANON_ALIGN_BAM}
 	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
 	flair transcriptome  -b ${SEMICANON_ALIGN_BAM} -g ${GENOME_FA} -t 4 -o $O/$@ --sample_name $@ --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --sjc_support 3

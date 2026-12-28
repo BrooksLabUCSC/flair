@@ -1,0 +1,22 @@
+sample	region	stage	reason	unit	count	gene
+fusionreads	chr12:25205245-25250936	intake	entered	alignment	31	
+fusionreads	chr12:25205245-25250936	intake	left	alignment	31	
+fusionreads	chr12:25205245-25250936	correction	entered	read	31	
+fusionreads	chr12:25205245-25250936	correction	left	read	31	
+fusionreads	chr12:25205245-25250936	grouping	entered	read	31	
+fusionreads	chr12:25205245-25250936	grouping	left	read	31	
+fusionreads	chr12:25205245-25250936	candidate_isoforms	entered	isoform	1	
+fusionreads	chr12:25205245-25250936	candidate_isoforms	entered	read	31	
+fusionreads	chr12:25205245-25250936	candidate_isoforms	left	isoform	1	
+fusionreads	chr12:25205245-25250936	candidate_isoforms	left	read	31	
+fusionreads	chr12:25205245-25250936	isoform_filtering	entered	isoform	1	
+fusionreads	chr12:25205245-25250936	isoform_filtering	entered	read	31	
+fusionreads	chr12:25205245-25250936	isoform_filtering	left	isoform	1	
+fusionreads	chr12:25205245-25250936	isoform_filtering	left	read	31	
+fusionreads	chr12:25205245-25250936	realignment	entered	read	4	
+fusionreads	chr12:25205245-25250936	realignment	no_transcript_passed	read	2	
+fusionreads	chr12:25205245-25250936	realignment	left	read	2	
+fusionreads	chr12:25205245-25250936	final_support	entered	isoform	1	
+fusionreads	chr12:25205245-25250936	final_support	entered	read	29	
+fusionreads	chr12:25205245-25250936	final_support	left	isoform	1	
+fusionreads	chr12:25205245-25250936	final_support	left	read	29	
