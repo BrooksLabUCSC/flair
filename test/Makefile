@@ -395,7 +395,8 @@ COMBINE_MANIFEST = $I/combine.bed_only.manifest.txt
 # that, with the compressed copies following from it.
 ##
 MANIFEST_NAMES = basic.bam_manifest.txt spliceevents.manifest.tsv \
-	spliceevents.multi.manifest.tsv spliceevents.conditions.manifest.tsv
+	spliceevents.multi.manifest.tsv spliceevents.conditions.manifest.tsv \
+	spliceevents.semicanonical.manifest.tsv
 OUT_MANIFESTS = ${MANIFEST_NAMES:%=$O/%}
 OUT_MANIFEST_GZS = $O/basic.bam_manifest.txt.gz $O/spliceevents.manifest.tsv.gz
 
@@ -412,6 +413,8 @@ SPLICEEVENTS_MANIFEST = $O/spliceevents.manifest.tsv
 # rest, one with every read retaining a chr17 intron (64500326-64500548) and a third
 # of the rest
 SPLICEEVENTS_MULTI_MANIFEST = $O/spliceevents.multi.manifest.tsv
+# the one sample of ${SEMICANON_ALIGN_BAM}, for the junction options
+SPLICEEVENTS_SEMICANON_MANIFEST = $O/spliceevents.semicanonical.manifest.tsv
 SPLICEEVENTS_MULTI_BAMS = $O/spliceevents.s1.bam $O/spliceevents.s2.bam $O/spliceevents.s3.bam $O/spliceevents.s4.bam \
 	$O/spliceevents.exon_inclusion.bam $O/spliceevents.intron_retention.bam
 
@@ -2110,7 +2113,9 @@ ${SEMICANON_ALIGN_BAM}: ${SEMICANON_READS_FA} ${GENOME_FA}
 spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceevents-outliers test-spliceevents-region test-spliceevents-region-extend \
 		test-spliceevents-region-partition test-spliceevents-smallparts test-spliceevents-nopartition test-spliceevents-restart test-spliceevents-compress \
 		test-spliceevents-temp-dir test-spliceevents-keep-intermediate-with-temp-dir test-spliceevents-reuse-other-options \
-		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help
+		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help \
+		test-spliceevents-semicanonical test-spliceevents-trust-junctions \
+		test-spliceevents-junction-support
 
 # a rerun with --keep_intermediate and other correction options corrects the samples
 # again rather than reading the first run's corrected reads, which are not what this
@@ -2174,6 +2179,45 @@ define spliceevents_diff
 	$(call cmp_expect,$(1).spliceevents.totals.tsv)
 	$(call cmp_expect,$(1).spliceevents.regions.bed)
 endef
+
+##
+# junction evidence given to flair spliceevents, which no other target gives it.  The
+# reads are the basic ones with five added over the GC-AG intron
+# chr12:25205332-25209332 (${SEMICANON_READS_FA}), which intron-prospector calls from
+# them with a support of 5 and names GC/AG.  That intron is semi-canonical, so it is
+# weak evidence of the five reads' strand unless --trust_junctions is given, and the
+# three targets differ in KRAS's tts event, whose reads those five are counted in
+# where their strand is not taken from the intron.  test-transcriptome-semicanonical
+# and test-transcriptome-noannot-trust-junctions do the same for flair transcriptome.
+#
+# Each target after the first diffs against the one it differs from by a single
+# option and fails if the two results are identical, since a target whose results
+# match another's reports coverage that is not there.
+##
+test-spliceevents-semicanonical: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_bed $O/$@.ip_junctions.bed --junction_support 2 -o $O/$@
+	$(call spliceevents_diff,$@)
+
+# the GC-AG intron taken as given, so the five reads keep the + strand it gives them
+# and are no longer counted in KRAS's tts event, 180 reads rather than 185
+test-spliceevents-trust-junctions: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --trust_junctions -o $O/$@
+	! diff -q $E/test-spliceevents-semicanonical.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
+
+# a support threshold above the GC-AG intron's 5 reads, which drops the intron that
+# --trust_junctions would take the strand from, and the junctions supported by fewer
+# reads with it
+test-spliceevents-junction-support: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_bed $O/$@.ip_junctions.bed --junction_support 6 --trust_junctions -o $O/$@
+	! diff -q $E/test-spliceevents-trust-junctions.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
 
 test-spliceevents: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --read_discards
