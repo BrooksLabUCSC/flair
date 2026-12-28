@@ -3,8 +3,9 @@ events, and the events of a region, found per cluster and written to its tables.
 Used by flair spliceevents"""
 
 from statistics import median
-from collections import Counter
-from flair.isoform_data import Isoform, Junc
+from collections import Counter, namedtuple
+from flair import PosRange
+from flair.isoform_data import Isoform
 from flair.gene_identification import novel_genes, group_by_splicing
 from flair.interval_index import IntervalIndex
 from flair.spliceevents_events import (END_GROUP_WINDOW, EventCaller, add_reads, alternative_site_events,
@@ -26,20 +27,27 @@ class ReadCoverage:
         self.index = None
 
     def add(self, start, end, sample):
-        add_reads(self.spans, (start, end), sample, 1)
+        add_reads(self.spans, PosRange(start, end), sample, 1)
 
     def covering(self, ref):
-        "reads per sample whose spans contain ref, (start, end)"
+        "reads per sample whose spans contain ref, a (start, end) pair"
         if self.index is None:
             self.index = IntervalIndex()
             for read_span, counts in self.spans.items():
-                self.index.add(read_span[0], read_span[1], (read_span, counts))
+                self.index.add(read_span.start, read_span.end, (read_span, counts))
             self.index.build()
         # a span containing ref overlaps the range between its ends, which can be in either
-        # order, as a terminal exon event's (its introns' last start, first end)
+        # order, as a terminal exon event's (its introns' last start, first end), so ref is
+        # unpacked rather than read as a PosRange
+        ref_start, ref_end = ref
         low, high = min(ref), max(ref)
         return total([counts for read_span, counts in self.index.overlap(low, max(high, low + 1))
-                      if read_span[0] < ref[0] and ref[1] < read_span[1]])
+                      if read_span.start < ref_start and ref_end < read_span.end])
+
+
+class ChainKey(namedtuple('ChainKey', ('strand', 'juncs'))):
+    "what groups chains into one isoform: their strand and their junctions"
+    pass
 
 
 def chain_isoforms(chrom, chains):
@@ -47,9 +55,9 @@ def chain_isoforms(chrom, chains):
     the median of their starts and of their ends"""
     isoforms = {}
     for chain in chains:
-        key = (chain.strand, chain.juncs)
+        key = ChainKey(chain.strand, chain.juncs)
         if key not in isoforms:
-            isoforms[key] = Isoform(chrom, chain.strand, tuple(Junc(*j) for j in chain.juncs))
+            isoforms[key] = Isoform(chrom, chain.strand, tuple(chain.juncs))
         isoforms[key].reads.extend(chain.ends)
     for isoform in isoforms.values():
         isoform.start, isoform.end = int(median(isoform.starts)), int(median(isoform.ends))
@@ -64,8 +72,9 @@ def _splicing_clusters(chain_isoforms):
     no event"""
     cluster_of, key_strand = {}, {}
     for strand in ('+', '-'):
-        keys = sorted(k for k in chain_isoforms if k[0] == strand)
-        for group in sorted(group_by_splicing(keys, chain_isoforms, merge_overlapping=False), key=lambda g: min(k[1][0][0] for k in g)):
+        keys = sorted(k for k in chain_isoforms if k.strand == strand)
+        for group in sorted(group_by_splicing(keys, chain_isoforms, merge_overlapping=False),
+                            key=lambda g: min(k.juncs[0].start for k in g)):
             cluster = f'{strand}{len(key_strand)}'
             key_strand[cluster] = strand
             cluster_of.update((k, cluster) for k in group)
@@ -74,7 +83,7 @@ def _splicing_clusters(chain_isoforms):
 
 def _record_chain(chain, sample, chain_genes, coverage, novel_gene):
     "a spliced chain's genes, and its reads in the coverage of its strand"
-    key = (chain.strand, chain.juncs)
+    key = ChainKey(chain.strand, chain.juncs)
     chain_genes[key] = chain.genes or (novel_gene[key],)
     for read in chain.ends:
         coverage[chain.strand].add(read.start, read.end, sample)
@@ -120,7 +129,7 @@ def _add_fragment_chain(by, chain, key_strand):
 
 def _add_spliced_chain(by, chain, chain_genes, cluster_of, key_strand):
     "a spliced chain's ends under its cluster and under its 5' and 3' genes"
-    key = (chain.strand, chain.juncs)
+    key = ChainKey(chain.strand, chain.juncs)
     genes = chain_genes[key]
     for view, group in (('cluster', cluster_of[key]), ('five', genes[0]), ('three', genes[-1])):
         by[view].setdefault(group, {})[chain.juncs] = chain.ends
@@ -332,7 +341,7 @@ def gene_junctions(sample_chains, novel_gene, annots):
     read_juncs = {}
     for chains in sample_chains:
         for chain in chains:
-            for gene in chain.genes or (novel_gene[(chain.strand, chain.juncs)],):
+            for gene in chain.genes or (novel_gene[ChainKey(chain.strand, chain.juncs)],):
                 read_juncs.setdefault(gene, set()).update(chain.juncs)
-    return {gene: {(j.start, j.end) for j in annots.gene_to_annot_juncs.get(gene, ())} or juncs
+    return {gene: set(annots.gene_to_annot_juncs.get(gene, ())) or juncs
             for gene, juncs in read_juncs.items()}

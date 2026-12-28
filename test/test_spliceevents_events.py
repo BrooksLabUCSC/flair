@@ -7,6 +7,7 @@ with 0-based starts, and the tables' rows are keyed by name, event|alternative, 
 """
 import csv
 from flair import SeqRange
+from flair.isoform_data import Junc
 from flair.spliceevents_events import is_alternative, extract_terminal_info, group_ends, Thresholds
 from flair.spliceevents_genes import process_region_events, read_event_genes, AnnotatedSplicing
 from flair.spliceevents_reads import ReadEnds, ReadChain
@@ -430,8 +431,8 @@ def test_a_splice_site_in_too_few_reads_in_every_sample_is_counted_as_other(tmp_
 
 
 def test_a_chains_first_and_last_exons_and_ends_follow_its_strand():
-    two = ((200, 300), (400, 500))
-    one = ((600, 700),)
+    two = (Junc(200, 300), Junc(400, 500))
+    one = (Junc(600, 700),)
     chains = [{'G1': {two: [ReadEnds(100, 550)] * 2, one: [ReadEnds(580, 800)]}}]
     # on +, the first exon ends at the first junction's start and reads start at their starts
     _, afe, starts = extract_terminal_info(['s1'], chains, 'G1', '+', 'afe')
@@ -595,7 +596,7 @@ def test_two_genes_events_of_one_locus_are_named_by_their_genes(tmp_path):
     # the same locus, distinguished by their genes
     def reads(gene, juncs, counts):
         return [ReadChain((gene,), juncs, '+', [ReadEnds(50, 500)] * counts[0] + [ReadEnds(50, 900)] * counts[1])]
-    g1, g2 = ((200, 300),), ((80, 120), (200, 300))
+    g1, g2 = (Junc(200, 300),), (Junc(80, 120), Junc(200, 300))
     sample_chains = [reads('G1', g1, (30, 10)) + reads('G2', g2, (30, 10)),
                      reads('G1', g1, (10, 30)) + reads('G2', g2, (10, 30))]
     prefix = str(tmp_path / 'region')

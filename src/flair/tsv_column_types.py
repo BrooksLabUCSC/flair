@@ -7,7 +7,7 @@ stated once, here and in the format that uses it.
 """
 import csv
 
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair.pycbio.sys import fileOps
 
 
@@ -62,7 +62,8 @@ def _parse_range(pair):
     if len(bounds) != 2:
         raise FlairInputDataError(f"a range list column has {pair!r}, which is not a "
                                   "start-end pair of coordinates")
-    return (int(bounds[0]), int(bounds[1]))
+    start, end = bounds
+    return PosRange(int(start), int(end))
 
 
 def _parse_ranges(value):

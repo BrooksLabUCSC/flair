@@ -4,6 +4,8 @@ sample of its junctions, splice sites, exons and ends.  Used by flair spliceeven
 from bisect import bisect_left
 from statistics import median
 from collections import namedtuple, Counter
+from flair import PosRange
+from flair.isoform_data import Junc
 
 
 # the thresholds of event calling, from the command line
@@ -63,7 +65,7 @@ def sample_psis(counts, totals, samples, min_total):
 
 def junc_between(ss1, ss2):
     "the junction between two splice sites"
-    return (min(ss1, ss2), max(ss1, ss2))
+    return Junc(min(ss1, ss2), max(ss1, ss2))
 
 
 def lies_left(upstream, strand):
@@ -74,7 +76,7 @@ def lies_left(upstream, strand):
 
 def internal_exons(juncs):
     "the exons between a chain's junctions"
-    return [(juncs[i][1], juncs[i + 1][0]) for i in range(len(juncs) - 1)]
+    return [PosRange(juncs[i].end, juncs[i + 1].start) for i in range(len(juncs) - 1)]
 
 
 def range_id(start, end, strand):
@@ -112,7 +114,7 @@ def coord_ranges(ranges, strand):
 
 def span(ranges):
     "the outer bounds of introns or exons"
-    return min(r[0] for r in ranges), max(r[1] for r in ranges)
+    return PosRange(min(r.start for r in ranges), max(r.end for r in ranges))
 
 
 # Bases of the flanking exons included either side of an event in the BED that
@@ -135,7 +137,8 @@ FLANK_STUB = 10
 def junction_blocks(junc, exons=()):
     """the BED blocks of a junction: FLANK_STUB bases each side of it, and the exons
     included between its ends.  The left stub stops at the start of the chromosome"""
-    return [(max(junc[0] - FLANK_STUB, 0), junc[0]), *exons, (junc[1], junc[1] + FLANK_STUB)]
+    return [PosRange(max(junc.start - FLANK_STUB, 0), junc.start), *exons,
+            PosRange(junc.end, junc.end + FLANK_STUB)]
 
 
 # the BED colors of each event type: first exons as starts, last exons as ends, and
@@ -284,11 +287,11 @@ def extract_splicing_info(samples, cluster_chains, strand):
                 add_reads(info.ss3to5.setdefault(ss3, {}), ss5, sample, numreads)
                 add_reads(info.juncs, junc, sample, numreads)
             for prev, nxt in zip(juncs, juncs[1:]):
-                add_reads(info.blocks, (prev[1], nxt[0]), sample, numreads)
+                add_reads(info.blocks, PosRange(prev.end, nxt.start), sample, numreads)
                 add_reads(info.junc_pairs, (prev, nxt), sample, numreads)
             for read in ends:
-                add_reads(info.blocks, (read.start, juncs[0][0]), sample, 1)
-                add_reads(info.blocks, (juncs[-1][1], read.end), sample, 1)
+                add_reads(info.blocks, PosRange(read.start, juncs[0].start), sample, 1)
+                add_reads(info.blocks, PosRange(juncs[-1].end, read.end), sample, 1)
     # once all the junctions are known: a chain counted before the skipping junction
     # was seen, as in a sample listed before the samples with skipping, was left out
     for sample, chains in zip(samples, cluster_chains):
@@ -300,16 +303,16 @@ def extract_splicing_info(samples, cluster_chains, strand):
 def add_skipped(info, juncs, sample, numreads):
     """count a chain's reads for each skipping junction from one of its junctions' start
     to another's end, by its junctions between them"""
-    starts, ends = {j[0] for j in juncs}, {j[1] for j in juncs}
+    starts, ends = {j.start for j in juncs}, {j.end for j in juncs}
     for outer in info.juncs:
-        if outer not in juncs and outer[0] in starts and outer[1] in ends:
-            inner = tuple(j for j in juncs if outer[0] <= j[0] and j[1] <= outer[1])
+        if outer not in juncs and outer.start in starts and outer.end in ends:
+            inner = tuple(j for j in juncs if outer.start <= j.start and j.end <= outer.end)
             add_reads(info.skipped.setdefault(outer, {}), inner, sample, numreads)
 
 
 def _flanking(outer, exon):
     "the junctions each side of exon inside the skipping junction outer"
-    return (outer[0], exon[0]), (exon[1], outer[1])
+    return Junc(outer.start, exon.start), Junc(exon.end, outer.end)
 
 
 def exon_skipping_events(caller, info):
@@ -319,7 +322,7 @@ def exon_skipping_events(caller, info):
     events count apart, and each event's junctions, which ces events don't repeat"""
     outers, inc, exc = {}, {}, {}
     for (prev, nxt), counts in info.junc_pairs.items():
-        outer, exon = (prev[0], nxt[1]), (prev[1], nxt[0])
+        outer, exon = Junc(prev.start, nxt.end), PosRange(prev.end, nxt.start)
         outers.setdefault(exon, set()).add(outer)
         add_counts(inc, exon, counts)
         add_counts(exc, exon, info.juncs.get(outer, {}))
@@ -351,7 +354,7 @@ def _exon_skip_event(caller, info, exon, exon_outers, inc, exc, es_juncs, seen):
         for j in _flanking(outer, exon):
             add_counts(es_juncs.setdefault(j, {}), outer, info.junc_pairs[_flanking(outer, exon)])
     ref = alternative or exon_outers
-    event.totoverlap = caller.covering((max(j[0] for j in ref), min(j[1] for j in ref)))
+    event.totoverlap = caller.covering((max(j.start for j in ref), min(j.end for j in ref)))
     seen.add(frozenset(alternative | flanking))
     return event
 
@@ -490,7 +493,7 @@ def _shared_site_event(caller, eventtype, alts, site_totals):
         inc = {junc_between(site, alt) for alt in alts}
         # 10 bases of the exon, on its side of the site: upstream of a 5' site, downstream of a 3' one
         exon_left = lies_left(eventtype == 'alt5ss', caller.strand)
-        block = (site - 10, site) if exon_left else (site, site + 10)
+        block = PosRange(site - 10, site) if exon_left else PosRange(site, site + 10)
         event.add(coord_ranges(inc, caller.strand), site_totals[site], inc, juncs - inc, blocks=[[block]])
     caller.keep_other(event, other)
     event.totoverlap = caller.covering((max(rows), min(alts)) if median(rows) < median(alts) else (max(alts), min(rows)))
@@ -499,7 +502,7 @@ def _shared_site_event(caller, eventtype, alts, site_totals):
 
 def _overlapping(juncs, junc):
     "the junctions of juncs, sorted, overlapping junc, but junc"
-    return [k for k in juncs[:bisect_left(juncs, (junc[1],))] if k != junc and junc[0] < k[1]]
+    return [k for k in juncs[:bisect_left(juncs, (junc.end,))] if k != junc and junc.start < k.end]
 
 
 def intron_retention_events(caller, info):
@@ -521,10 +524,12 @@ def intron_retention_events(caller, info):
 def _retention_event(caller, info, juncs, junc, spliced):
     """one junction's ir event, or None where the spliced and the retaining reads are
     not both supported and alternative"""
-    retained = total([counts for block, counts in info.blocks.items() if block[0] < junc[0] and junc[1] < block[1]])
+    retained = total([counts for block, counts in info.blocks.items()
+                      if block.start < junc.start and junc.end < block.end])
     overlapping = _overlapping(juncs, junc)
     near = [k for k in overlapping
-            if abs(k[0] - junc[0]) <= IR_NEAR_JUNCTION_WINDOW and abs(k[1] - junc[1]) <= IR_NEAR_JUNCTION_WINDOW]
+            if abs(k.start - junc.start) <= IR_NEAR_JUNCTION_WINDOW
+            and abs(k.end - junc.end) <= IR_NEAR_JUNCTION_WINDOW]
     other = total([info.juncs[k] for k in near])
     tot = spliced + retained + other
     if not (caller.supported(spliced) and caller.supported(retained) and caller.alternative(retained, tot)
@@ -552,7 +557,8 @@ def extract_terminal_info(samples, chains_by_sample, key, strand, terminal):
             for junc in chain_juncs:
                 add_reads(juncs, junc, sample, len(reads))
             if chain_juncs:
-                junc, site = (chain_juncs[0], chain_juncs[0][0]) if take_start else (chain_juncs[-1], chain_juncs[-1][1])
+                junc, site = ((chain_juncs[0], chain_juncs[0].start) if take_start
+                              else (chain_juncs[-1], chain_juncs[-1].end))
                 add_reads(terminal_exons.setdefault(site, {}), junc, sample, len(reads))
             ends.extend((read.start if take_start else read.end, sample) for read in reads)
     return juncs, terminal_exons, ends
@@ -625,11 +631,11 @@ def terminal_exon_events(caller, eventtype, terminal_exons, juncs, annot_sites):
     for site in rows:
         # 100 bases of the exon, on its side of the splice site: upstream of a first exon's, downstream of a last's
         exon_left = lies_left(eventtype == 'afe', caller.strand)
-        block = (site - 100, site) if exon_left else (site, site + 100)
+        block = PosRange(site - 100, site) if exon_left else PosRange(site, site + 100)
         inc = site_juncs[site]
         event.add(coord_ranges(inc, caller.strand), site_counts[site], inc, event_juncs - inc, blocks=[[block]])
     caller.keep_other(event, other)
-    event.totoverlap = caller.covering((max(j[0] for j in event_juncs), min(j[1] for j in event_juncs)))
+    event.totoverlap = caller.covering((max(j.start for j in event_juncs), min(j.end for j in event_juncs)))
     # the alternative sites' alternative junctions, as an alt5 or alt3 event's are compared
     return [event], {frozenset(j for j in alt_juncs if site_of[j] in alt_rows)}
 
@@ -650,6 +656,7 @@ def end_events(caller, eventtype, ends):
     # all the reads of a start or end are the gene's, so its locus is the event
     event.totoverlap = tot
     for end, pos in positions.items():
-        event.add(str(pos), ends[end], {pos}, set(positions.values()) - {pos}, blocks=[[(pos, pos + 1)]])
+        event.add(str(pos), ends[end], {pos}, set(positions.values()) - {pos},
+                  blocks=[[PosRange(pos, pos + 1)]])
     caller.keep_other(event, other)
     return [event]

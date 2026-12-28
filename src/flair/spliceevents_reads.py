@@ -13,6 +13,8 @@ from flair.read_correction import filter_correct_group_reads
 from flair.annotation_alignment import identify_good_match_to_annot
 from flair.junction_correct import UNKNOWN_STRAND
 from flair.gene_identification import get_gene_name_firstpass, get_gene_name_unknown_strand
+from flair import PosRange
+from flair.isoform_data import Junc
 from flair.interval_index import IntervalIndex
 from flair.spliceevents_events import lies_left
 from flair import read_chains_tsv
@@ -94,7 +96,11 @@ def read_chains_path(partition, sample):
 # its junctions, strand, and its reads' ends.  Or its unspliced reads that are
 # fragments of one gene, with no junctions, and fragment 'last' for 3' fragments,
 # 'first' for 5' (AnnotatedFragmentExons)
-ReadChain = namedtuple('ReadChain', ('genes', 'juncs', 'strand', 'ends', 'fragment'), defaults=('',))
+class ReadChain(namedtuple('ReadChain', ('genes', 'juncs', 'strand', 'ends', 'fragment'))):
+    "the junctions are Juncs, whatever pairs they are built from"
+
+    def __new__(cls, genes, juncs, strand, ends, fragment=''):
+        return super().__new__(cls, genes, tuple(Junc(*junc) for junc in juncs), strand, ends, fragment)
 
 
 def write_read_chains(path, chrom, chains):
@@ -108,7 +114,8 @@ def write_read_chains(path, chrom, chains):
 
 
 def _ranges(field):
-    return tuple(tuple(int(x) for x in pair.split('-')) for pair in field.split(',')) if field else ()
+    "the comma separated start-end pairs of a field"
+    return tuple(PosRange(*(int(x) for x in pair.split('-'))) for pair in field.split(',')) if field else ()
 
 
 def _read_headerless_chains(path):
@@ -187,7 +194,7 @@ def sample_read_chains(region, work_dir, bamfile_name, genome, junction_correcto
                                     (read.name for read in isoform.reads),
                                     detail=read_usage.isoform_label(isoform))
             else:
-                chains.append(ReadChain(genes, tuple((j.start, j.end) for j in juncs), strand, isoform.reads))
+                chains.append(ReadChain(genes, tuple(juncs), strand, isoform.reads))
         else:
             chains.extend(fragment_chains(isoform.reads, fragment_exons, trust_strand, usage))
     usage.left(read_usage.GROUPING, sum(len(chain.ends) for chain in chains))
@@ -249,12 +256,12 @@ class AnnotatedFragmentExons:
             strand = annots.gene_to_strand[gene]
             merged = []
             for start, end in sorted(exons):
-                if merged and start <= merged[-1][1]:
-                    merged[-1][1] = max(merged[-1][1], end)
+                if merged and start <= merged[-1].end:
+                    merged[-1] = PosRange(merged[-1].start, max(merged[-1].end, end))
                 else:
-                    merged.append([start, end])
-            for start, end in merged:
-                self.exons.add(start, end, (gene, strand, start, end))
+                    merged.append(PosRange(start, end))
+            for exon in merged:
+                self.exons.add(exon.start, exon.end, (gene, strand, exon.start, exon.end))
 
     def fragment(self, start, end, strand=None):
         """('last' or 'first', gene, strand) of an unspliced read, or None: of the genes

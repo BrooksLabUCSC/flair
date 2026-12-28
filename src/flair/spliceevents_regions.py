@@ -1,6 +1,7 @@
 """The regions reads are corrected and events reported in: which reads of a
 partition to fetch, and which events it reports.  Used by flair spliceevents"""
 
+from flair import PosRange
 from flair.read_processing import ReadWindows
 
 
@@ -35,7 +36,7 @@ def gene_junction_span(juncs):
     none: an annotation of one exon whose reads in the region are all unspliced
     fragments, which --annot_basic can name as the terminal exons of a gene the -f
     GTF has as single-exon"""
-    return (min(j[0] for j in juncs), max(j[1] for j in juncs)) if juncs else None
+    return PosRange(min(j.start for j in juncs), max(j.end for j in juncs)) if juncs else None
 
 
 def event_in_regions(event, regions, gene_span):
