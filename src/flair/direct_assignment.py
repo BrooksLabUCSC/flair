@@ -56,7 +56,8 @@ def covers_unique_bounds(isoform, iso_bounds, start, end):
 
 
 def _juncs_key(juncs):
-    return tuple((j.start, j.end) for j in sorted(juncs))
+    "a junction chain as a key, the Juncs in position order"
+    return tuple(sorted(juncs))
 
 
 def direct_assignments(corrected_reads, isoforms, unique_bounds):
@@ -86,10 +87,10 @@ def _could_extend_into(read, by_junction, window):
     juncs = _juncs_key(read.juncs)
     for chain, i in by_junction.get(juncs[0], ()):
         if chain[i:i + len(juncs)] == juncs:
-            if i > 0 and read.clipping[0] > 0 and abs(read.start - chain[i - 1][1]) <= window:
+            if i > 0 and read.clipping.left > 0 and abs(read.start - chain[i - 1].end) <= window:
                 return True
             after = i + len(juncs)
-            if after < len(chain) and read.clipping[1] > 0 and abs(read.end - chain[after][0]) <= window:
+            if after < len(chain) and read.clipping.right > 0 and abs(read.end - chain[after].start) <= window:
                 return True
     return False
 

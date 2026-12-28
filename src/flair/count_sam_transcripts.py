@@ -15,7 +15,7 @@ from flair.io_utils import run_program
 from flair.run_logging import child_log_level_opt, configure_logging
 import pysam
 from flair import FlairError, FlairInputDataError
-from flair.isoform_data import cigar_clipping
+from flair.isoform_data import cigar_clipping, EndPair
 from flair import read_usage
 from flair.read_discards_tsv import ReadDiscardsWriter
 from flair.read_ends_tsv import ReadEndsWriter
@@ -463,7 +463,7 @@ def process_cigar(matchvals, cigarblocks, startpos, exoninfo, tseq=None):
     matchpos = 0
     # indexed by transcript position; startpos is 0-based (pysam reference_start)
     coverage = TranscriptCoverage(startpos)
-    query_clipping = list(cigar_clipping(cigarblocks))
+    query_clipping = cigar_clipping(cigarblocks)
     tendpos = startpos
     blockstarts, blocksizes = [], []
     bounds = _terminal_indel_bounds(exoninfo)
@@ -625,8 +625,8 @@ class TranscriptFit(NamedTuple):
         or at the transcript's own end, the 5 bases allowing for a suboptimal
         alignment near the ends"""
         return all(end.clipping <= least + 5 or _end_dist(end) <= 5
-                   for end, least in ((self.left_end, clipping_min[0]),
-                                      (self.right_end, clipping_min[1])))
+                   for end, least in ((self.left_end, clipping_min.left),
+                                      (self.right_end, clipping_min.right)))
 
 
 def _covered_splice_junctions(left_intron_index, right_intron_index):
@@ -647,7 +647,7 @@ def _least_clipped(fits):
     threshold the others are compared against.  The sum is broken by transcript name, since
     alignments tied on it can split it differently between the ends"""
     least = min(fits, key=lambda fit: (fit.left_end.clipping + fit.right_end.clipping, fit.tname))
-    return (least.left_end.clipping, least.right_end.clipping)
+    return EndPair(least.left_end.clipping, least.right_end.clipping)
 
 
 def _end_sort_key(fit):
@@ -712,11 +712,11 @@ def _clipping_within_buffer(stringent, genomicclipping, query_clipping, soft_cli
     if stringent:
         return True
     if genomicclipping is None:
-        return (query_clipping[0] < soft_clipping_buffer * 2
-                and query_clipping[1] < soft_clipping_buffer * 2)
+        return (query_clipping.left < soft_clipping_buffer * 2
+                and query_clipping.right < soft_clipping_buffer * 2)
     if no_extra_clipping:
-        return query_clipping[0] <= 0 and query_clipping[1] <= 0
-    return query_clipping[0] < soft_clipping_buffer and query_clipping[1] < soft_clipping_buffer
+        return query_clipping.left <= 0 and query_clipping.right <= 0
+    return query_clipping.left < soft_clipping_buffer and query_clipping.right < soft_clipping_buffer
 
 
 def _add_passing_transcript(passing_transcripts, outcomes, tname, exoninfo, thist, tendpos, gtstrand,
@@ -798,12 +798,13 @@ def get_best_transcript(tinfo, info, genomicclipping,
 
         # correcting clipping values to subtract out genomic clipping
         if gtstrand == '-':
-            query_clipping = query_clipping[::-1]
+            query_clipping = EndPair(query_clipping.right, query_clipping.left)
         # FIXME: run without the genomic clipping input, as flair quantify runs it, the
         # clipping is checked less strictly; what that changes in the counts needs a
         # measurement
         if genomicclipping:
-            query_clipping = [query_clipping[x] - genomicclipping[x] for x in range(2)]
+            query_clipping = EndPair(query_clipping.left - genomicclipping[0],
+                                     query_clipping.right - genomicclipping[1])
 
         filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel_detected, exoninfo, thist,
                                          coverage, blockstarts, blocksizes, tendpos, info, stringent, check_splice,

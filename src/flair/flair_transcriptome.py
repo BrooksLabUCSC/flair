@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from statistics import median
 from typing import NamedTuple
 from collections import Counter
-from flair import FlairError, FlairInputDataError, SeqRange, resolve_deprecated_option
+from flair import FlairError, FlairInputDataError, PosRange, SeqRange, resolve_deprecated_option
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.junction_correct import junction_corrector_factory
 from flair.annotation_alignment import (_exon_bounds, _write_reads_subset,
@@ -479,15 +479,45 @@ def _is_junction_subset(juncs, otheriso_juncs):
     return tuple(otheriso_juncs[start:start + len(juncs)]) == tuple(juncs)
 
 
+FIRST_EXON_SIDE = 0
+LAST_EXON_SIDE = 1
+
+
+class RemovedSubset(NamedTuple):
+    """an isoform dropped for being a subset of others, which promote_backup_subsets
+    puts back when none of them passes the support filter"""
+    subset: object
+    supersets: list
+    unique_seq: list
+
+
+@dataclass(slots=True)
+class GeneReadCounts:
+    """a gene's reads: those of its spliced isoforms, and those of its spliced and its
+    single exon ones together, which is frac_support's denominator"""
+    spliced: int = 0
+    total: int = 0
+
+
+@dataclass(slots=True)
+class SideFlags:
+    "a flag for each side of an isoform, its first exon's and its last exon's"
+    first: bool = False
+    last: bool = False
+
+    def both(self):
+        return self.first and self.last
+
+
 def _check_terminal_exon_overlap(first_exon, last_exon, other_exon, otheriso_score,
                                  terminal_exon_is_subset, superset_support):
     """Check overlap with terminal exon of other transcript (first or last).
     Only requires sharing the same terminal splice site."""
     if first_exon.end == other_exon.end:
-        terminal_exon_is_subset[0] = 1
+        terminal_exon_is_subset.first = True
         superset_support.append(otheriso_score)
     elif last_exon.start == other_exon.start:
-        terminal_exon_is_subset[1] = 1
+        terminal_exon_is_subset.last = True
         superset_support.append(otheriso_score)
 
 
@@ -501,12 +531,12 @@ def _check_internal_exon_overlap(first_exon, last_exon, other_exon, otheriso_sco
     if first_exon.end == other_exon.end:
         unique_seq_bound.append((0, first_exon.end - other_exon.start))
         if first_exon.start >= (other_exon.start - TERMINAL_EXON_BOUNDARY_TOLERANCE):
-            terminal_exon_is_subset[0] = 1
+            terminal_exon_is_subset.first = True
             superset_support.append(otheriso_score)
     if last_exon.start == other_exon.start:
         unique_seq_bound.append((1, other_exon.end - last_exon.start))
         if last_exon.end <= (other_exon.end + TERMINAL_EXON_BOUNDARY_TOLERANCE):
-            terminal_exon_is_subset[1] = 1
+            terminal_exon_is_subset.last = True
             superset_support.append(otheriso_score)
 
 
@@ -554,8 +584,9 @@ def _matches_annotated_ends(annots, strand, exons, truncated, end_window, ss_win
     a transcript with another terminal exon, or of a non-basic one, is often a
     fragment's, ending inside the full-length isoform's exon.  Otherwise, or truncated on both sides,
     it has to match both ends of one transcript."""
-    if truncated[0] != truncated[1]:
-        side, splice_site, pos = (0, exons[0].end, exons[0].start) if truncated[0] else (1, exons[-1].start, exons[-1].end)
+    if truncated.first != truncated.last:
+        side, splice_site, pos = ((FIRST_EXON_SIDE, exons[0].end, exons[0].start) if truncated.first
+                                  else (LAST_EXON_SIDE, exons[-1].start, exons[-1].end))
         if annots.has_transcript_end(strand, side, splice_site, pos, end_window, ss_window):
             return True
     return annots.has_transcript_ends(strand, exons[0].start, exons[-1].end, end_window)
@@ -587,10 +618,10 @@ def _contained_in_novel_iso(novel_iso_id, name, support, all_isoforms, juncs, fi
     like this one's."""
     if novel_iso_id == name or all_isoforms[novel_iso_id].score < support:
         return False
-    terminal_exon_is_subset = [0, 0]  # first exon is a subset, last exon is a subset
+    terminal_exon_is_subset = SideFlags()
     _check_novel_iso_subset(novel_iso_id, all_isoforms, juncs, first_exon, last_exon,
                             terminal_exon_is_subset, [], unique_seq_bound)
-    return sum(terminal_exon_is_subset) == 2
+    return terminal_exon_is_subset.both()
 
 
 def _record_containing_iso(otheriso, isoform, novel_iso_id, juncs, truncated, superset_support,
@@ -605,8 +636,8 @@ def _record_containing_iso(otheriso, isoform, novel_iso_id, juncs, truncated, su
     # its junctions are a contiguous run of the other's: a side short of the other's
     # first or last junction has an internal exon there
     first = otheriso.juncs.index(juncs[0])
-    truncated[0] |= first > 0
-    truncated[1] |= first + len(juncs) < len(otheriso.juncs)
+    truncated.first |= first > 0
+    truncated.last |= first + len(juncs) < len(otheriso.juncs)
     if any_gene_superset or otheriso.gene_id == isoform.gene_id:
         superset_support.append(otheriso.score)
         if supersets is not None:
@@ -630,7 +661,7 @@ def filter_spliced_iso(filter_type, support, juncs, exons, name, score, annots,
     first_exon, last_exon = exons[0], exons[-1]
     superset_support = []  # of the isoforms this is a subset of
     contained = False  # in an isoform of any gene
-    truncated = [False, False]  # its first or last exon is inside a containing isoform's internal exon
+    truncated = SideFlags()  # its first or last exon is inside a containing isoform's internal exon
     unique_seq_bound = []
     for novel_iso_id in novel_isos:
         if _contained_in_novel_iso(novel_iso_id, name, support, all_isoforms, juncs, first_exon,
@@ -714,7 +745,7 @@ def normalize_chain_ends(isoform):
     starts, ends = isoform.starts, isoform.ends
     best_start, start_clustered = _densest_end_clustered(starts, BEST_END_WINDOW, min)
     best_end, end_clustered = _densest_end_clustered(ends, BEST_END_WINDOW, max)
-    isoform.best_ends = (best_start, best_end)
+    isoform.best_ends = PosRange(best_start, best_end)
     isoform.three_prime_clustered = end_clustered if isoform.strand == '+' else start_clustered
     isoform.start, isoform.end = min(starts), max(ends)
     return isoform
@@ -813,8 +844,8 @@ def correct_se_strand_polyA(read_group, se_support):
 
     # FIXME: only poly(A) is read, not poly(T); whether checking poly(T) corrects
     # more single exon reads needs a measurement
-    left_polyA = [read.polyA[0] for read in read_group]
-    right_polyA = [read.polyA[1] for read in read_group]
+    left_polyA = [read.polyA.left for read in read_group]
+    right_polyA = [read.polyA.right for read in read_group]
     num_reads = len(read_group)
 
     left_polyA_count = sum([1 for x in left_polyA if x > 0])
@@ -1111,8 +1142,8 @@ def subset_check_exons(isoform):
     check compares; these differ from its furthest ends"""
     exons = list(isoform.exons)
     if isoform.best_ends is not None:
-        exons[0] = Exon(isoform.best_ends[0], exons[0].end)
-        exons[-1] = Exon(exons[-1].start, isoform.best_ends[1])
+        exons[0] = Exon(isoform.best_ends.start, exons[0].end)
+        exons[-1] = Exon(exons[-1].start, isoform.best_ends.end)
     return exons
 
 def filter_firstpass_isos(args, candidates, annots, usage, removed_subsets=None):
@@ -1174,8 +1205,9 @@ def _filter_spliced_candidate(args, iso_name, isoform, candidates, annots, first
     else:
         usage.discarded(read_usage.ISOFORM_FILTERING, read_usage.SUBSET_OF_ANOTHER_ISOFORM, isoform)
         if removed_subsets is not None:
-            removed_subsets[iso_name] = (isoform, [candidates.isoforms[name] for name in supersets],
-                                         unique_seq)
+            removed_subsets[iso_name] = RemovedSubset(isoform,
+                                                      [candidates.isoforms[name] for name in supersets],
+                                                      unique_seq)
 
 
 def write_first_pass_isoforms(iso_name, isoform, max_terminal_exons_ends, unique_bound, unique_writer, iso_fh, seq_fh, genome):
@@ -1233,11 +1265,11 @@ def _iso_passes_support_filter(args, iso, gene, num_exons, iso_to_counts, gene_t
         # scales this had, the gene's spliced reads for a spliced isoform and its
         # spliced and unspliced reads for a single exon one, put the rows of one
         # gene on two scales with no column stating which
-        frac = count / gene_to_tot[gene][1]
+        frac = count / gene_to_tot[gene].total
         if num_exons > 1:
             return (count >= args.sjc_support) and (frac >= args.frac_support), frac
         else:
-            exempt = longest_supported and gene_to_tot[gene][0] == 0
+            exempt = longest_supported and gene_to_tot[gene].spliced == 0
             return (count >= args.single_exon_support) and (exempt or frac >= args.frac_support), frac
 
 
@@ -1275,7 +1307,7 @@ def _longest_supported_read_ends(reads):
     if len(supported) == 0:
         while len(by_length) > 1 and by_length[0].end - by_length[0].start > 2 * (by_length[1].end - by_length[1].start):
             by_length.pop(0)
-    return by_length[0].start, by_length[0].end
+    return PosRange(by_length[0].start, by_length[0].end)
 
 def _one_end_variant(isoform, reads):
     """The one isoform a junction chain's or single-exon cluster's reads give, with
@@ -1327,9 +1359,9 @@ def _nearest_cluster(pos, clusters):
     return min(near, key=lambda c: abs(c - pos)) if near else None
 
 def _overlaps_half_of_each(a, b):
-    "do two (start, end) intervals overlap by more than half of each"
-    overlap = min(a[1], b[1]) - max(a[0], b[0])
-    return overlap > (a[1] - a[0]) / 2 and overlap > (b[1] - b[0]) / 2
+    "do two PosRanges overlap by more than half of each"
+    overlap = min(a.end, b.end) - max(a.start, b.start)
+    return overlap > len(a) / 2 and overlap > len(b) / 2
 
 def _single_exon_end_variants(isoform, reads, *, support, min_frac):
     """The isoforms, with their reads, that a single-exon cluster's reads give, at
@@ -1357,21 +1389,22 @@ def _single_exon_end_variants(isoform, reads, *, support, min_frac):
     for read in reads:
         start, end = _nearest_cluster(read.start, starts), _nearest_cluster(read.end, ends)
         if start is not None and end is not None and start < end:
-            pairs[(start, end)] += 1
+            pairs[PosRange(start, end)] += 1
     variants = sorted(pair for pair, n in pairs.items() if n >= min_reads)
     if len(variants) == 0:
         return [(_one_end_variant(isoform, reads), reads)]
     longest = _longest_supported_read_ends(reads)
     same = [variant for variant in variants if _overlaps_half_of_each(longest, variant)]
     if same:
-        nearest = min(same, key=lambda v: (abs(longest[0] - v[0]) + abs(longest[1] - v[1]), v))
-        start, end = _nearest_cluster(longest[0], starts), _nearest_cluster(longest[1], ends)
-        longest = (nearest[0] if start is None else start, nearest[1] if end is None else end)
+        nearest = min(same, key=lambda v: (abs(longest.start - v.start) + abs(longest.end - v.end), v))
+        start, end = _nearest_cluster(longest.start, starts), _nearest_cluster(longest.end, ends)
+        longest = PosRange(nearest.start if start is None else start,
+                           nearest.end if end is None else end)
         variants.remove(nearest)
     variants = sorted(set(variants) | {longest})
     variant_reads = {pair: [] for pair in variants}
     for read in reads:
-        variant_reads[min(variants, key=lambda v: (abs(read.start - v[0]) + abs(read.end - v[1]), v))].append(read)
+        variant_reads[min(variants, key=lambda v: (abs(read.start - v.start) + abs(read.end - v.end), v))].append(read)
     out = []
     for start, end in variants:
         variant = Isoform.regroup(isoform, start, end, variant_reads[(start, end)])
@@ -1491,7 +1524,8 @@ def assign_single_exon_isoforms(isoforms, iso_to_counts, gene_to_tot, *, se_supp
     covering = {isoform.name: [read for read in isoform.reads if _covers_half(read, isoform)] for isoform in isoforms}
     gene_total = {}
     for isoform in isoforms:
-        gene_total[isoform.gene_id] = (gene_total.get(isoform.gene_id, gene_to_tot.get(isoform.gene_id, [0, 0])[1])
+        gene_total[isoform.gene_id] = (gene_total.get(isoform.gene_id,
+                                                      gene_to_tot.get(isoform.gene_id, GeneReadCounts()).total)
                                        + len(covering[isoform.name]))
 
     def passes_support(isoform, num_reads):
@@ -1515,10 +1549,10 @@ def assign_single_exon_isoforms(isoforms, iso_to_counts, gene_to_tot, *, se_supp
     for isoform in (isoform for variants in final.values() for isoform in variants):
         if isoform.num_reads > 0:
             iso_to_counts[isoform.name] = isoform.num_reads
-            gene_reads = gene_to_tot.setdefault(isoform.gene_id, [0, 0])
+            gene_reads = gene_to_tot.setdefault(isoform.gene_id, GeneReadCounts())
             # the gene's reads, which frac_support divides by; its spliced count is
             # not touched, these isoforms having no junctions
-            gene_reads[1] += isoform.num_reads
+            gene_reads.total += isoform.num_reads
     return final
 
 def _with_single_exon_isoforms(final, single_exon):
@@ -1537,17 +1571,15 @@ def calc_final_iso_support(read_ends_file, final_transcript_objs):
         start_sj_index, end_sj_index = row.start_sj_index, row.end_sj_index
         gene = final_transcript_objs[transcript].gene_id
         if gene not in gene_to_tot:
-            # the gene's spliced reads, and its spliced and unspliced reads together,
-            # which is frac_support's denominator
-            gene_to_tot[gene] = [0, 0]
+            gene_to_tot[gene] = GeneReadCounts()
         if transcript not in iso_to_counts:
             iso_to_counts[transcript] = 0
         # only spliced isoforms' reads have ends lines (assign_single_exon_isoforms),
         # and a read is counted for an isoform only if it is full-length on it
         if start_sj_index == 0 and end_sj_index == len(final_transcript_objs[transcript].juncs) - 1:
             iso_to_counts[transcript] += 1
-            gene_to_tot[gene][0] += 1
-            gene_to_tot[gene][1] += 1
+            gene_to_tot[gene].spliced += 1
+            gene_to_tot[gene].total += 1
         else:  # this is only kept to catch bugs in count_sam_transcripts transcript assignment
             # the FIXME above states that count_sam_transcripts no longer emits these, so
             # reaching this means the two differ about what ends.tsv contains
@@ -1578,7 +1610,8 @@ def promote_backup_subsets(args, removed_subsets, final_transcript_objs, iso_to_
     if args.subset_backup_support <= 0 or not removed_subsets:
         return
     usage.entered(read_usage.BACKUP_SUBSETS, len(removed_subsets), unit=read_usage.ISOFORM)
-    usage.entered(read_usage.BACKUP_SUBSETS, sum(subset.num_reads for subset, _, _ in removed_subsets.values()))
+    usage.entered(read_usage.BACKUP_SUBSETS,
+                  sum(removed.subset.num_reads for removed in removed_subsets.values()))
     restored = []
     passing = {(isoform.strand, isoform.juncs) for name, isoform in final_transcript_objs.items()
                if isoform.juncs != () and _iso_passes_support_filter(args, name, isoform.gene_id, len(isoform.exons),
@@ -1586,12 +1619,12 @@ def promote_backup_subsets(args, removed_subsets, final_transcript_objs, iso_to_
     assigned = {row.read for row in ReadEndsReader(ends_path)} if os.path.exists(ends_path) else set()
     # longest chains first, so an isoform's supersets are determined before it: a fragment
     # of a promoted subset is still a fragment
-    for name, (subset, supersets, unique_seq) in sorted(removed_subsets.items(),
-                                                        key=lambda item: -len(item[1][0].juncs)):
+    for name, removed in sorted(removed_subsets.items(), key=lambda item: -len(item[1].subset.juncs)):
+        subset = removed.subset
         if not ((subset.strand, subset.juncs) in passing
-                or any((s.strand, s.juncs) in passing for s in supersets)):
-            promoted = _promote_subset(args, name, subset, unique_seq, assigned, passing, final_transcript_objs,
-                                       iso_to_counts, gene_to_tot)
+                or any((s.strand, s.juncs) in passing for s in removed.supersets)):
+            promoted = _promote_subset(args, name, subset, removed.unique_seq, assigned, passing,
+                                       final_transcript_objs, iso_to_counts, gene_to_tot)
             if promoted is not None:
                 restored.append(promoted)
     _count_backup_subsets(usage, removed_subsets, restored)
@@ -1631,9 +1664,9 @@ def _promote_subset(args, name, subset, unique_seq, assigned, passing, final_tra
         logging.debug(f"subset isoform promoted, its supersets failing support: {name} ({len(reads)} reads)")
         final_transcript_objs[promoted.name] = promoted
         iso_to_counts[promoted.name] = len(reads)
-        gene_reads = gene_to_tot.setdefault(promoted.gene_id, [0, 0])
-        for i in range(len(gene_reads)):
-            gene_reads[i] += len(reads)
+        gene_reads = gene_to_tot.setdefault(promoted.gene_id, GeneReadCounts())
+        gene_reads.spliced += len(reads)
+        gene_reads.total += len(reads)
         passing.add((promoted.strand, promoted.juncs))
         return promoted
     return None

@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from flair.isoform_data import Exon, Isoform, Junc
+from flair.isoform_data import Exon, Isoform, Junc, EndPair
 from flair.read_usage import ReadUsage
 from flair.flair_transcriptome import (CandidateIsoforms, _longest_supported_read_ends, _single_exon_end_variants,
                                        filter_firstpass_isos, group_se_by_overlap, normalize_chain_ends)
@@ -8,7 +8,7 @@ from flair.flair_transcriptome import (CandidateIsoforms, _longest_supported_rea
 def _read(start, end, strand, polyA=(0, 0), intprim=(False, False)):
     # named, as a read dropped is named in the discards file (read_usage)
     return SimpleNamespace(name=f'read{start}_{end}', start=start, end=end, strand=strand,
-                           polyA=polyA, intprim=intprim)
+                           polyA=EndPair(*polyA), intprim=EndPair(*intprim))
 
 
 def _groups(reads, trust_strand, se_support=2):

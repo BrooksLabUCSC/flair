@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from flair.isoform_data import Exon, Gene, Isoform, Junc
-from flair.flair_transcriptome import filter_spliced_iso, promote_backup_subsets
+from flair.flair_transcriptome import (filter_spliced_iso, promote_backup_subsets, GeneReadCounts,
+                                       RemovedSubset)
 from flair.read_usage import ReadUsage
 from flair.annotation_data import AnnotData, _save_transcript_ends
 from flair.read_ends_tsv import ReadEndsWriter
@@ -150,8 +151,8 @@ def _backup_case(superset_reads, subset_reads=12, assigned=(), unique_seq=()):
     subset.reads[:] = [_read(f'r{i}', 1000 + i, 1700 - i) for i in range(subset_reads)]
     final = {'big': big, 'sup': sup}
     counts = {'big': 100, 'sup': superset_reads}
-    gene_to_tot = {'g': [100 + superset_reads] * 2}
-    return final, counts, gene_to_tot, {'cand': (subset, [sup], list(unique_seq))}
+    gene_to_tot = {'g': GeneReadCounts(100 + superset_reads, 100 + superset_reads)}
+    return final, counts, gene_to_tot, {'cand': RemovedSubset(subset, [sup], list(unique_seq))}
 
 
 def _promote(tmp_path, final, counts, gene_to_tot, removed, assigned=()):
@@ -168,12 +169,12 @@ def test_subset_promoted_when_its_superset_fails_support(tmp_path):
     final, counts, gene_to_tot, removed = _backup_case(2)
     (promoted,) = _promote(tmp_path, final, counts, gene_to_tot, removed)
     assert promoted.juncs == JUNCS and promoted.gene_id == 'g' and counts[promoted.name] == 12
-    assert gene_to_tot['g'] == [114] * 2 and promoted.unpadded_ends == (promoted.start, promoted.end)
+    assert gene_to_tot['g'] == GeneReadCounts(114, 114) and promoted.unpadded_ends == (promoted.start, promoted.end)
 
 
 def test_promoted_subset_keeps_its_own_gene_and_reference_transcript(tmp_path):
     final, counts, gene_to_tot, removed = _backup_case(2)
-    removed['cand'][1][0].ref_transcript_id = 'ENST2'
+    removed['cand'].supersets[0].ref_transcript_id = 'ENST2'
     (promoted,) = _promote(tmp_path, final, counts, gene_to_tot, removed)
     assert (promoted.gene_id, promoted.ref_transcript_id) == ('g', 'ENST1')
 
@@ -191,11 +192,11 @@ def test_subset_promoted_only_with_subset_backup_support_unassigned_reads(tmp_pa
 def test_a_fragment_of_a_promoted_subset_is_not_promoted(tmp_path):
     # 'frag' is a subset of 'cand', itself promoted; listed first, it is still determined after
     final, counts, gene_to_tot, removed = _backup_case(2)
-    cand, sup = removed['cand'][0], removed['cand'][1][0]
+    cand, sup = removed['cand'].subset, removed['cand'].supersets[0]
     frag = _iso('frag', JUNCS[1:], 1350, 1700, 0)
     frag.gene_id = 'g'
     frag.reads[:] = [_read(f'f{i}', 1350, 1700) for i in range(12)]
-    removed = {'frag': (frag, [cand, sup], []), 'cand': removed['cand']}
+    removed = {'frag': RemovedSubset(frag, [cand, sup], []), 'cand': removed['cand']}
     (promoted,) = _promote(tmp_path, final, counts, gene_to_tot, removed)
     assert promoted.juncs == JUNCS
 
@@ -204,7 +205,7 @@ def test_promoted_subset_gets_only_reads_covering_its_unique_sequence(tmp_path):
     # a superset's exon ends 50 bases into the subset's last exon, 1500-1700: only
     # reads reaching past it, with SPLICE_SITE_FLANK, cover the subset's own sequence
     final, counts, gene_to_tot, removed = _backup_case(2, unique_seq=[(1, 50)])
-    subset = removed['cand'][0]
+    subset = removed['cand'].subset
     subset.reads[:] = ([_read(f'r{i}', 1000, 1700) for i in range(12)]
                        + [_read(f't{i}', 1000, 1540) for i in range(8)])
     (promoted,) = _promote(tmp_path, final, counts, gene_to_tot, removed)
@@ -213,6 +214,6 @@ def test_promoted_subset_gets_only_reads_covering_its_unique_sequence(tmp_path):
 
 def test_subset_not_promoted_without_subset_backup_support_reads_covering_its_unique_sequence(tmp_path):
     final, counts, gene_to_tot, removed = _backup_case(2, unique_seq=[(1, 50)])
-    removed['cand'][0].reads[:] = ([_read(f'r{i}', 1000, 1700) for i in range(4)]
-                                   + [_read(f't{i}', 1000, 1540) for i in range(8)])
+    removed['cand'].subset.reads[:] = ([_read(f'r{i}', 1000, 1700) for i in range(4)]
+                                       + [_read(f't{i}', 1000, 1540) for i in range(8)])
     assert _promote(tmp_path, final, counts, gene_to_tot, removed) == []

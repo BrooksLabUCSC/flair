@@ -40,11 +40,17 @@ def _end_clipping(cigar_ops):
     return clipped
 
 
+class EndPair(namedtuple("EndPair", ("left", "right"))):
+    """a value for each end of a read or an alignment, left and right in genome
+    order: its clipping, its poly(A) tails or its internal priming"""
+    pass
+
+
 def cigar_clipping(cigar):
     """The bases clipped from the two ends of an alignment, as (left, right).  An end
     can contain a hard clip outside a soft clip, H S M S H, so the outermost operation
     alone undercounts it."""
-    return _end_clipping(cigar), _end_clipping(reversed(cigar))
+    return EndPair(_end_clipping(cigar), _end_clipping(reversed(cigar)))
 
 
 POLYA_MIN_FRAC = 0.6
@@ -90,10 +96,10 @@ def merge_intervals(intervals):
     a base twice."""
     merged = []
     for start, end in sorted(intervals):
-        if merged and (start <= merged[-1][1]):
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        if merged and (start <= merged[-1].end):
+            merged[-1] = PosRange(merged[-1].start, max(merged[-1].end, end))
         else:
-            merged.append((start, end))
+            merged.append(PosRange(start, end))
     return tuple(merged)
 
 
@@ -323,7 +329,8 @@ class ReadRec:
         finished with; chains are only shared within a region anyway."""
         cls._juncs_cache.clear()
 
-    def __init__(self, chrom, strand, juncs, start, end, name, *, score=None, polyA=None, intprim=None, clipping=(0, 0)):
+    def __init__(self, chrom, strand, juncs, start, end, name, *, score=None, polyA=None, intprim=None,
+                 clipping=EndPair(0, 0)):
         self.chrom = chrom
         self.strand = strand
         self.juncs = self._intern_juncs(juncs)
@@ -331,7 +338,7 @@ class ReadRec:
         self.end = end
         self.name = name
         self.score = score
-        self.polyA = polyA  # (left int, right int)
+        self.polyA = polyA  # an EndPair of the poly(A) tail lengths
         self.intprim = intprim  # (left, right): is each end internally primed (internally_primed_end)
         self.clipping = clipping  # bases soft or hard clipped from the alignment's (left, right)
         # set by junction correction: whether the junctions came from an annotation
@@ -375,11 +382,11 @@ class ReadRec:
         if start >= window:
             left_intprim = internally_primed_end(get_reverse_complement(genome.fetch(chrom, start - window, start)),
                                                  get_reverse_complement(genome.fetch(chrom, start, min(end, start + window))),
-                                                 poly_tails[0])
+                                                 poly_tails.left)
         if end + window <= genome.get_reference_length(chrom):
             right_intprim = internally_primed_end(genome.fetch(chrom, end, end + window).upper(),
                                                   genome.fetch(chrom, max(start, end - window), end).upper(),
-                                                  poly_tails[1])
+                                                  poly_tails.right)
         return left_intprim, right_intprim
 
     def _detect_poly_tails(read):
@@ -400,7 +407,7 @@ class ReadRec:
         if read.cigartuples[-1][0] == pysam.CIGAR_OPS.CSOFT_CLIP:
             right_seq = read_seq[-1 * read.cigartuples[-1][1]:]
             right_polyA = _check_polyA(right_seq)
-        return left_polyA, right_polyA
+        return EndPair(left_polyA, right_polyA)
 
     @staticmethod
     def _add_cigar_intron(intron_blocks, has_match, ref_pos, length):
@@ -409,9 +416,9 @@ class ReadRec:
         since insertions and deletions between two N operations leave no exon
         between them.  An N before any aligned base is not an intron."""
         if has_match:
-            intron_blocks.append([ref_pos, ref_pos + length])
+            intron_blocks.append(Junc(ref_pos, ref_pos + length))
         elif len(intron_blocks) > 0:
-            intron_blocks[-1][1] = ref_pos + length
+            intron_blocks[-1] = Junc(intron_blocks[-1].start, ref_pos + length)
 
     @classmethod
     def from_read(cls, read, *, genome=None):
@@ -430,14 +437,15 @@ class ReadRec:
                 ref_pos += length
                 has_match = has_match or (op in ALIGNED_CIGAR_OPS)
         junc_direction = "-" if read.is_reverse else "+"
-        juncs = tuple(Junc(blk[0], blk[1]) for blk in intron_blocks)
-        left_polyA, right_polyA = cls._detect_poly_tails(read)
+        juncs = tuple(intron_blocks)
+        poly_tails = cls._detect_poly_tails(read)
         left_intprim, right_intprim = False, False
         if genome is not None:
-            left_intprim, right_intprim = cls._get_both_intprim(read, genome, (left_polyA, right_polyA))
+            left_intprim, right_intprim = cls._get_both_intprim(read, genome, poly_tails)
 
-        return cls(read.reference_name, junc_direction, juncs, align_start, ref_pos, read.query_name, polyA=(left_polyA, right_polyA),
-                   intprim=(left_intprim, right_intprim), clipping=cigar_clipping(read.cigartuples))
+        return cls(read.reference_name, junc_direction, juncs, align_start, ref_pos, read.query_name,
+                   polyA=poly_tails, intprim=EndPair(left_intprim, right_intprim),
+                   clipping=cigar_clipping(read.cigartuples))
 
 
 class Gene:
