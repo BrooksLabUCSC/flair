@@ -1706,7 +1706,8 @@ ${BASIC_LONGSHOT}: ${GENOME_FA} ${BASIC_ALIGN_BAM}
 	@mkdir -p $O
 	longshot --force_overwrite --bam ${BASIC_ALIGN_BAM} --ref ${GENOME_FA} --out ${BASIC_LONGSHOT} --min_cov 3 --min_alt_count 3 --strand_bias_pvalue_cutoff 0.000001
 
-isoalleles_tests = test-isoalleles test-isoalleles-pair test-isoalleles-tumor-vcf-excluded test-isoalleles-tumor-vcf-somatic test-isoalleles-compress test-isoalleles-help
+isoalleles_tests = test-isoalleles test-isoalleles-pair test-isoalleles-tumor-vcf-excluded test-isoalleles-tumor-vcf-somatic test-isoalleles-compress test-isoalleles-help \
+	test-isoalleles-temp-dir
 variants-tests: ${isoalleles_tests}
 
 ##
@@ -1771,6 +1772,28 @@ ${ISOALLELES_READ_MAP}: ${BASIC_HAPLOTAGGED_BAM}
 	   --generate_map -o ${ISOALLELES_QUANTIFY}
 
 ISOALLELES_INPUTS = --isoform_bed $(TOME_ISOFORM_BED) -g ${GENOME_FA} --phased_vcf ${BASIC_PHASED_VCF}
+
+##
+# --temp_dir names where the run puts its own directory, which it removes at the end,
+# there being no --keep_intermediate here.  The first run gives test-isoalleles'
+# results and leaves the named directory empty; the second is given a path under a
+# file, which cannot be made, and the error names that path.  Without the option
+# reaching the run both would use $TMPDIR and the second would not fail.
+##
+test-isoalleles-temp-dir: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
+	rm -rf $O/$@.tmp
+	mkdir -p $O/$@.tmp
+	flair isoalleles ${ISOALLELES_INPUTS} --bam ${BASIC_HAPLOTAGGED_BAM} --read_map ${ISOALLELES_READ_MAP} \
+	   --sample_name basic -o $O/$@ --temp_dir $O/$@.tmp
+	test -z "$$(ls $O/$@.tmp)"
+	touch $O/$@.notadir
+	! flair isoalleles ${ISOALLELES_INPUTS} --bam ${BASIC_HAPLOTAGGED_BAM} --read_map ${ISOALLELES_READ_MAP} \
+	   --sample_name basic -o $O/$@.under --temp_dir $O/$@.notadir/under 2> $O/$@.err
+	grep -q "creation of a temporary directory in '$O/$@.notadir/under' failed" $O/$@.err
+	$(call cmp_expect_named,$@.isoalleles.counts.tsv,test-isoalleles.isoalleles.counts.tsv)
+	$(call cmp_expect_named,$@.isoalleles.bed,test-isoalleles.isoalleles.bed)
+	$(call cmp_expect_named,$@.isoalleles.variants.tsv,test-isoalleles.isoalleles.variants.tsv)
+	$(call cmp_expect_named,$@.read_usage.tsv,test-isoalleles.read_usage.tsv)
 
 # one sample: each isoform's reads by haplotype, with each haplotype's sequence and protein
 test-isoalleles: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
