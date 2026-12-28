@@ -8,6 +8,7 @@ from flair.counts_matrix_tsv import CountsRow
 from flair.flair_quantify import (load_manifest, load_isoform_data, check_bam_chromosomes,
                                   write_cpm_matrix)
 from flair.flair_spliceevents import read_manifest as spliceevents_manifest
+from flair.manifest_tsv import ManifestSample
 from flair.sample_info_tsv import SampleInfo
 
 _HEADER = pysam.AlignmentHeader.from_dict({'SQ': [{'SN': 'chr1', 'LN': 2000}]})
@@ -78,6 +79,16 @@ def test_spliceevents_manifest_with_conditions(tmp_path):
     samples, sample_infos = spliceevents_manifest(_manifest(tmp_path, f's1\tctl\tb0\t{bam}'))
     assert samples == [('s1', bam)]
     assert sample_infos == [SampleInfo('s1', 'ctl', 'b0')]
+
+
+def test_manifest_rows_of_either_form_name_their_fields():
+    "a two field row assigns no condition or batch, a four field row does"
+    two = ManifestSample.from_row(('s1', 'reads.bam'))
+    assert (two.sample_id, two.bam) == ('s1', 'reads.bam')
+    assert two.condition is None and two.batch is None and not two.has_conditions
+    four = ManifestSample.from_row(('s1', 'ctl', 'b0', 'reads.bam'))
+    assert four.has_conditions and four.bam == 'reads.bam'
+    assert four.sample_info() == SampleInfo('s1', 'ctl', 'b0')
 
 
 def test_spliceevents_manifest_of_both_forms(tmp_path):

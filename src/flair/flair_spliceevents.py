@@ -8,12 +8,13 @@ from flair import SeqRange
 from flair.junction_correct import junction_corrector_factory
 from collections import namedtuple
 from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir, read_manifest_rows
+from flair.manifest_tsv import ManifestSample, SAMPLE_AND_BAM_COLUMNS, WITH_CONDITIONS_COLUMNS
 from flair.output_compress import compressed_path, output_paths
 from flair.read_discards_tsv import ReadDiscardsWriter
 from flair.read_usage import (ALIGNMENT, READ, READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
                               combine_discard_files, combine_usage_files, write_usage_rows)
 from flair.reuse import provenance, record_provenance, reuse_file
-from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
+from flair.sample_info_tsv import sample_info_path, write_sample_info
 from flair.run_logging import plural
 from flair.run_checks import (check_annotation, check_bam_indexes, check_option_ranges,
                               check_sample_name, check_seq_names, precheck,
@@ -305,20 +306,23 @@ def write_counts_sample_info(output, sample_infos):
 def read_manifest(path):
     """A manifest's samples, (name, bam file) each, and their SampleInfo when the
     manifest is the four column form of flair quantify, None when it is the two
-    column form, which names no conditions (io_utils.read_manifest_rows)."""
-    rows = [tuple(row) for row in read_manifest_rows(
-        path, (2, 4), 'a sample name and its sorted, indexed bam file, or that file preceded by the sample '
-        "id, its condition and its batch, as a flair quantify manifest is", {-1: 'bam file'})]
+    column form, which names no conditions (manifest_tsv, io_utils.read_manifest_rows)."""
+    rows = read_manifest_rows(
+        path, (SAMPLE_AND_BAM_COLUMNS, WITH_CONDITIONS_COLUMNS),
+        'a sample name and its sorted, indexed bam file, or that file preceded by the sample '
+        "id, its condition and its batch, as a flair quantify manifest is", {-1: 'bam file'})
     counts = {len(row) for row in rows}
     if len(counts) > 1:
         raise FlairInputDataError(f'{path}: every line of a manifest has the same number of fields, and '
                                   'these have 2 and 4; give the condition and the batch of every sample '
                                   'or of none')
-    for row in rows:
-        check_sample_name(row[0], where=f'{path}: sample')
-    samples = [(row[0], row[-1]) for row in rows]
-    sample_infos = ([SampleInfo(row[0], row[1], row[2]) for row in rows]
-                    if counts == {4} else None)
+    manifest = [ManifestSample.from_row(row) for row in rows]
+    for sample in manifest:
+        check_sample_name(sample.sample_id, where=f'{path}: sample')
+    samples = [(sample.sample_id, sample.bam) for sample in manifest]
+    # every row has the same columns, checked above, so the first says which form it is
+    sample_infos = ([sample.sample_info() for sample in manifest]
+                    if manifest[0].has_conditions else None)
     return samples, sample_infos
 
 
