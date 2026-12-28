@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""
+Print the fill colors a PDF draws with, one hex color a line, distinct and sorted.
+
+matplotlib writes each page's drawing operators into a Flate-compressed stream, so
+the colors a plot was drawn with cannot be read from the file as it stands.  This
+decompresses every stream of the file and reports the operands of the `rg' fill
+color operator, which is how a test checks that --palette reached the plot.
+"""
+import argparse
+import re
+import zlib
+
+# `r g b rg', the PDF operator that sets the non-stroking color, each operand 0 to 1
+FILL_COLOR_RE = re.compile(rb'([0-9.]+) +([0-9.]+) +([0-9.]+) +rg\b')
+STREAM_RE = re.compile(rb'stream\r?\n(.*?)endstream', re.DOTALL)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('pdf', help='PDF to read')
+    return parser.parse_args()
+
+
+def stream_content(stream):
+    "the stream's bytes, decompressed where it is Flate; None where it is neither"
+    try:
+        return zlib.decompress(stream)
+    except zlib.error:
+        return stream if FILL_COLOR_RE.search(stream) else None
+
+
+def stream_colors(content):
+    "the hex colors of every fill color operator in one stream"
+    return {''.join(f'{round(float(c) * 255):02x}' for c in match.groups())
+            for match in FILL_COLOR_RE.finditer(content)}
+
+
+def pdf_colors(pdf):
+    "every fill color the PDF draws with"
+    with open(pdf, 'rb') as fh:
+        data = fh.read()
+    contents = [stream_content(match.group(1)) for match in STREAM_RE.finditer(data)]
+    found = set()
+    for content in [c for c in contents if c is not None]:
+        found |= stream_colors(content)
+    if len(found) == 0:
+        raise Exception(f'{pdf}: no fill color operator in any stream of the file; '
+                        'it is not a PDF matplotlib wrote, or its streams are compressed '
+                        'in another way')
+    return found
+
+
+def main():
+    args = parse_args()
+    print('\n'.join(sorted(pdf_colors(args.pdf))))
+
+
+main()

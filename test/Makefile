@@ -1200,7 +1200,10 @@ test-diff-iso-usage-help: mkdirs
 # ##
 # # plot isoform usage
 # ##
-plot-usage-tests: test-plot-usage test-plot-usage-compress test-plot-usage-help
+PLOT_USAGE_PALETTE = $I/plot_usage.palette.txt
+
+plot-usage-tests: test-plot-usage test-plot-usage-compress test-plot-usage-palette \
+	test-plot-usage-help
 
 test-plot-usage: mkdirs
 	plot_isoform_usage $(TOME_ISOFORM_BED) $E/test-quantify.isoforms.counts.tsv FLG00000002 --min_reads 1 -o $O/$@
@@ -1212,6 +1215,22 @@ test-plot-usage-compress: mkdirs ${TI}/test-transcriptome.isoforms.bed.gz ${TI}/
 	   FLG00000002 --min_reads 1 -o $O/$@
 	file $O/$@_FLG00000002_usage.pdf | grep 'PDF document' >/dev/null
 	file $O/$@_FLG00000002_isoforms.pdf | grep 'PDF document' >/dev/null
+
+# --palette: six colors read from a file, which the plot is then drawn with.
+# bin/pdf-fill-colors reads the fill colors back out of the PDF, where matplotlib
+# leaves them in a compressed stream.  The same run without the option draws the
+# built-in colors, so the two color lists must differ.
+test-plot-usage-palette: mkdirs bin/pdf-fill-colors ${PLOT_USAGE_PALETTE}
+	plot_isoform_usage $(TOME_ISOFORM_BED) $E/test-quantify.isoforms.counts.tsv FLG00000002 --min_reads 1 \
+	   --palette ${PLOT_USAGE_PALETTE} -o $O/$@
+	plot_isoform_usage $(TOME_ISOFORM_BED) $E/test-quantify.isoforms.counts.tsv FLG00000002 --min_reads 1 \
+	   -o $O/$@-default
+	bin/pdf-fill-colors $O/$@_FLG00000002_usage.pdf > $O/$@.usage_colors.txt
+	bin/pdf-fill-colors $O/$@_FLG00000002_isoforms.pdf > $O/$@.isoform_colors.txt
+	bin/pdf-fill-colors $O/$@-default_FLG00000002_usage.pdf > $O/$@-default.usage_colors.txt
+	! diff -q $O/$@-default.usage_colors.txt $O/$@.usage_colors.txt > /dev/null
+	$(call cmp_expect,$@.usage_colors.txt)
+	$(call cmp_expect,$@.isoform_colors.txt)
 
 test-plot-usage-help: mkdirs
 	plot_isoform_usage --help > $O/$@.out
@@ -2240,7 +2259,8 @@ spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceev
 		test-spliceevents-temp-dir test-spliceevents-keep-intermediate-with-temp-dir test-spliceevents-reuse-other-options \
 		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help \
 		test-spliceevents-semicanonical test-spliceevents-trust-junctions \
-		test-spliceevents-junction-support test-spliceevents-noalign \
+		test-spliceevents-junction-star test-spliceevents-junction-support \
+		test-spliceevents-noalign \
 		test-spliceevents-lowquality test-spliceevents-quality \
 		test-spliceevents-fusionreads test-spliceevents-keep-supplementary
 
@@ -2345,6 +2365,20 @@ test-spliceevents-trust-junctions: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_
 	   --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --trust_junctions -o $O/$@
 	! diff -q $E/test-spliceevents-semicanonical.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
 	$(call spliceevents_diff,$@)
+
+# the same junctions as a STAR SJ.out.tab, which is what --junction_star takes.  The
+# six result files must be test-spliceevents-semicanonical's: a run that did not read
+# the file would correct nothing and give the counts of a run with no junctions, which
+# those are not.  --junction_tab, the deprecated name, runs the same file again
+test-spliceevents-junction-star: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST} bin/intron-bed-to-star-sj
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	bin/intron-bed-to-star-sj $O/$@.ip_junctions.bed $O/$@.SJ.out.tab.$$$$.tmp && mv -f $O/$@.SJ.out.tab.$$$$.tmp $O/$@.SJ.out.tab
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_star $O/$@.SJ.out.tab --junction_support 2 -o $O/$@
+	$(call spliceevents_diff_named,$@,test-spliceevents-semicanonical)
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_tab $O/$@.SJ.out.tab --junction_support 2 -o $O/$@-deprecated
+	diff $O/$@.spliceevents.counts.tsv $O/$@-deprecated.spliceevents.counts.tsv
 
 # a support threshold above the GC-AG intron's 5 reads, which drops the intron that
 # --trust_junctions would take the strand from, and the junctions supported by fewer
