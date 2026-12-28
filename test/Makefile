@@ -488,6 +488,14 @@ endef
 HELP_FORMAT_313 := $(shell python3 -c 'import sys; sys.stdout.write("yes" if sys.version_info >= (3, 13) else "")')
 PYTHON_VERSION := $(shell python3 -c 'import platform; print(platform.python_version())')
 
+##
+# whatshap is not in misc/flair_dev_conda_env.yaml, which says why, and the protocol's
+# --haplotype run is the one test that runs it: where it is not installed that target
+# reports why it was not run rather than failing, as the isoalleles tests read a
+# committed haplotag list for the same reason.
+##
+HAVE_WHATSHAP := $(shell command -v whatshap > /dev/null 2>&1 && echo yes)
+
 define skip_help_cmp
 	@echo "Warning: $@ not compared: python ${PYTHON_VERSION} writes argparse help in the pre-3.13 format, the expected output is in the 3.13 format" >&2
 endef
@@ -1897,7 +1905,12 @@ test-protocol-patients: mkdirs ${GENOME_FA} ${QUANTIFY_INPUT_BAMS}
 	! grep -F '[run]' $O/$@.rerun.out > /dev/null
 
 # --haplotype: the test reads, called by longshot, as a pair and as a tumor-only
-# patient: phasing, haplotagging, and isoalleles of each
+# patient: phasing, haplotagging, and isoalleles of each.  Only with whatshap
+# installed (HAVE_WHATSHAP), which the FLAIR environment leaves out
+ifeq (${HAVE_WHATSHAP},)
+test-protocol-haplotype:
+	@echo "Warning: $@ not run: whatshap is not in PATH; install it as docs/source/installing.rst describes" >&2
+else
 test-protocol-haplotype: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT}
 	printf 'sample\tbam\tpatient\ttissue\tvcf\nP1N\t%s\tP1\tnormal\t%s\nP1T\t%s\tP1\ttumor\t%s\nP2T\t%s\tP2\ttumor\t%s\n' \
 	   ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT} \
@@ -1909,6 +1922,7 @@ test-protocol-haplotype: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT
 	$(call cmp_expect_named,$@/isoalleles/P2T.isoalleles.counts.tsv,$@.P2T.isoalleles.counts.tsv)
 	$(call cmp_expect_named,$@/stats/P1.P1T.isoalleles.usage.tsv,$@.P1.P1T.isoalleles.usage.tsv)
 	head -1 $O/$@/isoalleles/P1T.isoalleles.counts.tsv | grep -F 'P1T	P1N' > /dev/null
+endif
 
 ##
 # the protocol's own runs.  They were opt-in, so two defects went unnoticed: every
