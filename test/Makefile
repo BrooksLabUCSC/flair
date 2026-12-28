@@ -954,7 +954,8 @@ test-quantify-help: mkdirs
 ###
 # FLAIR DIFFEXP
 ###
-diffexp-tests: test-diffexp test-diffexp-compress test-diffexp-colorder test-diffexp-spliceevents test-diffexp-names test-diffexp-help
+diffexp-tests: test-diffexp test-diffexp-compress test-diffexp-colorder test-diffexp-spliceevents test-diffexp-names test-diffexp-help \
+	test-diffexp-keep-intermediate
 
 # the conditions are named, so which one is the reference does not depend on where
 # their columns fall in the counts matrix
@@ -1018,6 +1019,22 @@ test-diffexp-names: mkdirs ${TI}/hyphen.counts.tsv
 	head -1 $O/$@.isoforms_drimseq_MCF-7_v_A-549.tsv | grep 'MCF-7-r1	MCF-7-r2	MCF-7-r3	A-549-r1	A-549-r2	A-549-r3' > /dev/null
 	diff <(sed 1d $E/test-diffexp.isoforms_drimseq_MCF7_v_A549.tsv) <(sed 1d $O/$@.isoforms_drimseq_MCF-7_v_A-549.tsv)
 
+# --temp_dir and --keep_intermediate: the counts R is given and the results it wrote
+# are kept in the named directory, and what is reported is what test-diffexp reports
+test-diffexp-keep-intermediate: mkdirs
+	rm -rf $O/$@.tmp
+	mkdir -p $O/$@.tmp
+	flair diffexp --counts_matrix $(BASIC_COUNTS_MATRIX) -o $O/$@ --min_expression 1 \
+	   --condition_a MCF7 --condition_b A549 --temp_dir $O/$@.tmp --keep_intermediate
+	test -f $O/$@.tmp/*.intermediate/formula_matrix.tsv
+	test -f $O/$@.tmp/*.intermediate/filtered_gene_counts_ds2.tsv
+	test -f $O/$@.tmp/*.intermediate/genes_deseq2_MCF7_v_A549_results.tsv
+	$(call cmp_expect_named,$@.genes_deseq2_MCF7_v_A549.tsv,test-diffexp.genes_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_deseq2_MCF7_v_A549.tsv,test-diffexp.isoforms_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_drimseq_MCF7_v_A549.tsv,test-diffexp.isoforms_drimseq_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_sig_exp_change_norm_by_gene.tsv,test-diffexp.isoforms_sig_exp_change_norm_by_gene.tsv)
+	$(call cmp_expect_named,$@.read_usage.tsv,test-diffexp.read_usage.tsv)
+
 test-diffexp-help: mkdirs
 	flair diffexp --help > $O/$@.out
 	$(call cmp_expect_help,$@.out)
@@ -1025,7 +1042,8 @@ test-diffexp-help: mkdirs
 ###
 # FLAIR DIFFSPLICE
 ###
-diffsplice-tests: test-diffsplice test-diffsplice-cond test-diffsplice-strands test-diffsplice-help test-diffsplice-compress
+diffsplice-tests: test-diffsplice test-diffsplice-cond test-diffsplice-strands test-diffsplice-help test-diffsplice-compress \
+	test-diffsplice-keep-intermediate
 
 test-diffsplice: mkdirs
 	flair diffsplice --isoform_bed $(BASIC_DIFFSPLICE_BED) --counts_matrix $(BASIC_DIFFSPLICE_MATRIX) --test -o $O/$@
@@ -1038,6 +1056,23 @@ test-diffsplice: mkdirs
 	$(call cmp_expect,$@.drimseq_es_A_v_B.tsv)
 	$(call cmp_expect,$@.drimseq_ir_A_v_B.tsv)
 	$(call cmp_expect,$@.read_usage.tsv)
+
+# --temp_dir and --keep_intermediate: the events R is given, the sample formula and
+# the raw DRIMSeq results are kept in the named directory, and what is reported is
+# what test-diffsplice reports
+test-diffsplice-keep-intermediate: mkdirs
+	rm -rf $O/$@.tmp
+	mkdir -p $O/$@.tmp
+	flair diffsplice --isoform_bed $(BASIC_DIFFSPLICE_BED) --counts_matrix $(BASIC_DIFFSPLICE_MATRIX) --test -o $O/$@ \
+	   --temp_dir $O/$@.tmp --keep_intermediate
+	test -f $O/$@.tmp/*.intermediate/formula_matrix.tsv
+	test -f $O/$@.tmp/*.intermediate/es.events.tsv
+	test -f $O/$@.tmp/*.intermediate/alt3_A_v_B_drimseq_results.tsv
+	$(call cmp_expect_named,$@.alt3.events.quant.tsv,test-diffsplice.alt3.events.quant.tsv)
+	$(call cmp_expect_named,$@.es.events.quant.tsv,test-diffsplice.es.events.quant.tsv)
+	$(call cmp_expect_named,$@.drimseq_alt3_A_v_B.tsv,test-diffsplice.drimseq_alt3_A_v_B.tsv)
+	$(call cmp_expect_named,$@.drimseq_es_A_v_B.tsv,test-diffsplice.drimseq_es_A_v_B.tsv)
+	$(call cmp_expect_named,$@.read_usage.tsv,test-diffsplice.read_usage.tsv)
 
 test-diffsplice-compress: mkdirs ${TI}/basic.isoforms.diffsplice.bed.gz ${TI}/basic.counts_matrix.diffsplice.tsv.gz
 	flair -z diffsplice --isoform_bed ${TI}/basic.isoforms.diffsplice.bed.gz \
@@ -1076,7 +1111,8 @@ test-diffsplice-help: mkdirs
 	$(call cmp_expect_help,$@.out)
 
 
-bed-to-gtf-tests: test-bed-to-gtf test-bed-to-gtf-compress test-bed-to-gtf-extracols test-bed-to-gtf-no-genes
+bed-to-gtf-tests: test-bed-to-gtf test-bed-to-gtf-compress test-bed-to-gtf-extracols test-bed-to-gtf-no-genes \
+	test-bed-to-gtf-no-cds
 
 # a bed not from flair, of names transcript_gene, which are not split: each name is
 # its gene id too.  Its thick range covers each transcript, which is a coding region
@@ -1089,6 +1125,15 @@ test-bed-to-gtf : mkdirs
 test-bed-to-gtf-compress : mkdirs ${TI}/test-collapse-annot.isoforms.bed.gz
 	bed_to_gtf --force ${TI}/test-collapse-annot.isoforms.bed.gz > $O/$@.gtf
 	$(call cmp_expect_named,$@.gtf,test-bed-to-gtf.gtf)
+
+# the same BED converted with --no_cds, as a bed from a FLAIR before 3.1 is: its
+# thick range covers every exon, so without the option each transcript is given a
+# coding region over all of them, the 88 CDS features and 9 start codons that this
+# run leaves out
+test-bed-to-gtf-no-cds : mkdirs
+	bed_to_gtf --force --no_cds $(COLLAPSE_ANNOT_ISOFORMS_BED) > $O/$@.gtf
+	! diff -q $E/test-bed-to-gtf.gtf $O/$@.gtf > /dev/null
+	$(call cmp_expect,$@.gtf)
 
 test-bed-to-gtf-extracols : mkdirs
 	bed_to_gtf --is_flair_bed $(TOME_ISOFORM_BED) > $O/$@.gtf
