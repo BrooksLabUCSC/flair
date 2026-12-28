@@ -6,8 +6,9 @@
 
    usage: flair quantify [-h] --manifest MANIFEST -g GENOME
                          --isoform_bed ISOFORM_BED [-o OUTPUT] [-t THREADS]
-                         [--trust_ends] [--generate_map] [--normalize_ends]
-                         [--temp_dir TEMP_DIR] [--keep_intermediate]
+                         [--trust_ends] [--read_discards] [--generate_map]
+                         [--normalize_ends] [--temp_dir TEMP_DIR]
+                         [--keep_intermediate]
 
 .. rubric:: options
 
@@ -22,6 +23,10 @@
 .. option:: --trust_ends
 
    count a read for a spliced isoform only if its ends are within 50 bp of the isoform's, for reads of full-length molecules, as from a protocol with little fragmentation
+
+.. option:: --read_discards
+
+   write the reads this run does not count, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of. It is a row per discarded read, which for a large library is a large file: run a region while investigating (docs/source/understanding-results.rst)
 
 .. option:: --generate_map
 
@@ -43,7 +48,7 @@
 
 .. option:: --manifest MANIFEST
 
-   tab-separated file of the samples, a line each of four fields: sample id, condition, batch, and the sample's reads aligned to the genome as a sorted, indexed BAM. Blank lines and lines starting with '#' are skipped; each sample id once
+   TSV of the samples, with the header sample_id, condition, batch, bam: the sample's id, the condition and batch it is assigned, and its reads aligned to the genome as a sorted, indexed BAM. Blank lines and lines starting with '#' after the header are skipped; each sample id once
 
 .. option:: -g, --genome GENOME
 

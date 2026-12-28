@@ -1,9 +1,11 @@
 import argparse
+from dataclasses import dataclass
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.io_utils import GenomeFasta
 from flair.isoform_data import get_reverse_complement
 from flair.gtf_io import gtf_data_parser, gtf_write_row, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
-from flair.pycbio.hgdata.bed import BedReader
+from flair.prelim_fusion_bed import prelim_fusion_loci
 from flair.pycbio.sys import fileOps
 
 # Makes a synthetic genome of fusion contigs, each the loci of a preliminary fusion
@@ -11,27 +13,37 @@ from flair.pycbio.sys import fileOps
 # and the breakpoint positions between the loci.
 
 
+@dataclass
+class FusionGene:
+    """A fusion gene's extent over every locus it is in, and over its transcripts
+    (read_transcripts).  The bounds are genomic and in genomic order whatever the
+    gene's strand: a locus of a minus strand gene is reversed, not its gene."""
+    chrom: str
+    start: int
+    end: int
+    strand: str
+
+    def extend(self, start, end):
+        self.start, self.end = min(self.start, start), max(self.end, end)
+
+
 def read_breakpoints(chimbp):
     """From the preliminary fusions bed: fusion -> its loci (gene, chrom, 5' bound, 3' bound)
-    in order, gene -> [chrom, start, end, strand] over all its loci, and gene -> an empty
+    in order, gene -> its FusionGene over all its loci, and gene -> an empty
     transcript dict"""
     allBP, fgenes, transcripts = {}, {}, {}
-    # ['fusionName', 'geneName', 'orderInFusion', 'geneChr', 'breakpointCoord', 'outerEdgeCoord', 'readSupport']
-    for bed in BedReader(chimbp, numStdCols=6, fixScores=True):
-        chrom, name, strand = bed.chrom, bed.name, bed.strand
-        start, end = max(0, bed.chromStart), max(0, bed.chromEnd)
-        gene, fusion = name.split('__')
-        fusion = tuple(fusion.split('--'))
+    for locus in prelim_fusion_loci(chimbp):
+        gene, chrom, strand = locus.gene, locus.chrom, locus.strand
+        start, end = locus.start, locus.end
         if strand == '+':
-            allBP.setdefault(fusion, []).append((gene, chrom, start, end))
+            allBP.setdefault(locus.fusion, []).append((gene, chrom, start, end))
         else:
-            allBP.setdefault(fusion, []).append((gene, chrom, end, start))
+            allBP.setdefault(locus.fusion, []).append((gene, chrom, end, start))
         transcripts.setdefault(gene, {})
         if gene not in fgenes:
-            fgenes[gene] = [chrom, start, end, strand]
+            fgenes[gene] = FusionGene(chrom, start, end, strand)
         else:
-            fgenes[gene][1] = min(start, fgenes[gene][1])
-            fgenes[gene][2] = max(end, fgenes[gene][2])
+            fgenes[gene].extend(start, end)
     return allBP, fgenes, transcripts
 
 
@@ -57,11 +69,8 @@ def read_transcripts(gtf_data, fgenes, transcripts, chrom_sizes):
         genename = transcript.gene_id
         if genename in fgenes:
             # the 500 base padding is contained in the sequence; a gene near either end has less room than that
-            fgenes[genename] = (transcript.chrom,
-                                min([max(0, transcript.start - 500), fgenes[genename][1]]),
-                                max([min(chrom_sizes.get(transcript.chrom), transcript.end + 500),
-                                     fgenes[genename][2]]),
-                                transcript.strand)
+            fgenes[genename].extend(max(0, transcript.start - 500),
+                                    min(chrom_sizes.get(transcript.chrom), transcript.end + 500))
             features = [(exon.start, exon.end, 'exon') for exon in transcript.exons]
             if transcript.start_codon is not None:
                 features.append((transcript.start_codon.start, transcript.start_codon.end, 'start_codon'))
@@ -75,17 +84,17 @@ def read_transcripts(gtf_data, fgenes, transcripts, chrom_sizes):
 def locus_bounds(order, numloci, gene, leftbound, rightbound, fgenes, chrom_size):
     """A locus's 5' and 3' bounds on its chromosome, the 5' gene's taken to the gene's 5'
     end and the 3' gene's to its 3' end"""
-    # the breakpoint BED is padded by 1000 and clamped only at the low end, so a
-    # bound can run past the chromosome.  genome.fetch then returns a short
-    # sequence while startLoc advances by the nominal distance, which shifts every
-    # later locus and the breakpoint offsets against the FASTA actually written
-    leftbound = max(0, min(leftbound, chrom_size))
-    rightbound = max(0, min(rightbound, chrom_size))
     if order == 0:  # 5' gene, correct end to 5' end of gene
-        leftbound = fgenes[gene][1] if leftbound < rightbound else fgenes[gene][2]
+        leftbound = fgenes[gene].start if leftbound < rightbound else fgenes[gene].end
     elif order == numloci - 1:
-        rightbound = fgenes[gene][2] if leftbound < rightbound else fgenes[gene][1]
-    return leftbound, rightbound
+        rightbound = fgenes[gene].end if leftbound < rightbound else fgenes[gene].start
+    # the breakpoint BED is padded by 1000 and clamped only at the low end, and a
+    # gene's extent is taken over those bounds, so either can run past the
+    # chromosome.  genome.fetch then returns a short sequence while the locus is
+    # taken to be the nominal length, which shifts every later locus and every
+    # breakpoint against the FASTA written.  Clamped after the gene's own end is
+    # taken, which is where the bound past the chromosome came back in
+    return max(0, min(leftbound, chrom_size)), max(0, min(rightbound, chrom_size))
 
 
 def synthetic_exons(exons, order, leftbound, rightbound, startLoc):
@@ -95,11 +104,11 @@ def synthetic_exons(exons, order, leftbound, rightbound, startLoc):
     if leftbound < rightbound:  # positive strand transcript
         for start, end, feature in exons:
             if start >= leftbound and end <= rightbound and (order == 0 or feature == 'exon'):
-                chunk.append(((start - leftbound) + startLoc, (end - leftbound) + startLoc, feature))
+                chunk.append(ChunkFeature((start - leftbound) + startLoc, (end - leftbound) + startLoc, feature))
     else:  # negative strand transcript
         for start, end, feature in reversed(exons):
             if start >= rightbound and end <= leftbound and (order == 0 or feature == 'exon'):
-                chunk.append(((leftbound - end) + startLoc, (leftbound - start) + startLoc, feature))
+                chunk.append(ChunkFeature((leftbound - end) + startLoc, (leftbound - start) + startLoc, feature))
     return chunk
 
 
@@ -119,8 +128,17 @@ def build_fusion(loci, fgenes, transcripts, genome, chrom_sizes):
         allisochunks.append({tname: synthetic_exons(exons, order, leftbound, rightbound, startLoc)
                              for tname, exons in transcripts[gene].items()})
         allstartloc.append(startLoc)
-        startLoc = startLoc + abs(rightbound - leftbound)
+        # the sequence written, not the nominal span, so the breakpoint offsets state
+        # where the loci are in the contig whatever the genome returned
+        startLoc = startLoc + len(sequence[-1])
     return labels, sequence, allstartloc, allisochunks
+
+
+class ChunkFeature(NamedTuple):
+    "one GTF feature of a transcript, at its position in the synthetic contig"
+    start: int
+    end: int
+    feature: str
 
 
 def multi_exon_isoforms(allisochunks):
@@ -129,7 +147,7 @@ def multi_exon_isoforms(allisochunks):
     for isochunks in allisochunks:
         seen = []
         for iso, chunk in isochunks.items():
-            if chunk != [] and len([x for x in chunk if x[2] == 'exon']) > 1 and chunk not in seen:
+            if chunk != [] and len([x for x in chunk if x.feature == 'exon']) > 1 and chunk not in seen:
                 finalisochunks.append([iso, chunk])
                 seen.append(chunk)
     return finalisochunks
@@ -150,12 +168,22 @@ def write_fusion(outs, fusion, labels, sequence, allstartloc, finalisochunks, is
     for iso, isoexons in finalisochunks:
         transcriptid = str(isocount) + '-' + iso
         isocount += 1
-        gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', 'transcript', isoexons[0][0], isoexons[-1][1], None, '+', None,
+        gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', 'transcript', isoexons[0].start, isoexons[-1].end, None, '+', None,
                       gene_id=geneid, transcript_id=transcriptid)
         for exon in isoexons:
-            gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', exon[2], exon[0], exon[1], None, '+', None,
+            gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', exon.feature, exon.start, exon.end, None, '+', None,
                           gene_id=geneid, transcript_id=transcriptid)
     return isocount
+
+
+def _write_fusions(out_files, allBP, fgenes, transcripts, genome, chrom_sizes):
+    "each fusion's contig, annotation and breakpoint, its isoforms numbered through the file"
+    isocount = 1
+    for fusion in allBP:
+        labels, sequence, allstartloc, allisochunks = build_fusion(allBP[fusion], fgenes, transcripts,
+                                                                   genome, chrom_sizes)
+        isocount = write_fusion(out_files, fusion, labels, sequence, allstartloc,
+                                multi_exon_isoforms(allisochunks), isocount)
 
 
 def make_synthetic_reference(gtf_data, anno_path, genome_path, chimbp, prefix):
@@ -173,11 +201,7 @@ def make_synthetic_reference(gtf_data, anno_path, genome_path, chimbp, prefix):
     with fileOps.AtomicFileOpen(prefix + '.synthetic_fusion_genome.fa') as out, \
             fileOps.AtomicFileOpen(prefix + '.synthetic_reference_anno.gtf') as annoOut, \
             fileOps.AtomicFileOpen(prefix + '.synthetic_breakpoint_loc.bed') as bpOut:
-        isocount = 1
-        for fusion in allBP:
-            labels, sequence, allstartloc, allisochunks = build_fusion(allBP[fusion], fgenes, transcripts, genome, chrom_sizes)
-            isocount = write_fusion((out, annoOut, bpOut), fusion, labels, sequence, allstartloc,
-                                    multi_exon_isoforms(allisochunks), isocount)
+        _write_fusions((out, annoOut, bpOut), allBP, fgenes, transcripts, genome, chrom_sizes)
 
 
 def main():

@@ -33,23 +33,66 @@ _run_kwargs = {}
 _run_what = 'partition'
 
 
-def _copy_part(in_fh, combined_fh, skip_header):
-    "one partition file, without its header when the joined file already has one"
-    if skip_header:
-        in_fh.readline()
-    shutil.copyfileobj(in_fh, combined_fh, 1024 * 1024 * 10)
+COPY_BUFFER_SIZE = 1024 * 1024 * 10
+
+
+def _copy_part(in_fh, combined_fh):
+    "one partition file, whole"
+    shutil.copyfileobj(in_fh, combined_fh, COPY_BUFFER_SIZE)
+
+
+def _copy_header_part(in_fh, combined_fh, part_path, header):
+    """One part of a file whose parts each begin with the same header line, which the
+    joined file keeps once.  Returns the header, the first part's.  The first line
+    was dropped from every part after the first without being read: a part that was
+    written with no header line gave its first row of data to be dropped instead, and
+    where the first part was the empty one the joined file had no header at all."""
+    line = in_fh.readline()
+    if line == b'':
+        return header       # an empty part has no header and nothing to copy
+    if header is None:
+        combined_fh.write(line)
+        header = line
+    elif line != header:
+        raise FlairError(f'{part_path}: its first line is not the header its earlier parts have.\n'
+                         f'  header: {header.decode(errors="replace").rstrip()[:200]}\n'
+                         f'  found:  {line.decode(errors="replace").rstrip()[:200]}')
+    _copy_part(in_fh, combined_fh)
+    return header
+
 
 def combine_temp_files_by_suffix(output, temp_prefixes, suffixes, *, headers=(), compress=False):
     """Join each partition file into one.  A suffix named in headers is a TSV whose
-    parts each contain the header, so only the first part keeps it.  With compress, the
-    joined file is written under compressed_path, for a caller whose joined files are
-    the run's outputs rather than intermediates it rewrites later."""
+    parts each contain the header, so the joined file keeps one of them.  With
+    compress, the joined file is written under compressed_path, for a caller whose
+    joined files are the run's outputs rather than intermediates it rewrites later."""
     for filesuffix in suffixes:
-        has_header = filesuffix in headers
-        with _open_combined(output + filesuffix, compress) as combined_fh:
-            for num, temp_prefix in enumerate(temp_prefixes):
-                with open(temp_prefix + filesuffix, 'rb') as in_fh:
-                    _copy_part(in_fh, combined_fh, has_header and (num > 0))
+        _combine_suffix(output, temp_prefixes, filesuffix, filesuffix in headers, compress)
+
+
+def _copy_one_part(in_fh, combined_fh, part_path, has_header, header):
+    "one part appended to the joined file, returning the header the next part must match"
+    if not has_header:
+        _copy_part(in_fh, combined_fh)
+        return header
+    return _copy_header_part(in_fh, combined_fh, part_path, header)
+
+
+def _copy_part_file(combined_fh, part_path, has_header, header):
+    with open(part_path, 'rb') as in_fh:
+        return _copy_one_part(in_fh, combined_fh, part_path, has_header, header)
+
+
+def _combine_parts(combined_fh, temp_prefixes, filesuffix, has_header):
+    "each partition's part of one suffix, appended in partition order"
+    header = None
+    for temp_prefix in temp_prefixes:
+        header = _copy_part_file(combined_fh, temp_prefix + filesuffix, has_header, header)
+
+
+def _combine_suffix(output, temp_prefixes, filesuffix, has_header, compress):
+    with _open_combined(output + filesuffix, compress) as combined_fh:
+        _combine_parts(combined_fh, temp_prefixes, filesuffix, has_header)
 
 def _open_combined(path, compress):
     # written through a temporary file in the same directory, so a joined file
@@ -146,6 +189,13 @@ def _call_partition_func(packed):
         thread_share.task_done()
 
 
+def _read_region_counts(fh, regions, item_counts):
+    "each region of flair partition's BED4, with the item count of its extra column"
+    for bed in BedReader(fh, numStdCols=4):
+        regions.append(SeqRange(bed.chrom, bed.chromStart, bed.chromEnd))
+        item_counts.append(int(bed.extraCols[0]))
+
+
 def run_flair_partition(bam_files, annot_gtf, threads, *, region_bed=None, min_partition_items=0):
     """Run flair_partition and return a list of SeqRanges and a list of the number of
     input items in each.  No read and no annotated transcript crosses a partition, as
@@ -165,9 +215,7 @@ def run_flair_partition(bam_files, annot_gtf, threads, *, region_bed=None, min_p
     regions, item_counts = [], []
     try:
         with pipettor.Popen(cmd) as fh:
-            for bed in BedReader(fh, numStdCols=4):
-                regions.append(SeqRange(bed.chrom, bed.chromStart, bed.chromEnd))
-                item_counts.append(int(bed.extraCols[0]))
+            _read_region_counts(fh, regions, item_counts)
     except pipettor.ProcessException as exc:
         raise FlairToolError(program_failed_msg([cmd], exc)) from exc
     return regions, item_counts

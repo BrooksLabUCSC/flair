@@ -2,7 +2,8 @@ from types import SimpleNamespace
 
 from flair import predictProductivity
 from flair.isoform_data import Exon
-from flair.predictProductivity import calc_genomic_end_pos, checked_cds, get_annot_start_codons, predict_productivity
+from flair.predictProductivity import (calc_genomic_end_pos, checked_cds, get_annot_start_codons,
+                                       predict_productivity, Orf)
 
 # a two-exon transcript: exons [100, 200) and [300, 350), 150 bases
 PLUS_EXONS = [Exon(100, 200), Exon(300, 350)]   # 5' to 3'
@@ -66,19 +67,19 @@ def _predict(monkeypatch, strand, orf):
 
 
 def test_good_cds_kept(monkeypatch):
-    assert _predict(monkeypatch, '+', ['PRO', 120, 320, 150, 0, 'MK']) == (120, 320, 'PRO', 'MK')
-    assert _predict(monkeypatch, '-', ['PRO', 320, 120, 150, 0, 'MK']) == (120, 320, 'PRO', 'MK')
+    assert _predict(monkeypatch, '+', Orf('PRO', 120, 320, 150, 'MK')) == (120, 320, 'PRO', 'MK')
+    assert _predict(monkeypatch, '-', Orf('PRO', 320, 120, 150, 'MK')) == (120, 320, 'PRO', 'MK')
 
 
 def test_missing_orf_end_gives_no_cds(monkeypatch):
     # a missing ORF end used to become thickStart = chromEnd on the minus strand,
     # after thickEnd, which bedToBigBed rejects
-    assert _predict(monkeypatch, '-', ['PRO', 320, None, 150, 0, 'MK']) == (100, 100, 'NGO', None)
-    assert _predict(monkeypatch, '+', ['PRO', 120, None, 150, 0, 'MK']) == (100, 100, 'NGO', None)
+    assert _predict(monkeypatch, '-', Orf('PRO', 320, None, 150, 'MK')) == (100, 100, 'NGO', None)
+    assert _predict(monkeypatch, '+', Orf('PRO', 120, None, 150, 'MK')) == (100, 100, 'NGO', None)
 
 
 def test_inverted_cds_gives_no_cds(monkeypatch):
-    assert _predict(monkeypatch, '+', ['PTC', 320, 120, 150, 0, None]) == (100, 100, 'NGO', None)
+    assert _predict(monkeypatch, '+', Orf('PTC', 320, 120, 150, None)) == (100, 100, 'NGO', None)
 
 
 def test_start_codons_on_the_transcripts_strand_only():

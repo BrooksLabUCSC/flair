@@ -39,7 +39,7 @@ def output_compression():
 
 def compressed_path(path):
     """The name to write a text output under: the path itself, or the path plus
-    the compression suffix when the run asked for compression.  Pass only final
+    the compression suffix when the run requested compression.  Pass only final
     outputs; intermediates stay plain."""
     return path + COMPRESS_SUFFIX if _compress_output else path
 
@@ -53,12 +53,12 @@ def open_output(path):
 def open_seekable_output(path):
     """Context manager for a writable text file under the name compressed_path gives
     it, installed when complete as open_output's is, and bgzip compressed rather than
-    gzip when the run asked for compression, so it can be read from an offset: a
+    gzip when the run requested compression, so it can be read from an offset: a
     FASTA by samtools faidx, a read map by read_map_index."""
     return fileOps.AtomicFileOpen(compressed_path(path), 'w', bgzip=True)
 
 def open_fasta_output(path):
-    "Writable FASTA, bgzip compressed when the run asked for compression (open_seekable_output)"
+    "Writable FASTA, bgzip compressed when the run requested compression (open_seekable_output)"
     return open_seekable_output(path)
 
 def output_paths(output, text_suffixes, binary_suffixes=()):

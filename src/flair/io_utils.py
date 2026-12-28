@@ -6,9 +6,10 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
+from typing import NamedTuple
 import pipettor
 import pysam
-from flair import FlairInputDataError, FlairToolError
+from flair import FlairError, FlairInputDataError, FlairToolError
 from flair.output_compress import compressed_path
 from flair.run_logging import debug_logging
 from flair.pycbio.sys import fileOps
@@ -53,7 +54,7 @@ def make_run_temp_dir(out_prefix, temp_dir=None):
 @contextmanager
 def keep_or_remove(run_dir, keep):
     """Remove the run's temporary directory at the end, or report where it is when
-    it was asked for.  It goes on a failure too, so a run leaves nothing of its
+    it was requested.  It goes on a failure too, so a run leaves nothing of its
     own."""
     try:
         yield run_dir
@@ -78,43 +79,36 @@ def remove_on_failure(path, remove):
         raise
 
 
-def _parse_manifest_line(where, line, field_counts, line_format, file_fields):
-    "the fields of one manifest line, checked"
-    fields = line.split('\t')
-    if len(fields) not in field_counts or '' in fields:
-        spaces = '; fields are separated by tabs, not spaces' if len(fields) == 1 and ' ' in line.strip() else ''
-        raise FlairInputDataError(f'{where}: a manifest line is {line_format}, tab-separated{spaces}: {line!r}')
-    for index, what in file_fields.items():
-        if index < len(fields) and not os.path.exists(fields[index]):
-            raise FlairInputDataError(f'{where}: {what} {fields[index]} does not exist')
-    return fields
+def _manifest_bed(where, line):
+    "the isoform BED one manifest line names, checked"
+    if '\t' in line:
+        raise FlairInputDataError(f'{where}: a manifest line is the path of one isoform BED, '
+                                  f'with no tab: {line!r}')
+    if not os.path.exists(line):
+        raise FlairInputDataError(f'{where}: isoform BED {line} does not exist')
+    return line
 
 
-def read_manifest_rows(path, field_counts, line_format, file_fields, *, named='samples'):
-    """A manifest's rows, each a list of its tab-separated fields, for a line each but
-    blank lines and '#' comments.  A line has one of field_counts fields, none of them
-    empty, as line_format describes for errors; the fields at the indexes of
-    file_fields, index -> what the file is, name files that must exist; and the first
-    field is unique.  named is what that field names, for the messages about an empty
-    manifest and a repeated one."""
-    rows = []
+def _manifest_lines(fh):
+    "the lines of an open manifest that name a BED, with their numbers"
+    return [(lineno, line.rstrip('\r\n')) for lineno, line in enumerate(fh, 1)
+            if (line.strip() != '') and not line.startswith('#')]
+
+
+def read_isoform_bed_manifest(path):
+    """The isoform BEDs a manifest names, one a line, each of which must exist.  Blank
+    lines and '#' comments are left out."""
     # plain or compressed, as every flair text input may be
     with fileOps.opengz(path) as fh:
-        for lineno, line in enumerate(fh, 1):
-            line = line.rstrip('\r\n')
-            if (line.strip() != '') and not line.startswith('#'):
-                rows.append(_parse_manifest_line(f'{path}:{lineno}', line, field_counts, line_format, file_fields))
-    if len(rows) == 0:
-        raise FlairInputDataError(f'{path}: manifest has no {named}')
-    names = [row[0] for row in rows]
-    duplicated = sorted({name for name in names if names.count(name) > 1})
-    if duplicated:
-        raise FlairInputDataError(f'{path}: {named} named more than once: {", ".join(duplicated)}')
-    return rows
+        lines = _manifest_lines(fh)
+    if len(lines) == 0:
+        raise FlairInputDataError(f'{path}: manifest has no isoform BEDs')
+    return [_manifest_bed(f'{path}:{lineno}', line) for lineno, line in lines]
 
 
 # a bgzip file is gzip with an extra field whose two id bytes are BC
 GZIP_MAGIC = b'\x1f\x8b'
+GZIP_FLAGS_OFFSET = 3  # the FLG byte of a gzip header
 GZIP_FEXTRA = 0x04
 BGZF_EXTRA_ID = b'BC'
 
@@ -123,7 +117,7 @@ def is_bgzip(fasta):
     with open(fasta, 'rb') as fh:
         header = fh.read(14)
     return ((len(header) == 14) and (header[:2] == GZIP_MAGIC)
-            and bool(header[3] & GZIP_FEXTRA) and (header[12:14] == BGZF_EXTRA_ID))
+            and bool(header[GZIP_FLAGS_OFFSET] & GZIP_FEXTRA) and (header[12:14] == BGZF_EXTRA_ID))
 
 def check_genome_fasta(genome):
     """Check a genome FASTA before a run starts, rather than after the setup that
@@ -195,6 +189,20 @@ def index_fasta(fasta):
             run_program([('samtools', 'faidx', '--fai-idx', tmp_fai, fasta)])
 
 
+@contextmanager
+def open_text_input(path):
+    """Read a text file, plain or compressed.  A compressed one is decompressed by a
+    program, whose failure opengz reports only when the file is closed, so a reader
+    that leaves it open finishes 0 having read the part of a truncated or corrupt
+    file that decompressed."""
+    try:
+        with fileOps.opengz(path) as fh:
+            yield fh
+    except pipettor.ProcessException as exc:
+        raise FlairToolError(f'{path}: decompressing it failed, so only the part of it that '
+                             f'decompressed was read; check that the file is complete.\n{exc}') from exc
+
+
 def run_program(cmds, *, name=None, doing=None, diagnostics_file=None, **kwargs):
     """Run a program, or a pipeline of them, reporting a failure as a tool error with
     the program's own diagnostics, so that a traceback of the flair code that started
@@ -246,9 +254,13 @@ class GenomeFasta(pysam.FastaFile):
 # sort_bed_file.
 ##
 
+BED_CHROM_COLUMN = 0
+BED_START_COLUMN = 1
+
+
 def bed_row_sort_key(row):
     "position order of a BED row of strings, which is what Bed.genome_sort_key gives a record"
-    return row[0], int(row[1])
+    return row[BED_CHROM_COLUMN], int(row[BED_START_COLUMN])
 
 def _bed_sort_cmds(path):
     cmds = [BED_SORT_CMD]
@@ -280,20 +292,63 @@ def sort_bed_file(path):
         pipettor.run(cmds, stdin=stdin, stdout=tmp_path)
 
 
-def write_sorted_vcf(path, header, records):
-    """Write VCF records in position order, under the name compressed_path gives, with
-    a tabix index beside a compressed one.  The callers build their records per variant
-    rather than per position, and tabix needs the file sorted, so it is sorted here."""
+def vcf_contig_order(header):
+    """Each contig's number in the order the header declares them, which tools reading
+    a VCF check it against, rather than by name, which puts chr10 before chr2"""
+    return {line.id: num for num, line in enumerate(header.get_lines('contig'))}
+
+
+class VcfSortKey(NamedTuple):
+    "a VCF record's position, ordered by the contig order the header declares"
+    contig_order: int
+    chrom: str
+    pos: int
+
+
+def _vcf_sort_key(order, record):
+    return VcfSortKey(order.get(record.CHROM, len(order)), record.CHROM, record.POS)
+
+
+def write_vcf(path, header, records):
+    """Write VCF records, under the name compressed_path gives, with a tabix index
+    beside a compressed one.  The records must already be in the order the header
+    declares the contigs, which is checked as they are written: tabix rejects a file
+    that is not.  The caller streams them, rather than building the whole genome's
+    records into a list and a sorted copy of it."""
     # imported here rather than at module scope, so that a FLAIR install missing
     # this package still runs every other subcommand
     import vcfpy
     out_path = compressed_path(path)
-    # in the order the header declares the contigs, which tools reading the file
-    # check against it, rather than by name, which puts chr10 before chr2
-    order = {line.id: num for num, line in enumerate(header.get_lines('contig'))}
-    with vcfpy.Writer.from_path(out_path, header) as writer:
-        for record in sorted(records, key=lambda rec: (order.get(rec.CHROM, len(order)), rec.CHROM, rec.POS)):
-            writer.write_record(record)
+    order = vcf_contig_order(header)
+    # written under a temporary name and installed complete, as every other output
+    # is: a run stopped while writing left a truncated VCF under its final name,
+    # which a reader takes as the whole of it
+    with fileOps.AtomicFileCreate(out_path) as tmp_path:
+        with vcfpy.Writer.from_path(tmp_path, header) as writer:
+            _write_vcf_records(writer, order, records, out_path)
+    # of the installed file: tabix names the index from the file it reads
     if fileOps.isCompressed(out_path):
         pysam.tabix_index(out_path, preset='vcf', force=True)
     return out_path
+
+
+def _write_vcf_records(writer, order, records, out_path):
+    "write the records, stopping on the first that is out of order"
+    previous = None
+    for record in records:
+        key = _vcf_sort_key(order, record)
+        if (previous is not None) and (key < previous):
+            raise FlairError(f"{out_path}: {record.CHROM}:{record.POS} comes after "
+                             f"{previous.chrom}:{previous.pos}, "
+                             "so the records are not in the order the VCF header declares the contigs; "
+                             "sort them before calling write_vcf, and give it regions that do not overlap")
+        writer.write_record(record)
+        previous = key
+
+
+def write_sorted_vcf(path, header, records):
+    """Write VCF records in position order, under the name compressed_path gives, with
+    a tabix index beside a compressed one.  Sorts them first: use write_vcf where the
+    caller can produce them in order, since this keeps them all in memory twice."""
+    order = vcf_contig_order(header)
+    return write_vcf(path, header, sorted(records, key=lambda rec: _vcf_sort_key(order, rec)))

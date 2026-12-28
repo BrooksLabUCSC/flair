@@ -22,7 +22,7 @@
 
 .. option:: gene_name
 
-   name of gene, must correspond with the gene names in the isoform and counts matrix files
+   the gene to plot, as the gene_id column of the counts matrix names it. The isoform BED is searched by isoform name, not by gene, so it need not name the gene at all
 
 .. rubric:: options
 
@@ -32,7 +32,7 @@
 
 .. option:: --min_reads MIN_READS
 
-   minimum number of total supporting reads for an isoform to be plotted (default: 6)
+   an isoform is plotted on its own when some sample has at least this many of its reads; one below it in every sample goes into the gray minor-isoform bar (default: 6)
 
 .. option:: --palette PALETTE
 

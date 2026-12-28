@@ -5,12 +5,19 @@ over it.  See es_events_tsv for the columns."""
 
 import argparse
 import sys
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.cli_help import FlairHelpFormatter
 from flair.diffsplice_event_ids import junction_id
 from flair.es_events_tsv import EsEventsWriter
 from flair.flair_bed import FlairBedReader
 from flair.pycbio.sys import cli
+
+
+class SpliceSitePair(NamedTuple):
+    "a junction, as the two splice sites it is between"
+    donor: object
+    acceptor: object
 
 
 class SpliceSite(object):
@@ -61,7 +68,8 @@ class Gene(object):
         exons = self.isoforms[name]
         if len(exons) == 2:
             # neither exon can be skipped, so record only the junction
-            self._add_junction(name, exons[0], exons[1])
+            first, second = exons
+            self._add_junction(name, first, second)
         else:
             for num in range(1, len(exons) - 1):
                 self._add_internal_exon(name, exons[num - 1], exons[num], exons[num + 1])
@@ -73,8 +81,8 @@ class Gene(object):
 
     def _add_junction(self, name, prev_exon, next_exon):
         "record the junction between two consecutive exons and return it"
-        junc = (self._splice_site(prev_exon[self.donor], "donor"),
-                self._splice_site(next_exon[self.acceptor], "acceptor"))
+        junc = SpliceSitePair(self._splice_site(prev_exon[self.donor], "donor"),
+                              self._splice_site(next_exon[self.acceptor], "acceptor"))
         self.known_juncs.setdefault(junc, set()).add(name)
         return junc
 
@@ -97,7 +105,7 @@ class Gene(object):
         exclusion_isos = set()
         for j1, j2 in exon.inclusion_juncs:
             inclusion_isos |= self._isos_with_both_juncs(j1, j2)
-            exclusion_isos |= self.known_juncs.get((j1[0], j2[1]), set())
+            exclusion_isos |= self.known_juncs.get(SpliceSitePair(j1.donor, j2.acceptor), set())
         writer.writeRow((junction_id(self.chrom, self.strand, exon.acceptor.name, exon.donor.name),
                          self.strand, len(inclusion_isos), len(exclusion_isos),
                          sorted(inclusion_isos), sorted(exclusion_isos)))
@@ -138,9 +146,14 @@ def read_genes(flair_isoforms):
 def call_skipped_exons(flair_isoforms, out_fh):
     genes = read_genes(flair_isoforms)
     with EsEventsWriter(None, outFh=out_fh) as writer:
-        for gene in genes.values():
-            gene.build_graph()
-            gene.find_skipped_exons(writer)
+        _write_gene_skipped_exons(genes, writer)
+
+
+def _write_gene_skipped_exons(genes, writer):
+    "each gene's skipped exons, from the graph built from its isoforms"
+    for gene in genes.values():
+        gene.build_graph()
+        gene.find_skipped_exons(writer)
 
 
 def build_parser():
@@ -151,10 +164,14 @@ def build_parser():
     return parser
 
 
+def _run():
+    "inside the error handler, so a failure is reported as one line"
+    opts = build_parser().parse_args()
+    call_skipped_exons(opts.flair_isoforms, sys.stdout)
+
 def main():
     with cli.ErrorHandler():
-        opts = build_parser().parse_args()
-        call_skipped_exons(opts.flair_isoforms, sys.stdout)
+        _run()
 
 
 if __name__ == "__main__":

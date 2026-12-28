@@ -4,6 +4,7 @@ reads back as the same values.  Most of these readers have no caller yet, so
 this is the only test that runs them.
 """
 import pytest
+from flair import FlairInputDataError
 from flair.aaseq_tsv import AaSeqReader, write_aaseqs
 from flair.combined_map_tsv import CombinedMapReader, CombinedMapWriter
 from flair.deseq2_counts_tsv import Deseq2CountsReader, write_deseq2_counts
@@ -12,7 +13,6 @@ from flair.drimseq_counts_tsv import DrimSeqCountsReader, drimseq_counts_writer
 from flair.es_events_tsv import EsEventsReader, EsEventsWriter
 from flair.event_quant_tsv import EventQuantReader, columns as event_quant_columns, event_quant_writer
 from flair.formula_matrix_tsv import FormulaMatrixReader, FormulaRow, write_formula_matrix
-from flair.indel_vars_tsv import IndelVarsReader, IndelVarsWriter
 from flair.iso_usage_change_tsv import IsoUsageChangeReader, iso_usage_change_writer
 from flair.isoalleles_tsv import TABLES as ISOALLELES_TABLES, IsoallelesTableReader, isoalleles_table_writer
 from flair.iso_usage_tsv import IsoUsageReader, iso_usage_writer
@@ -122,8 +122,15 @@ def test_event_quant_rejects_other_columns(tmp_path):
     path = tsv_path(tmp_path, 'bad.tsv')
     with open(path, 'w') as fh:
         fh.write('a\tb\tc\n')
-    with pytest.raises(Exception, match="event quant TSV must have the columns"):
+    with pytest.raises(FlairInputDataError, match="event quant TSV must have the columns"):
         EventQuantReader(path)
+
+def test_event_quant_rejects_a_sample_named_like_a_fixed_column(tmp_path):
+    "R selects the matrix columns by name, and would take such a column twice"
+    path = tsv_path(tmp_path, 'events.quant.tsv')
+    with pytest.raises(FlairInputDataError, match="sample coordinate cannot name a column"):
+        with event_quant_writer(path, ['s1', 'coordinate']):
+            pass
 
 def test_diffsplice_fishers_round_trip(tmp_path):
     path = tsv_path(tmp_path, 'fishers.tsv')
@@ -133,11 +140,6 @@ def test_diffsplice_fishers_round_trip(tmp_path):
     with DiffspliceFishersReader(path) as reader:
         assert reader.pval_column == 's1-s2_pval'
         assert [r.isoform_ids for r in reader] == [['isoA', 'isoB']]
-
-def test_indel_vars_round_trip(tmp_path):
-    path = written(IndelVarsWriter, tsv_path(tmp_path, 'indels.tsv'),
-                   [('chr1', 100, 'insertion', 'A', 'AT', 3, 10, ['dn'])])
-    assert [r.filters for r in IndelVarsReader(path)] == [['dn']]
 
 def test_iso_usage_change_round_trip(tmp_path):
     path = tsv_path(tmp_path, 'usage.tsv')
@@ -252,3 +254,52 @@ def test_isoalleles_tables_round_trip(tmp_path, table):
         writer.writeRow(row)
     with IsoallelesTableReader(path, table) as reader:
         assert [list(r) for r in reader] == [row]
+
+
+##
+# The header lines of the four modules R reads, asserted literally.  The round trip
+# tests above pass on a renamed or reordered column, as the writer and the reader
+# change together; the R scripts name these columns themselves, so a change there
+# breaks diffexp or diffsplice rather than any test.
+##
+
+def header_of(path):
+    "the file's first line, split on tabs"
+    with open(path) as fh:
+        return fh.readline().rstrip('\n').split('\t')
+
+
+def test_deseq2_counts_header_starts_blank_for_r_row_names(tmp_path):
+    # diffExp_deseq2.R reads it with row.names = 1, which requires the first header
+    # cell to be empty; naming that column would shift every sample column in R
+    path = tsv_path(tmp_path, 'x.genes.counts.tsv')
+    write_deseq2_counts(path, ['s1', 's2'], ['g1'], [[3, 4]])
+    assert header_of(path) == ['', 's1', 's2']
+
+
+def test_drimseq_counts_header_is_the_three_id_columns_and_the_samples(tmp_path):
+    # flair_drimseq.R selects feature_id, coordinate and the sample columns by name,
+    # and renames coordinate to gene_id
+    path = tsv_path(tmp_path, 'x.drimseq.counts.tsv')
+    with drimseq_counts_writer(path, ['s1', 's2']) as writer:
+        writer.writeRow(['1', 'g1', 'i1', 2, 3])
+    assert header_of(path) == ['irow', 'gene_id', 'feature_id', 's1', 's2']
+
+
+def test_formula_matrix_header_names_the_sample_and_the_condition(tmp_path):
+    # the R scripts read formulaDF$sample_id and build the design from condition
+    path = tsv_path(tmp_path, 'x.formula.tsv')
+    write_formula_matrix(path, [FormulaRow('s1', 'a', None)], with_batch=False)
+    assert header_of(path) == ['sample_id', 'condition']
+    batched = tsv_path(tmp_path, 'x.formula.batch.tsv')
+    write_formula_matrix(batched, [FormulaRow('s1', 'a', 'b1')], with_batch=True)
+    assert header_of(batched) == ['sample_id', 'condition', 'batch']
+
+
+def test_iso_usage_header_is_the_eleven_columns_in_order(tmp_path):
+    path = tsv_path(tmp_path, 'x.iso_usage.tsv')
+    with iso_usage_writer(path, 'a', 'b') as writer:
+        writer.writeRow(['g1', 'i1', 0.5, 0.5, 1, 1, 1, 1, 0.5, 0.5, 0.0])
+    assert header_of(path) == ['gene_id', 'isoform_id', 'fisher_pval', 'fisher_adj_pval',
+                               'this_iso_a_count', 'this_iso_b_count', 'other_isos_a_count',
+                               'other_isos_b_count', 'a_PSI', 'b_PSI', 'delta_PSI']

@@ -13,7 +13,12 @@ PACKAGE_NAME = flair-brookslab-${VERSION}
 PACKAGE_FILE_PREFIX = flair_brookslab-${VERSION}
 
 SHELL = /bin/bash
-export BASHOPTS = -beEu -o pipefail
+# passed to the shell of every recipe.  These were set in BASHOPTS, which had no
+# effect: BASHOPTS contains shopt names, bash overwrites it at startup, and set -e and
+# pipefail are in SHELLOPTS.  So every recipe pipeline reported the last stage's
+# status alone, and a failing minimap2, samtools or intron-prospector in a rule that
+# pipes into another program was reported only when that program also failed.
+.SHELLFLAGS = -beEu -o pipefail -c
 MAKEFLAGS += -rRw
 
 POETRY = poetry

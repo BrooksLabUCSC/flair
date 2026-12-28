@@ -12,15 +12,19 @@ samples; the minor ones are aggregated into a gray bar. --min_reads and
 positional arguments:
   isoforms              isoforms in BED format
   counts_matrix         isoform counts
-  gene_name             name of gene, must correspond with the gene names in
-                        the isoform and counts matrix files
+  gene_name             the gene to plot, as the gene_id column of the counts
+                        matrix names it. The isoform BED is searched by
+                        isoform name, not by gene, so it need not name the
+                        gene at all
 
 options:
   -h, --help            show this help message and exit
   -o, --output OUTPUT   prefix used for output files (default: the gene name)
   --min_reads MIN_READS
-                        minimum number of total supporting reads for an
-                        isoform to be plotted (default: 6)
+                        an isoform is plotted on its own when some sample has
+                        at least this many of its reads; one below it in every
+                        sample goes into the gray minor-isoform bar (default:
+                        6)
   --palette PALETTE     a palette file, to plot more than 7 isoforms at once
                         or to change the colors used: a line of one hex color
                         for each isoform

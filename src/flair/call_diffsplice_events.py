@@ -2,32 +2,36 @@
 """Call alternative 3' splice site, alternative 5' splice site and intron
 retention events from an isoform BED."""
 import argparse
+import logging
 from collections import namedtuple
 from flair.counts_matrix_tsv import read_sample_columns, read_counts_rows
 from flair import PosRange
 from flair.diffsplice_event_ids import junction_id, site_id
 from flair.isoform_data import Junc
 from flair.event_quant_tsv import event_quant_writer
+from flair.interval_index import IntervalIndex
+from flair.intron_retention import exon_retains_intron, is_retainable_intron
 from flair.pycbio.hgdata.bed import BedReader
-from flair.pycbio.sys import cli
+from flair.cli_help import FlairHelpFormatter
+from flair.pycbio.sys import cli, loggingOps
+from flair.run_checks import check_input_files
+from flair.run_logging import configure_logging
 
 # minimum distance apart for alt SS to be tested
 wiggle = 10
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog='call_diffsplice_events', formatter_class=FlairHelpFormatter,
+                                     description=__doc__)
     parser.add_argument('isoforms_bed', help="isoform BED to call events from")
     parser.add_argument('out_prefix', help="prefix for the three events.quant.tsv outputs")
     parser.add_argument('counts_tsv', nargs='?', help="[optional] isoform counts matrix")
     parser.add_argument('--compress', action='store_true',
                         help="gzip the event files, as flair --compress requires")
-    return parser.parse_args()
+    loggingOps.addCmdOptions(parser, defaultLevel=logging.INFO)
+    return cli.parseArgsWithLogging(parser)
 
-
-class Isoform(namedtuple("Isoform", ("name", "span", "exons"))):
-    """One isoform of the BED: the span it covers and its exons, both PosRange."""
-    __slots__ = ()
 
 class FlankedJunc(namedtuple("FlankedJunc", ("junc", "prev_exon_start", "next_exon_end"))):
     """A junction with the outer bounds of the exons on either side, which is what
@@ -35,7 +39,7 @@ class FlankedJunc(namedtuple("FlankedJunc", ("junc", "prev_exon_start", "next_ex
     __slots__ = ()
 
 def event_quant_path(args, event):
-    "the file one event type is written to, gzipped when asked for"
+    "the file one event type is written to, gzipped when requested"
     path = f'{args.out_prefix}.{event}.events.quant.tsv'
     return path + '.gz' if args.compress else path
 
@@ -45,15 +49,14 @@ def get_junctions_bed(exons):
                         exons[b].start, exons[b + 1].end)
             for b in range(len(exons) - 1)]
 
-def isoform_retains_junction(isoform, junc):
-    "true when one exon of this isoform spans the junction, which is a retention"
-    if (isoform.span.start > junc.end) or (isoform.span.end < junc.start):
-        return False
-    # every exon, not exons[1:]: a junction retained inside the first exon of
-    # another isoform was not called, so this and mark_intron_retention differed
-    # about the same event
-    return any((exon.start < junc.start) and (exon.end > junc.end)
-               for exon in isoform.exons)
+def exon_retains_junction(exon, junc):
+    """true when this exon spans the junction, which is a retention.  The rule is
+    intron_retention's, mark_intron_retention's too: it was strict containment of any
+    length of intron here and a minimum length with slop at each end there, so the
+    two reported different retentions of the same isoforms.  Every exon is tested,
+    not exons[1:]: a junction retained inside the first exon of another isoform was
+    not called"""
+    return exon_retains_intron(exon.start, exon.end, junc.start, junc.end)
 
 
 def update_altsplice_dict(jdict, chrom, strand, fiveprime, threeprime, exon_start, exon_end,
@@ -139,10 +142,16 @@ def _write_ir_event(writer, chrom, junc, ir_junction, sample_names):
         writer.writeSide(side, event, event, counts, sorted(ir_junction[side]['isos']))
 
 
+def _run(args):
+    "inside the error handler, so a missing input file is reported as one line naming it"
+    check_input_files({'isoform BED': args.isoforms_bed, 'counts matrix': args.counts_tsv})
+    call_events(args)
+
 def main():
     args = parse_args()
+    configure_logging()
     with cli.ErrorHandler():
-        call_events(args)
+        _run(args)
 
 
 def _read_iso_counts(counts_tsv):
@@ -177,39 +186,51 @@ def _add_isoform_junctions(bed, chrom, exons, tables, sample_names, iso_counts):
                               exon_end, exon_start, sample_names, iso_counts, bed.name,
                               search_threeprime=False)
 
-        # IR detection needs the junction alone, without the flanking exons
-        exclusion = ir_chrom.setdefault(j, _new_ir_junction(len(sample_names)))['exclusion']
-        exclusion['isos'] += [bed.name]
-        for c in range(len(sample_names)):
-            exclusion['counts'][c] += iso_counts[bed.name][c]
+        # IR detection needs the junction alone, without the flanking exons, and only
+        # an intron long enough for an exon spanning it to be a retention rather than
+        # an alignment difference (intron_retention)
+        if is_retainable_intron(j.start, j.end):
+            exclusion = ir_chrom.setdefault(j, _new_ir_junction(len(sample_names)))['exclusion']
+            exclusion['isos'] += [bed.name]
+            for c in range(len(sample_names)):
+                exclusion['counts'][c] += iso_counts[bed.name][c]
 
 
 def _collect_isoform_junctions(isoforms_bed, sample_names, iso_counts):
-    """the isoforms and their junctions by stranded chromosome: the isoforms, the
-    junctions for intron retention, and those for alternative 3' and 5' splice sites"""
-    isoforms, ir_junctions, a3_junctions, a5_junctions = {}, {}, {}, {}
+    """the isoforms and their junctions by stranded chromosome: an index of the
+    isoforms' exons, the junctions for intron retention, and those for alternative 3'
+    and 5' splice sites"""
+    exon_index, ir_junctions, a3_junctions, a5_junctions = {}, {}, {}, {}
     for bed in BedReader(isoforms_bed, fixScores=True):
         # an isoform of the BED that the counts matrix has no row for is left out
         if (not iso_counts) or (bed.name in iso_counts):
             chrom = bed.strand + bed.chrom  # stranded comparisons
-            if chrom not in isoforms:
-                isoforms[chrom], ir_junctions[chrom] = {}, {}
+            if chrom not in exon_index:
+                exon_index[chrom], ir_junctions[chrom] = IntervalIndex(), {}
                 a3_junctions[chrom], a5_junctions[chrom] = {}, {}
             exons = tuple(PosRange(blk.start, blk.end) for blk in bed.blocks)
-            isoforms[chrom][bed.name] = Isoform(bed.name, PosRange(bed.chromStart, bed.chromEnd), exons)
+            for exon in exons:
+                exon_index[chrom].add(exon.start, exon.end, (bed.name, exon))
             _add_isoform_junctions(bed, chrom, exons, (a3_junctions, a5_junctions, ir_junctions[chrom]),
                                    sample_names, iso_counts)
-    return isoforms, ir_junctions, a3_junctions, a5_junctions
+    return exon_index, ir_junctions, a3_junctions, a5_junctions
 
 
-def _add_ir_inclusions(chrom_junctions, chrom_isoforms, sample_names, iso_counts):
-    "the isoforms retaining each junction of one chromosome, with their counts"
+def _add_ir_inclusions(chrom_junctions, chrom_exons, sample_names, iso_counts):
+    """the isoforms retaining each junction of one chromosome, with their counts.  The
+    exons are searched through the index rather than compared one by one with every
+    junction, which on a whole transcriptome is the dominant cost of flair diffsplice"""
     for j, junction in chrom_junctions.items():
-        for iname, isoform in chrom_isoforms.items():  # every other isoform, to find IR
-            if (iname not in junction['exclusion']['isos']) and isoform_retains_junction(isoform, j):
-                junction['inclusion']['isos'] += [iname]
-                for c in range(len(sample_names)):
-                    junction['inclusion']['counts'][c] += iso_counts[iname][c]
+        for iname in _retaining_isoforms(chrom_exons, j, junction['exclusion']['isos']):
+            junction['inclusion']['isos'] += [iname]
+            for c in range(len(sample_names)):
+                junction['inclusion']['counts'][c] += iso_counts[iname][c]
+
+
+def _retaining_isoforms(chrom_exons, junc, exclusion_isos):
+    "the isoforms with an exon spanning this junction, other than those it splices"
+    return [iname for iname, exon in chrom_exons.overlap(junc.start, junc.end)
+            if (iname not in exclusion_isos) and exon_retains_junction(exon, junc)]
 
 
 def _write_ir_events(writer, chrom, chrom_junctions, sample_names):
@@ -221,8 +242,8 @@ def _write_ir_events(writer, chrom, chrom_junctions, sample_names):
 def call_events(args):
     "the alternative 3' and 5' splice site and intron retention events of the isoforms"
     iso_counts, sample_names = _read_iso_counts(args.counts_tsv)
-    isoforms, ir_junctions, a3_junctions, a5_junctions = _collect_isoform_junctions(args.isoforms_bed,
-                                                                                    sample_names, iso_counts)
+    exon_index, ir_junctions, a3_junctions, a5_junctions = _collect_isoform_junctions(args.isoforms_bed,
+                                                                                      sample_names, iso_counts)
     with event_quant_writer(event_quant_path(args, 'alt3'), sample_names) as writer:
         find_altss(a3_junctions, writer)
 
@@ -230,11 +251,16 @@ def call_events(args):
         find_altss(a5_junctions, writer, search_threeprime=False)
 
     with event_quant_writer(event_quant_path(args, 'ir'), sample_names) as writer:
-        for chrom in ir_junctions:
-            _add_ir_inclusions(ir_junctions[chrom], isoforms[chrom], sample_names, iso_counts)
-            _write_ir_events(writer, chrom, ir_junctions[chrom], sample_names)
-            # a chromosome's junctions are not read again, and they are large
-            ir_junctions[chrom] = None
+        _write_ir_chroms(writer, ir_junctions, exon_index, sample_names, iso_counts)
+
+
+def _write_ir_chroms(writer, ir_junctions, exon_index, sample_names, iso_counts):
+    "each chromosome's intron retention events, its junctions dropped once written"
+    for chrom in ir_junctions:
+        _add_ir_inclusions(ir_junctions[chrom], exon_index[chrom], sample_names, iso_counts)
+        _write_ir_events(writer, chrom, ir_junctions[chrom], sample_names)
+        # a chromosome's junctions are not read again, and they are large
+        ir_junctions[chrom] = None
 
 
 if __name__ == '__main__':

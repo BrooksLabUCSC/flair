@@ -93,6 +93,12 @@ BATCH = 'b1'
 NO_CONDITION = 'none'
 PREFIX = 'flair'
 
+# the headers of the manifests written for flair quantify and flair spliceevents.
+# Stated here rather than imported, this script running flair as a command rather
+# than importing it; they are flair.manifest_tsv's columns
+WITH_CONDITIONS_COLUMNS = ('sample_id', 'condition', 'batch', 'bam')
+SAMPLE_AND_BAM_COLUMNS = ('sample_id', 'bam')
+
 
 class ProtocolError(Exception):
     pass
@@ -355,7 +361,8 @@ def combine_quantify_steps(args, samples):
         beds += [_out(args, 'fusion', s['sample'] + '.fusions.isoforms.bed') for s in samples]
     combine_manifest = _out(args, 'combine', 'manifest.txt')
     quantify_manifest = _out(args, 'quantify', 'manifest.tsv')
-    quantify_rows = ['\t'.join([s['sample'], s.get('condition') or NO_CONDITION, BATCH, s['bam']]) for s in samples]
+    quantify_rows = ['\t'.join(WITH_CONDITIONS_COLUMNS)]
+    quantify_rows += ['\t'.join([s['sample'], s.get('condition') or NO_CONDITION, BATCH, s['bam']]) for s in samples]
     quantify = [args.flair, 'quantify', '--manifest', quantify_manifest, '-g', args.genome,
                 '--isoform_bed', combined_bed(args), '-o', _out(args, 'quantify', PREFIX), '-t', str(args.threads),
                 '--trust_ends' if args.trust_ends else '--normalize_ends']
@@ -377,8 +384,9 @@ def spliceevents_steps(args, samples):
         return []
     manifest = _out(args, 'spliceevents', 'manifest.tsv')
     steps = [Step('spliceevents.manifest', None, [manifest],
-                  _write_lines(manifest, ['\t'.join([s['sample'], s['bam']]) for s in samples])),
-             Step('spliceevents', [args.flair, 'spliceevents', '-m', manifest, '-g', args.genome, '-f', args.gtf,
+                  _write_lines(manifest, ['\t'.join(SAMPLE_AND_BAM_COLUMNS)]
+                               + ['\t'.join([s['sample'], s['bam']]) for s in samples])),
+             Step('spliceevents', [args.flair, 'spliceevents', '--manifest', manifest, '-g', args.genome, '-f', args.gtf,
                                    *_junction_options(args), '-o', _out(args, 'spliceevents', PREFIX),
                                    '-t', str(args.threads)],
                   [spliceevents_counts(args)])]

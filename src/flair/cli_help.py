@@ -8,6 +8,14 @@ both through help_blocks().
 import argparse
 import re
 import textwrap
+from typing import NamedTuple
+
+
+class HelpBlock(NamedTuple):
+    "a run of help lines of one kind: 'items' for a list, 'text' for prose"
+    kind: str
+    lines: list
+
 
 _WHITESPACE_RE = re.compile(r'\s+')
 _ITEM_PREFIX = '- '
@@ -30,12 +38,12 @@ def help_blocks(text):
     prose around them, whose own line breaks are not the writer's"""
     blocks = []
     for line in _help_lines(text):
-        if blocks and blocks[-1][0] == _block_kind(line):
-            blocks[-1][1].append(line)
+        if blocks and blocks[-1].kind == _block_kind(line):
+            blocks[-1].lines.append(line)
         else:
-            blocks.append((_block_kind(line), [line]))
-    return [(kind, lines if kind == 'items' else [' '.join(lines)])
-            for kind, lines in blocks]
+            blocks.append(HelpBlock(_block_kind(line), [line]))
+    return [HelpBlock(block.kind, block.lines if block.kind == 'items' else [' '.join(block.lines)])
+            for block in blocks]
 
 
 class FlairHelpFormatter(argparse.HelpFormatter):

@@ -14,7 +14,7 @@ usage: flair spliceevents [-h] --manifest MANIFEST -g GENOME -f GTF
                           [--quality QUALITY] [--trust_strand]
                           [--trust_junctions] [--keep_supplementary]
                           [--no_align_to_annot] [--temp_dir TEMP_DIR]
-                          [--keep_intermediate]
+                          [--keep_intermediate] [--read_discards]
 
 counts alternative splicing events, and their PSIs, of each sample directly
 from bam files of long-read RNA-seq alignments, for data too fragmented or
@@ -123,14 +123,23 @@ options:
                         --keep_intermediate reads the corrected reads that
                         directory contains rather than correcting those
                         samples again
+  --read_discards       write the reads this run does not use,
+                        <output>.read_discards.tsv: a row of a read, the stage
+                        that went no further with it and why. The counts of
+                        <output>.read_usage.tsv are written whatever this is;
+                        this names the reads those counts are of. It is a row
+                        per discarded read, which for a large library is a
+                        large file: run a region while investigating
+                        (docs/source/understanding-results.rst)
 
 required named arguments:
-  --manifest MANIFEST   tab-separated manifest, a line per sample: its name
-                        and the path to its sorted and indexed bam file
-                        aligned to the genome, or the four fields of a flair
-                        quantify manifest, the name, its condition, its batch
-                        and that file. With the conditions, the sample info
-                        file flair diffexp reads is written beside the counts
+  --manifest MANIFEST   TSV of the samples, with the header sample_id, bam:
+                        the sample's id and the path to its sorted and indexed
+                        bam file aligned to the genome. A flair quantify
+                        manifest is also taken, its header sample_id,
+                        condition, batch, bam; with those conditions, the
+                        sample info file flair diffexp reads is written beside
+                        the counts
   -g, --genome GENOME   FASTA of reference genome, can be minimap2 indexed
   -f, --gtf GTF         GTF annotation file, used for correcting reads and
                         assigning them to genes

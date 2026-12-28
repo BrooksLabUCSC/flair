@@ -53,21 +53,31 @@ def _recorded_provenance(path):
         return None
 
 
+def _write_provenance(tmp_path, prov):
+    "the record itself, as JSON with its keys in order so two runs give the same bytes"
+    with open(tmp_path, 'w') as fh:
+        fh.write(json.dumps(prov, indent=2, sort_keys=True) + '\n')
+
+
 def record_provenance(path, prov):
     """Record what produced a file, once the file itself is complete: the record is
     what a later run tests, so it must not be there before the file it describes."""
     with fileOps.AtomicFileCreate(_provenance_path(path)) as tmp_path:
-        with open(tmp_path, 'w') as fh:
-            json.dump(prov, fh, indent=2, sort_keys=True)
-            fh.write('\n')
+        _write_provenance(tmp_path, prov)
 
 
-def reuse_file(path, prov, *, what):
+def reuse_file(path, prov, *, what, beside=()):
     """Whether to reuse the file an earlier run left, reporting what is reused and
     what is made again: a run whose result is partly an earlier run's states which
-    parts, and one that redoes work the user expected to be reused states why."""
+    parts, and one that redoes work the user expected to be reused states why.
+    beside names the suffixes of the files written with it, such as an index: one of
+    them missing is a file the run cannot use, so it is made again."""
     if not os.path.exists(path):
         return False
+    for suffix in beside:
+        if not os.path.exists(path + suffix):
+            logging.info(f'{what}: {path + suffix} is missing, so made again: {path}')
+            return False
     if _recorded_provenance(path) != prov:
         logging.info(f'{what}: from other inputs or options, or from an interrupted run, '
                      f'so made again: {path}')

@@ -14,11 +14,12 @@ import shutil
 import time
 from contextlib import ExitStack
 import pysam
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair.aaseq_tsv import write_aaseqs
 from flair.counts_matrix_tsv import CountsRow, counts_matrix_writer
 from flair.flair_quantify import load_isoform_data, make_batches
 from flair.io_utils import GenomeFasta, index_bam, make_run_temp_dir, open_sorted_bed
+from flair.read_usage import READ_USAGE_SUFFIX, ReadUsage, ordered_rows, write_usage_rows
 from flair.run_checks import check_option_ranges, check_sample_name, precheck, report_result_count
 from flair.isoallele_genes import GeneOutput, process_gene
 from flair.isoallele_variants import UNTAGGED, open_vcf, variant_keys
@@ -185,7 +186,7 @@ def _write_labelled_read(read, label, written, fh, bam_path):
     """Write a read with its allele label, once.  The genes of a batch overlap, so a
     read is fetched again for each gene it covers; the same id at another position is
     two reads sharing a name, which would both be given the first one's label."""
-    where = (read.reference_start, read.reference_end)
+    where = PosRange(read.reference_start, read.reference_end)
     seen = written.get(read.query_name)
     if seen is None:
         read.set_tag(LABEL_TAG, label)
@@ -194,7 +195,7 @@ def _write_labelled_read(read, label, written, fh, bam_path):
     elif seen != where:
         raise FlairInputDataError(
             f"read id {read.query_name} names more than one read of {bam_path}: aligned at "
-            f"{read.reference_name}:{seen[0]}-{seen[1]} and {where[0]}-{where[1]}. An id must "
+            f"{read.reference_name}:{seen.start}-{seen.end} and {where.start}-{where.end}. An id must "
             "name one read of a BAM: label each read with its sample or run before merging the "
             "runs, then align and quantify again")
 
@@ -209,17 +210,27 @@ def _write_batch_labels(ctx, batch_genes, out, batch_dir):
     return paths
 
 
+def _write_gene_labelled_reads(ctx, sample, labels, isos, written, fh):
+    "the labelled primary reads over one gene's isoforms"
+    chrom, start, end = isos[0].chrom, min(i.chromStart for i in isos), max(i.chromEnd for i in isos)
+    for read in ctx.bams[sample].fetch(chrom, start, end):
+        label = labels.get(read.query_name)
+        if label and not (read.is_secondary or read.is_supplementary):
+            _write_labelled_read(read, label, written, fh, ctx.bam_paths[sample])
+
+
+def _write_batch_labelled_reads(ctx, sample, labels, batch_genes, fh):
+    "the labelled reads of each of the batch's genes, each read written once"
+    written = {}
+    for _, isos in batch_genes:
+        _write_gene_labelled_reads(ctx, sample, labels, isos, written, fh)
+
+
 def _write_sample_labels(ctx, sample, labels, batch_genes, batch_dir, paths):
     "one sample's labelled reads of the batch's genes, as a sorted BAM in batch_dir"
     unsorted = os.path.join(batch_dir, f'{sample}.unsorted.bam')
-    written = {}
     with pysam.AlignmentFile(unsorted, 'wb', template=ctx.bams[sample]) as fh:
-        for _, isos in batch_genes:
-            chrom, start, end = isos[0].chrom, min(i.chromStart for i in isos), max(i.chromEnd for i in isos)
-            for read in ctx.bams[sample].fetch(chrom, start, end):
-                label = labels.get(read.query_name)
-                if label and not (read.is_secondary or read.is_supplementary):
-                    _write_labelled_read(read, label, written, fh, ctx.bam_paths[sample])
+        _write_batch_labelled_reads(ctx, sample, labels, batch_genes, fh)
     paths[sample] = os.path.join(batch_dir, f'{sample}.bam')
     pysam.sort('-o', paths[sample], unsorted)
     os.remove(unsorted)
@@ -238,10 +249,13 @@ class Outputs:
         self.fasta = stack.enter_context(open_fasta_output(f'{output}.isoalleles.fa'))
         self.bed = stack.enter_context(open_sorted_bed(compressed_path(f'{output}.isoalleles.bed')))
         self.proteins = {}
+        self.usages = {}  # sample -> why its reads were grouped or not (read_usage)
         self.read_maps = ({s: stack.enter_context(ReadMapWriter(compressed_path(f'{output}.isoalleles.{s}.read.map.tsv')))
                            for s in samples} if generate_map else {})
 
     def add(self, out):
+        for sample, usage in out.usages.items():
+            self.usages.setdefault(sample, ReadUsage(sample=sample)).add_rows(usage.rows())
         for table in TABLES:
             for row in getattr(out, table):
                 self.writers[table].writeRow(row)
@@ -249,6 +263,9 @@ class Outputs:
             self.counts.writeCountsRow(CountsRow(gene_id, isoform_id, counts))
         self.fasta.writelines(out.fasta)
         self.bed.writelines(out.bed)
+        # one id to a sequence, wherever it was produced: protein_id derives the id
+        # from the sequence, so the same protein from another gene or another worker
+        # writes the same id here and gets the one aaseq.tsv row
         for pid, (aaseq, _) in out.proteins.items():
             self.proteins[aaseq] = pid
         for sample, writer in self.read_maps.items():
@@ -262,7 +279,7 @@ class Outputs:
 # what a run writes, so that an input that is one of them is rejected before the run
 # starts (precheck).  The read maps and labelled bams, one a sample, are named for
 # samples the manifest has not been read for yet, so they are not here
-OUTPUT_TEXT_SUFFIXES = ('.isoalleles.bed', '.isoalleles.fa', '.isoalleles.counts.tsv',
+OUTPUT_TEXT_SUFFIXES = (READ_USAGE_SUFFIX, '.isoalleles.bed', '.isoalleles.fa', '.isoalleles.counts.tsv',
                         '.isoalleles.aaseq.tsv', '.isoalleles.variants.tsv', '.isoalleles.genes.tsv',
                         '.isoalleles.sequences.tsv', '.isoalleles.somatic_sets.tsv',
                         '.isoalleles.terminal_sites.tsv', '.isoalleles.excluded.tsv',
@@ -300,13 +317,16 @@ def isoalleles(*, isoform_bed, genome, bam, read_map, phased_vcf, germline_vcf=N
         logging.info(f'{len(fusions)} fusion isoforms left out: isoalleles takes the isoforms of genes')
     run_temp_dir = make_run_temp_dir(output, temp_dir)
     try:
-        tumor, normal = names[0], (names[1] if len(names) > 1 else None)
+        tumor, normal = names[0], (names[1] if len(names) > 1 else None)  # the sample names, in order
         bam_paths = {tumor: bam, **({normal: normal_bam} if normal else {})}
         map_paths = {tumor: read_map, **({normal: normal_read_map} if normal else {})}
         logging.info('indexing the read maps')
         map_indexes = {name: ReadMapIndex(path, run_temp_dir) for name, path in map_paths.items()}
         _check_read_maps(map_indexes, map_paths, gene_data)
-        keys = variant_keys(variant, [tumor_vcf, somatic_vcf, germline_vcf, phased_vcf]) if variant else []
+        keys = []
+        if variant:
+            with GenomeFasta(genome) as genome_fa:
+                keys = variant_keys(variant, [tumor_vcf, somatic_vcf, germline_vcf, phased_vcf], genome_fa)
         settings = dict(genome_path=genome, bam_paths=bam_paths, map_indexes=map_indexes,
                         phased_vcf_path=phased_vcf, germline_vcf_path=germline_vcf, tumor_vcf_path=tumor_vcf,
                         somatic_vcf_path=somatic_vcf,
@@ -328,13 +348,22 @@ def isoalleles(*, isoform_bed, genome, bam, read_map, phased_vcf, germline_vcf=N
         shutil.rmtree(run_temp_dir, ignore_errors=True)
 
 
+ALLELE_NAME_COLUMN = 1  # the counts table's second column, name, whose last field is the group
+
+
+def _counted_groups(fh):
+    "the haplotype group of each allele row of the open counts table"
+    next(fh, None)  # the column names
+    return [line.split('\t')[ALLELE_NAME_COLUMN].rsplit('|', 1)[-1]
+            for line in fh if line.strip() != '']
+
+
 def _report_alleles(output):
     """What the run counted: the alleles that reads were assigned to, and whether any
     read had a haplotype, which none does when the BAM given is not the
     haplotagged one"""
     with fileOps.opengz(compressed_path(f'{output}.isoalleles.counts.tsv')) as fh:
-        next(fh, None)  # the column names
-        groups = [line.split('\t')[1].rsplit('|', 1)[-1] for line in fh if line.strip() != '']
+        groups = _counted_groups(fh)
     report_result_count('allele', len(groups),
                         remedy='check that the reads are haplotagged, as whatshap haplotag tags them, and that '
                         'the phased VCF is of this sample')
@@ -354,28 +383,43 @@ def _check_read_maps(map_indexes, map_paths, gene_data):
                                       'isoform bed')
 
 
+def _batch_results(stack, settings, packed, threads):
+    "each batch's result, in one process or over a pool on stack"
+    if threads == 1:
+        _init_worker(settings)
+        return map(_process_batch, packed)
+    pool = stack.enter_context(ProcessPool(threads, initializer=_init_worker, initargs=(settings,)))
+    return pool.imap(_process_batch, packed)
+
+
+def _collect_batches(results, outputs, label_parts):
+    "each batch written as it finishes, with its labelled BAM parts kept by sample"
+    for out, label_bams_of_batch in results:
+        outputs.add(out)
+        for sample, path in label_bams_of_batch.items():
+            label_parts[sample].append(path)
+
+
+def _merge_label_bams(output, label_parts):
+    "each sample's labelled reads of every batch, as one indexed BAM"
+    for sample, parts in label_parts.items():
+        if parts:
+            path = f'{output}.isoalleles.{sample}.bam'
+            # through a temporary file, so an interrupted run leaves no partial bam
+            with fileOps.AtomicFileCreate(path) as tmp_bam:
+                pysam.merge('-f', '-o', tmp_bam, *parts)
+            index_bam(path)
+
+
 def _run(settings, packed, threads, output, names, generate_map, label_bams, genome):
     label_parts = {name: [] for name in names}
     with ExitStack() as stack:
         outputs = Outputs(stack, output, names, generate_map)
-        if threads == 1:
-            _init_worker(settings)
-            results = map(_process_batch, packed)
-        else:
-            pool = stack.enter_context(ProcessPool(threads, initializer=_init_worker, initargs=(settings,)))
-            results = pool.imap(_process_batch, packed)
-        for out, label_bams_of_batch in results:
-            outputs.add(out)
-            for sample, path in label_bams_of_batch.items():
-                label_parts[sample].append(path)
+        _collect_batches(_batch_results(stack, settings, packed, threads), outputs, label_parts)
+    write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
+                     ordered_rows([row for usage in outputs.usages.values() for row in usage.rows()]))
     write_aaseqs(compressed_path(f'{output}.isoalleles.aaseq.tsv'), outputs.proteins)
     with GenomeFasta(genome) as genome_fa:
         make_big_bed(genome_fa, f'{output}.isoalleles')
     if label_bams:
-        for sample, parts in label_parts.items():
-            path = f'{output}.isoalleles.{sample}.bam'
-            if parts:
-                # through a temporary file, so an interrupted run leaves no partial bam
-                with fileOps.AtomicFileCreate(path) as tmp_bam:
-                    pysam.merge('-f', '-o', tmp_bam, *parts)
-                index_bam(path)
+        _merge_label_bams(output, label_parts)

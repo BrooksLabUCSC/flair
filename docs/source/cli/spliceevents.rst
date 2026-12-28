@@ -20,7 +20,7 @@
                              [--quality QUALITY] [--trust_strand]
                              [--trust_junctions] [--keep_supplementary]
                              [--no_align_to_annot] [--temp_dir TEMP_DIR]
-                             [--keep_intermediate]
+                             [--keep_intermediate] [--read_discards]
 
 .. rubric:: options
 
@@ -112,11 +112,15 @@
 
    keep intermediate and temporary files for debugging, in <output>.intermediate. A rerun with --keep_intermediate reads the corrected reads that directory contains rather than correcting those samples again
 
+.. option:: --read_discards
+
+   write the reads this run does not use, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of. It is a row per discarded read, which for a large library is a large file: run a region while investigating (docs/source/understanding-results.rst)
+
 .. rubric:: required named arguments
 
 .. option:: --manifest MANIFEST
 
-   tab-separated manifest, a line per sample: its name and the path to its sorted and indexed bam file aligned to the genome, or the four fields of a flair quantify manifest, the name, its condition, its batch and that file. With the conditions, the sample info file flair diffexp reads is written beside the counts
+   TSV of the samples, with the header sample_id, bam: the sample's id and the path to its sorted and indexed bam file aligned to the genome. A flair quantify manifest is also taken, its header sample_id, condition, batch, bam; with those conditions, the sample info file flair diffexp reads is written beside the counts
 
 .. option:: -g, --genome GENOME
 

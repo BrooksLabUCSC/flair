@@ -39,8 +39,8 @@
     listed in `src/flair/cli_retired.py`, with the standalone programs' old names,
     `bed_to_gtf --noCDS` and the three `count_sam_transcripts` options.
   * `--region` gives a region on the command line, wherever `--region_bed` takes a BED
-    of them: flair transcriptome, flair spliceevents, flair_partition and
-    identify_vars.  A region is written either one-based and closed, as a genome
+    of them: flair transcriptome, flair spliceevents and flair_partition.  A region
+    is written either one-based and closed, as a genome
     browser writes it, `chr12:25,205,001-25,210,000`, or zero-based and half-open, as
     a BED line, `chr12 25205000 25210000`.  The option may be repeated, and its
     regions are added to those of `--region_bed`.
@@ -88,6 +88,12 @@
     read maps are read by offset rather than loaded.
   * `flair quantify --compress` writes its read maps bgzipped, so they can be read by
     offset; they are still read by any gzip reader.
+  * A plain-gzip read map is decompressed into a directory of its own, so that a
+    tumor and normal pair whose maps have the same basename, as each sample's
+    `flair.isoforms.read.map.tsv.gz` does, are read apart.  The second copy
+    overwrote the first, and both indexes then read the second sample's rows at the
+    first's offsets: reads were assigned to the wrong alleles and an isoform's row
+    was dropped, with no error.
   * `diff_iso_usage` writes a `fisher_adj_pval` column, its Fisher p-values
     adjusted for the isoforms tested by Benjamini-Hochberg, after `fisher_pval`.
     `--min_expression` leaves isoforms of few reads in the two samples untested.
@@ -111,6 +117,10 @@
     flair unless given `--force`, which uses each name as its gene id too.
     `identify_gene_isoform`, `annotate_aaseq_with_uniprot`, the uninstalled
     `predict_aaseq_withvar.py` and `plot_isoform_usage --vcf` are gone.
+  * `flair transcriptome --read_discards` failed with a KeyError on every run that
+    reached the final support filter: a spliced isoform that filter drops has no row
+    in the realignment's read map, which the option read to name the reads.  The
+    reads counted for such an isoform are its own.
   * fixed problems with some diffsplice_fishers_exact, and other
     auxiliary console script installs
   * flair now uses real subcommands, so `flair <subcommand> --help` and the
@@ -150,9 +160,8 @@
     fusions and reported nothing; -1 remains the way to leave the distance unchecked.
   * Invalid input is reported as one line rather than a Python traceback: every
     installed command now reports errors this way, and the errors for mismatched
-    annotation fasta and isoform names, alignments without AS or MD tags, and the
-    option and input problems in junctions_from_sam and identify_vars state what to
-    do about them.
+    annotation fasta and isoform names, and alignments without AS or MD tags state
+    what to do about them.
   * `flair diffsplice` fails when a counts matrix isoform id has no record in
     `--isoform_bed`.  That combination used to produce empty results silently.
   * `flair diffexp` gained `--condition_a` and `--condition_b`, matching
@@ -547,11 +556,147 @@
     list sorted by start, so an annotation containing the isoform, with others
     starting between the two, was not seen and the isoform was put in a novel gene.
     The single-exon annotations are now indexed by range, as the spliced ones are.
+  * Every subcommand writes `OUT.read_usage.tsv`, why it used what it was given or
+    did not (BrooksLabUCSC/flair#739).  A row is a stage, a reason and a count: what
+    entered each stage, what left it, and a reason for each item in between, per
+    sample and region.  The unit is reads where a subcommand reads reads, and the
+    isoforms, genes or events of the table it reads where it does not.  Nothing
+    counts the input, so the table does not balance against it: what it gives is a
+    chain, and what left one stage against what entered the next shows where reads
+    are accounted for by nothing.  `flair transcriptome`, `flair quantify`,
+    `flair spliceevents` and `flair fusion` also take `--read_discards`, which names
+    every read they did not use in `OUT.read_discards.tsv`, one row each, for
+    `grep`.  docs/source/understanding-results.rst is the manual page, with every
+    reason and the option that changes it.
+
+    Writing it found four discards that no output and no log line reported:
+    internally primed reads in `flair transcriptome`, unspliced reads over no
+    single-exon isoform in `flair quantify`, unspliced reads that are a fragment of
+    no terminal exon in `flair spliceevents`, and chimeric reads that are no fusion
+    candidate in `flair fusion`.  The summary line of a run now names what its count
+    was of, since `of N reads read` counted neither the input nor, in
+    `flair quantify`, the reads it had already dropped.
+  * The 31 `logging.debug` calls that stated why a read was dropped are replaced by
+    that table.  They were produced only by repeating a whole run at
+    `--log-level DEBUG`, one line per read, and cost a formatted string per read at
+    every log level.  What became of each of a read's alignments to a transcript is
+    the detail of the read's own row, `3 transcript alignments: 2 not_full_length,
+    1 failed_splice_check`, since a row per alignment would not count as reads.
+  * Which isoform a read is counted for no longer depends on the order of the SAM,
+    nor on where its alignment to a transcript stops (BrooksLabUCSC/flair#739):
+    * a read's alignments to one transcript were kept by the last one read, so a
+      supplementary alignment, or a second secondary alignment to that transcript,
+      replaced the primary.  The highest scoring one is kept, the first of equals.
+    * an insertion was added to the last covered transcript position whatever that
+      position was, so a deleted position was scored as matched and the insertion
+      dropped with it: `10M 2D 1I 10M` counted one mistake where there are three,
+      and reads passed `--check_splice` that it should have rejected.
+    * the splice site ranking window was clipped to the aligned part of the read, so
+      an alignment stopping a few bases past a junction was scored over those bases
+      alone and ranked level with one that covered the whole window and matched it.
+      The window is the same for every alignment of the read, what an alignment does
+      not reach counted as unmatched, as the `--check_splice` test counts it.
+    * the clipping buffer admitted the read if any of its alignments was lightly
+      clipped, and the checks between could drop that one, leaving one clipped past
+      the buffer to be counted.  The alignment selected is checked against it.
+
+    None of the four changes the counts of the test data.
+  * A read `flair transcriptome` cannot realign, no first-pass isoform having its
+    junction chain or that chain as a run of its own, is counted in the realignment
+    stage as `no_isoform_fits`.  A log line reported how many there were and nothing
+    else did.  Two reads that were counted as discarded and could still be counted
+    for an isoform are counted once now: a read of a group dropped at grouping, as
+    one of unresolved strand, is not realigned at all, and the reads of a junction
+    chain below `--sjc_support` are passed to the realignment, which is how a
+    truncated read is counted for the isoform its chain is part of.
+  * `flair transcriptome --trust_strand` and `--directRNA` keep the strand of the
+    reads: an annotated gene on the other strand that shares a junction, two genes
+    overlapping with a shared intron, was taken as the isoform's gene and its strand
+    replaced the reads'.  A junction is a pair of coordinates, so it is in both
+    genes; the splice site search already took only genes on the read's strand.
+  * A GTF whose transcripts the parse would drop or merge is reported rather than
+    read: a transcript id used by two transcripts, exon lines with no transcript line
+    or a transcript line with no exon lines, exons of one transcript that overlap,
+    and a transcript line that does not span its own exons, which the range index and
+    the region filter are built from while the annotation takes the span from the
+    exons.  `gtf_to_bed` wrote the exons of two transcripts of one id as one row, the
+    second's exons on the first's chromosome, and took the end of the row from the
+    last block to start rather than the last to end.
+  * The two GTF attribute parsers read one syntax.  A quoted value is read whole: a
+    `;` or a `transcript_id` inside one was read as the attributes after it, and a
+    `"` ended it.  `bed_to_gtf` escapes a `"` in a gene id or a FLAIR BED column, and
+    both parsers take the escape off.  An attribute written `gene_id="G1"`, which is
+    not GTF, is read by neither, where one read the id with the quotes still on it.
+  * `bed_to_gtf` writes the frame of each CDS record, which a reader needs to
+    translate it and which was always `.`, and chains it through the pieces of a
+    fusion transcript.  Its UTR features are `five_prime_utr` and `three_prime_utr`,
+    the GENCODE names, rather than `5UTR` and `3UTR`, which are in no specification.
+    A start codon split by an intron has a record per piece, where it was written as
+    the one or two bases in the first.  A thick range lying in an intron is no coding
+    region, where it wrote a UTR on each side of nothing.  The count it reports is of
+    isoforms: one two-exon coding row was reported as seven.
+  * Two inputs that differ are reported rather than read: a `--unique_bound` naming
+    an isoform the isoforms BED does not have, and a transcript whose sequence and
+    whose BED differ in length, which the terminal exon check and the splice site
+    checks would measure in two coordinate systems.
+  * `OUT.firstpass.uniquebound.tsv`, kept with `--keep_intermediate`, has a header
+    and a row per boundary, `isoform_id`, `side` (5 or 3) and `distance`, in place of
+    `0_100,1_40` tokens packed into one field and parsed by hand in three places.
   * `bed_to_gtf` writes the CDS of a transcript whose coding region covers all of its
     exons.  A thick range equal to the transcript's bounds was taken for an absent
     CDS, which dropped the CDS, start codon and UTR records of a transcript with no
     UTR.  A BED from a FLAIR before 3.1, which wrote that range for a transcript with
     no coding region, is converted with `--no_cds`.
+  * Intron retention is called by one rule, in `src/flair/intron_retention.py`, for
+    `flair diffsplice`'s `ir` events and for `mark_intron_retention`'s marked BED.
+    They had a rule each, so they reported different retentions of the same
+    isoforms: `mark_intron_retention` required an intron of at least 100 bases and
+    allowed an exon to fall 10 bases short at each end, while the `ir` events
+    required strict containment of an intron of any length.  A gap under 100 bases is
+    an alignment difference rather than a retention, so `flair diffsplice` no longer
+    calls those, and it now calls a retention whose exon falls just short.
+  * `diffsplice_fishers_exact` reports an event that does not have both its
+    inclusion row and its exclusion row.  scipy's `fisher_exact` takes a table of any
+    number of rows, so an event quant TSV with rows selected out of it returned a p-value of 1
+    for a one-sided event, and the p-value of a three by two table for three rows.
+  * `fasta_seq_lengths` reports a compressed FASTA that fails to decompress.  The
+    decompressing program's failure is reported only when the file is closed, and the
+    file was left open, so a truncated or corrupt FASTA gave a lengths file of the
+    part that decompressed and an exit status of 0.
+  * `mark_intron_retention` writes every row of its input.  Isoforms were keyed on
+    their name, so where a BED named two rows alike all but the last were left out of
+    the comparison and out of the marked BED, which was shorter than the input.
+  * `bed_to_gtf --force` names the gene of a FLAIR BED row that has no gene id in
+    column 13, which is what the error about that column already named as the remedy;
+    `--force` was tested only after the error had been raised, so it changed nothing.
+    Writing to standard output no longer passes `/dev/stdout` to an atomic writer,
+    whose failure path called `os.unlink` on it, deleting `/dev/stdout` for a run as
+    root.
+  * A counts matrix or event counts TSV with a repeated feature id is reported.  The
+    rows are read into a dict keyed on the id, so a repeat overwrote the row before
+    it: that row was left out of the results and out of its group's total, and the
+    group's other rows were tested against a total short of its counts.
+  * `flair diffsplice`'s event callers take `--log-level` and `--log-debug` and
+    report a missing input file by naming it, as the other programs do.
+  * The joined output of a partitioned run keeps its header.  The first line of
+    every part after the first was dropped without being read, so a part written with
+    no header line gave its first row of data to be dropped instead, and an empty first part left
+    the joined file with no header at all.
+  * `flair transcriptome --region` naming a region with no input leaves no output
+    files, where it left an empty `OUT.regions.bed` beside the error.
+  * `plot_isoform_usage` sorts its stacked bars by each isoform's total across the
+    samples rather than by its last sample's, packs isoform structures onto rows
+    without overlapping them, and builds both figures before writing either, so a
+    failure in the second leaves neither.
+  * `bin/spliceevents_outliers` is installed, and the dangling `bin` links to the
+    removed `identify_gene_isoform` and `junctions_from_sam` are gone.
+  * `spliceevents_outliers` reports an unknown event type over the whole input before
+    it writes anything.  Checked per group, a type a newer `flair spliceevents` added
+    stopped the run part way through both output files, with the groups before it
+    already written under their final names.
+  * The dead `predictProductivity.translate_from_bed` is removed.  It had no caller,
+    and it translated a fusion transcript's pieces in chromosome order rather than
+    the order they are joined in.
 * `junctions_from_sam` is removed.  It read only the alignments with no indel and no
   clipping, 35 of the 970 spliced alignments of the test BAM, and took the strand
   from an `XS:A:` tag that minimap2 does not write, so its junctions had a
@@ -664,7 +809,10 @@
     order, and the map files are sorted, so the output no longer depends on the
     order of the samples.
   * Isoforms of alleles, from flair isoalleles, are combined without their allele
-    information, with a warning.
+    information, with a warning.  The warning advised lowering `--frac_support` for
+    them; it does nothing, since `frac_support` is the isoform's own and is the same
+    on each of its alleles, and the alleles' `read_support` is summed before
+    `--min_reads`.
   * Fusion isoforms are combined only if they share their fusion junctions too,
     not only each piece's own junctions: two fusions of one 5' piece with 3'
     partners spliced at different acceptors, as ATP1A1 with ZFP64 and with a
@@ -683,6 +831,37 @@
     combining it again gave each of those samples all of those reads, so an isoform
     of 20, 18 and 9 reads in three samples came back as 47 in each, 141 in place of
     47, with the run reporting nothing.  Combine every sample's BED in one run.
+  * An isoform a sample's BED names twice is rejected, naming the file and the
+    isoform.  Only the pieces of a fusion isoform share a name, numbered in
+    `pos_in_fusion` (column 21); two rows of any other repeated name were taken for
+    a fusion, writing one combined isoform as two BED rows, counting only the first
+    row's read support, concatenating the two sequences into one FASTA entry and
+    naming one source in the map file, none of it reported.  A concatenation of
+    several samples' BEDs repeats names, since every sample numbers from
+    `FLT00000001`, and it ended the run with `TypeError: '<' not supported between
+    instances of 'FlairBed' and 'FlairBed'` where two such rows had the same
+    junctions.  Two rows of one name on different chromosomes, which flair
+    transcriptome before 10fe17f wrote for pseudoautosomal copies of an isoform, were
+    read as two isoforms rather than as a fusion; they are now an error too, since
+    only a BED of a flair that names isoforms without their chromosome has them.
+  * A sample named by two input BEDs is rejected, and so is the same BED given twice
+    to `--isoform_beds` or `--prefixes`, which a manifest already rejected.  Its read
+    support was added to its counts column and to the combined isoforms twice, 226
+    reads reported for 113.
+  * With `--max_ends` above 1, a group of similar ends is kept when the group passes
+    `--frac_support` and `--min_reads` over the samples in it, as the help states and
+    as a group of single-exon isoforms was already kept.  It was filtered on the
+    support of the group's longest isoform alone, so a group of 102 reads was dropped
+    for its longest isoform's 2.  Where no group passes, the group kept is now the
+    one with the most reads rather than the one with the longest ends.
+  * The ends of a group are now within `--end_window` of the first isoform of the
+    group.  Each isoform was compared to the one before it, so groups chained
+    transitively and a group's ends spanned arbitrarily more than the window: three
+    isoforms at 0, +90 and +180 made one group whose ends are 180 apart.
+  * Two fusion isoforms that share an annotated partner and have different non-genic
+    partners are different genes.  A fusion was keyed on its annotated genes, in
+    which a non-genic partner is empty, so two fusions 2 Mb apart took one `FLG` and
+    the counts matrix summed them under it.
 * flair spliceevents
   * Is a flair subcommand, `flair spliceevents`, documented with the other modules;
     it was only runnable as `python flair_spliceevents.py`.  Its options are named
@@ -890,6 +1069,68 @@
     the run succeeds or fails, unless `--keep_intermediate`, which still keeps them in
     `<output>.intermediate` for a rerun to correct only the samples whose corrected
     reads are not there, and which is now rejected together with `--temp_dir`.
+  * `flair diffexp` runs with condition names that R rewrites, such as the cell line
+    names MCF-7 and A-549.  DESeq2 builds its coefficient names with `make.names`, so
+    the run stopped with `subscript contains invalid names` after DESeq had fitted.
+    The DRIMSeq result tables of both subcommands also keep the sample ids of the
+    sample info in their proportion columns, where DRIMSeq had rewritten them the same
+    way.
+  * `flair diffexp` and `flair diffsplice --batch` model the batch of each sample when
+    `~ condition + batch` can be fitted, which is the rank of that design matrix rather
+    than a count of condition and batch combinations.  Batches nested inside a
+    condition, and a batch of its own for each sample, were both modelled and stopped
+    the run in `checkFullRank` or `dmPrecision`.  diffexp now models the condition
+    alone and reports why; `--batch` is rejected naming the batches and the conditions.
+  * `flair diffexp` reports an error when no gene or isoform reaches
+    `--min_expression`, naming the option, its value and the matrix, where DESeq2
+    stopped inside `DESeqDataSet` on a message naming neither.
+  * `flair diffexp` warns, rather than stopping, when no row's median count differs
+    between the conditions by more than three reads.  Its t-test had nothing to test,
+    and stopping discarded the DESeq2 and DRIMSeq results, which have their own
+    filtering and would have been reported.
+  * A QC plot that fails no longer discards `flair diffexp` results.  A variance
+    stabilizing transformation that failed, usually too few genes, stopped the run
+    after the gene tables were written and before the isoform ones, which were never
+    written; it now warns and writes the QC plots it has.
+  * `flair fusion` rejects a fusion whose locus is on a UCSC unplaced, unlocalized or
+    alt sequence, `chrUn_GL000195v1`, `chr1_KI270706v1_random` or
+    `chr6_GL000251v2_alt`, as it already rejected those named the RefSeq and Ensembl
+    way.  Every name starting with `chr` passed, so the analysis-set genome the
+    documentation recommends, which uses exactly those names, called fusions on them.
+  * `flair diffsplice` counts events rather than table rows.  Each event has a row for
+    each of its two sides, so the events called of each type, the events reported with
+    differential usage, and the read usage table were all doubled.
+  * `flair isoalleles` writes a sequence for each allele group an isoform's reads
+    show, not for H1 and H2 whatever the reads are.  The untagged reads, which were
+    counted in `counts.tsv`, now get their sequence, FASTA record, BED record and
+    protein, as does a haplotype the HP tags number beyond H1 and H2.  H1 and H2
+    records of an isoform with no tagged read, read support 0 and no sample, are no
+    longer written.
+  * `flair isoalleles` leaves out a VCF allele that is not a sequence of bases.  A
+    spanning deletion (`*`), which DeepVariant writes at every record a deletion it
+    called elsewhere covers, stopped the run on a plus-strand isoform and on a minus
+    strand one silently became an N and an X residue; a symbolic allele (`<DEL>`) and
+    a breakend did the same.
+  * `flair isoalleles` groups a read by the phase block its HP tag numbers the
+    haplotypes in.  A read tagged in a block other than the isoform's phased hets is
+    untagged there, since its H1 is a different haplotype; such reads were grouped
+    with the isoform's own and put a het of one block on the other's sequence.
+  * `flair isoalleles` reads an equal-length multi-base substitution as a
+    substitution.  It took the indel path with a length of 0, which no CIGAR
+    operation matches, so every read was called reference and the variant reached no
+    sequence.
+  * `flair isoalleles` checks a `--variant CHROM:POS:REF>ALT` against the genome: a
+    sequence the genome does not have, a position past its end, or a REF that is not
+    the genome's bases is an error naming what is there.  Such a variant matched no
+    isoform and was reported nowhere.
+  * `flair isoalleles` names every protein FLPV and 16 hex digits of its sequence's
+    SHA-1, so one sequence has one id whatever gene, allele group, sample or run
+    produced it, which is how every FLAIR output names proteins.  The ids of the
+    isoform set given to `--isoform_bed` are no longer reused: an unchanged protein
+    kept the isoform's own FLP id, which the same protein in another gene did not,
+    and the id the other replaced had no row in `aaseq.tsv` though it was written
+    into `sequences.tsv` and the BED.  The hash is 16 digits, not 10: two proteins
+    of a million collided in about one run of three at 40 bits.
 * Incompatibles
   * `gtf_to_bed --include_gene` adds a column naming the gene instead of appending
     it to the isoform name.  The annotation BED and FASTA that flair transcriptome
@@ -1000,7 +1241,34 @@
     read is not one transcript when reads are fragmented, so the file is now named
     for what it contains.  The `counts_to_tpm` program is gone: quantify writes the
     table itself (#718).
-    
+  * `flair diffsplice` adjusts the p-values of the four event types as one family.
+    DRIMSeq is run once per type, so `adj_pvalue` was corrected within a type and the
+    0.05 cut controlled the false discovery rate of four families rather than of the
+    events the run tested.  The four `drimseq_<event>_A_v_B.tsv` tables are now written
+    by flair from the raw DRIMSeq result of each type, which is kept in the run
+    directory with `--keep_intermediate`.
+  * `flair diffsplice` calls exon skipping events from the quantified isoforms alone,
+    as it already called the other three types.  An event whose inclusion or exclusion
+    side came only from isoforms the counts matrix has no row for was written with that
+    side zero in every sample, and passed to DRIMSeq with the pseudocount.
+  * `flair diffsplice` read usage counts `filtered_by_drimseq` as the events dmFilter
+    left untested, which is what it is documented to be.  It was the events given to
+    DRIMSeq less the significant ones, so every event tested and found not significant
+    was counted as filtered.
+  * `flair diffexp` applies its three-read median filter to the counts matrix rather
+    than to the counts normalized by gene.  The normalization rescales each sample so
+    its gene totals the gene's average, which in a gene whose depth differs between the
+    conditions turned one read per sample into hundreds and passed the filter.
+  * `flair diffexp` does not test a row whose replicates are constant in both
+    conditions.  Such a comparison has no estimate of variability and scipy gives it a
+    p-value of exactly 0, which was reported as the strongest result of the run; the
+    rounding to integers in the normalization makes constant replicates common at low
+    counts.
+  * The DRIMSeq table of `flair diffexp` on a `flair spliceevents` counts table
+    adjusts its p-values over the features it reports.  The `other` row of each event
+    was part of DRIMSeq's family and dropped afterwards, so the adjusted values were
+    corrected for rows the run states are not alternatives to test.
+
 ## [v3.0.0] 2025-11-31
 * General
   * Bug fixes since v3.0.0b1

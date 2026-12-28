@@ -1,0 +1,10 @@
+##fileformat=VCFv4.2
+##FILTER=<ID=PASS,Description="All filters passed">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="read depth">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="genotype">
+##contig=<ID=chr12>
+##contig=<ID=chr17>
+##contig=<ID=chr20>
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	SAMPLE
+chr17	64499700	.	G	A	500	PASS	DP=20	GT	0/1
+chr17	64500016	.	C	T	500	PASS	DP=20	GT	0/1

@@ -7,9 +7,17 @@ assignment, and isoform filtering.
 """
 
 from bisect import bisect_left
-from flair import FlairInputDataError
+from typing import NamedTuple
+from flair import FlairInputDataError, PosRange
 from flair.interval_index import IntervalIndex
 from flair.isoform_data import Exon, exons_to_juncs, merge_intervals
+
+
+class TerminalEnd(NamedTuple):
+    """a confirmed genomic end of an annotated transcript, with the splice site of the
+    terminal exon it is in: what has_transcript_end matches a candidate's end against"""
+    splice_site: int
+    pos: int
 
 
 class AnnotData(object):
@@ -69,13 +77,6 @@ class AnnotData(object):
         # union of all exons across all transcripts in the gene
         self.gene_to_exons = {}
 
-        # map of junction chain tuple -> gene_id
-        self.sjc_to_gene = {}
-
-        # map of "transcript_id_gene_id" -> junction chain tuple
-        # key format matches BED name field from gtf_to_bed --include_gene
-        self.transcript_to_sjc = {}
-
         # map of Junc -> gene_id (single value, the last gene read replaces earlier ones)
         # used by spliceevents for simple junction-to-gene lookup
         self.junc_to_gene_id = {}
@@ -117,8 +118,8 @@ class AnnotData(object):
         and end within window of start and end"""
         ends = self.transcript_ends[strand]
         i = bisect_left(ends, (start - window,))
-        while i < len(ends) and ends[i][0] <= start + window:
-            if abs(ends[i][1] - end) <= window:
+        while i < len(ends) and ends[i].start <= start + window:
+            if abs(ends[i].end - end) <= window:
                 return True
             i += 1
         return False
@@ -129,8 +130,8 @@ class AnnotData(object):
         confirmed genomic start or end there within window of pos"""
         ends = self.confirmed_terminal_ends.get((strand, side), [])
         i = bisect_left(ends, (splice_site - ss_window,))
-        while i < len(ends) and ends[i][0] <= splice_site + ss_window:
-            if abs(ends[i][1] - pos) <= window:
+        while i < len(ends) and ends[i].splice_site <= splice_site + ss_window:
+            if abs(ends[i].pos - pos) <= window:
                 return True
             i += 1
         return False
@@ -178,16 +179,29 @@ def annot_data_from_gtf(gtf_data, region):
     return annots
 
 class AnnotsByChrom:
-    """An annotation's AnnotData for each chromosome, from its parsed GTF (GtfData),
-    made when first asked for, as a flair transcriptome partition makes it for its
-    region"""
+    """An annotation's AnnotData for a chromosome, from its parsed GTF (GtfData), made
+    when first requested, as a flair transcriptome partition makes it for its region.
+
+    The last KEPT_CHROMS are kept: a run works through the isoforms in position order,
+    so it requests one chromosome at a time, and keeping every one it had touched
+    retained a whole genome's gene exon sets and junction maps beside the GtfData they are
+    built from.  More than one, since a fusion isoform has pieces on two."""
+
+    # chromosomes whose AnnotData is kept, the one in hand and those of a fusion's pieces
+    KEPT_CHROMS = 3
+
     def __init__(self, gtf_data):
         self.gtf_data = gtf_data
         self.by_chrom = {}
 
     def get(self, chrom):
-        if chrom not in self.by_chrom:
+        if chrom in self.by_chrom:
+            # back to the most recently used end
+            self.by_chrom[chrom] = self.by_chrom.pop(chrom)
+        else:
             self.by_chrom[chrom] = annot_data_from_gtf(self.gtf_data.subset_for_region(chrom, 0, 2 ** 62), chrom)
+            if len(self.by_chrom) > self.KEPT_CHROMS:
+                del self.by_chrom[next(iter(self.by_chrom))]
         return self.by_chrom[chrom]
 
 
@@ -210,13 +224,20 @@ def _save_cds_starts(gene_id, start_codon, strand, annots):
         annots.start_codon_count += 1
         starts_by_strand.setdefault(strand, set()).add(start_codon.start if strand == '+' else start_codon.end)
 
+def _save_junc_chain(annots, chain, transcript_id, gene_id):
+    """the transcript a junction chain names.  Two annotated transcripts can have the
+    same junctions and different ends: the first by transcript id is kept, so the
+    isoform built from those junctions is named after the same one in every run"""
+    named = annots.juncchain_to_transcript.get(chain)
+    if (named is None) or (transcript_id < named[0]):
+        annots.juncchain_to_transcript[chain] = (transcript_id, gene_id)
+
+
 def _save_spliced_transcript_info(gene_id, t_exons, juncs, transcript_id, strand, annots):
     if gene_id not in annots.spliced_exons[strand]:
         annots.spliced_exons[strand][gene_id] = set()
     annots.spliced_exons[strand][gene_id].update(set(t_exons))
-    annots.juncchain_to_transcript[tuple(juncs)] = (transcript_id, gene_id)
-    annots.sjc_to_gene[tuple(juncs)] = gene_id
-    annots.transcript_to_sjc[f"{transcript_id}_{gene_id}"] = tuple(juncs)
+    _save_junc_chain(annots, tuple(juncs), transcript_id, gene_id)
     if gene_id not in annots.gene_to_annot_juncs:
         annots.gene_to_annot_juncs[gene_id] = set()
     for j in juncs:
@@ -246,13 +267,15 @@ def _save_transcript_ends(annots, strand, t_start, t_end, transcript_tags, t_exo
     five_prime_found = _MRNA_START_NOT_FOUND_TAG not in transcript_tags
     three_prime_found = _MRNA_END_NOT_FOUND_TAG not in transcript_tags
     if five_prime_found and three_prime_found:
-        annots.transcript_ends[strand].append((t_start, t_end))
+        annots.transcript_ends[strand].append(PosRange(t_start, t_end))
     if t_exons is not None and len(t_exons) > 1 and _BASIC_TAG in transcript_tags:
         # the genomic start is the 5' end on +, the 3' end on -
         if (five_prime_found if strand == '+' else three_prime_found):
-            annots.confirmed_terminal_ends.setdefault((strand, 0), []).append((t_exons[0].end, t_start))
+            annots.confirmed_terminal_ends.setdefault((strand, 0), []).append(
+                TerminalEnd(t_exons[0].end, t_start))
         if (three_prime_found if strand == '+' else five_prime_found):
-            annots.confirmed_terminal_ends.setdefault((strand, 1), []).append((t_exons[-1].start, t_end))
+            annots.confirmed_terminal_ends.setdefault((strand, 1), []).append(
+                TerminalEnd(t_exons[-1].start, t_end))
 
 def _save_transcript_annot(transcript_id, gene_id, region, region_map, t_start, t_end,
                            strand, t_exons, transcript_tags, start_codon):

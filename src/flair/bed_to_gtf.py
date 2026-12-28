@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 import logging
+import os.path as osp
+from contextlib import contextmanager
+from typing import NamedTuple
+
 from flair.cli_help import FlairHelpFormatter
 from flair.cli_retired import RetiredCheckParser
 from flair import FlairInputDataError
@@ -26,22 +30,43 @@ def build_parser():
     loggingOps.addCmdOptions(parser, defaultLevel=logging.INFO)
     return parser
 
+def _run(args):
+    "the conversion, inside the error handler so a failure is reported as one line"
+    check_input_files({'isoform BED': args.inputfile})
+    written = bed_to_gtf(query=args.inputfile, force=args.force, outputfile='/dev/stdout',
+                         use_cds=not args.no_cds, is_flair_bed=args.is_flair_bed)
+    report_result_count('isoform', written, remedy='check that the BED has the isoforms meant; '
+                        'an empty BED converts to an empty GTF')
+
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_input_files({'isoform BED': args.inputfile})
-        written = bed_to_gtf(query=args.inputfile, force=args.force, outputfile='/dev/stdout',
-                             use_cds=not args.no_cds, is_flair_bed=args.is_flair_bed)
-        report_result_count('isoform', written, remedy='check that the BED has the isoforms meant; '
-                            'an empty BED converts to an empty GTF')
+        _run(args)
+
+class GtfFeature(NamedTuple):
+    "one record of the GTF written for a BED row"
+    feature: str
+    chrom: str
+    start: int
+    end: int
+    strand: str
+    attrs: dict
+    # the bases of a codon that are in the CDS records before this one, which a
+    # reader needs to translate it; None, written '.', for the other features
+    frame: int = None
+    # which piece of a fusion transcript the record is of, 0 for every record of a
+    # transcript that is not one: the CDS of a fusion runs through its pieces in that
+    # order, which is not the order of the rows nor of the coordinates
+    piece: int = 0
+
 
 def _add_record(records, record):
     """Record a feature, dropping an empty range.  A CDS or UTR piece is empty when the
     thick boundary is exactly on an exon edge, and gtf_write_row writes start + 1, so
     an empty feature came out as start > end, which is not a GTF record and which
     flair's own parser rejects on re-read."""
-    if record[2] < record[3]:
+    if record.start < record.end:
         records.append(record)
 
 
@@ -51,14 +76,14 @@ def _write_gene_records(outfile, gene_id, records):
     with the min and max over all of them gave one line spanning both."""
     by_place = {}
     for record in records:
-        by_place.setdefault((record[1], record[4]), []).append(record)
+        by_place.setdefault((record.chrom, record.strand), []).append(record)
     for (chrom, strand), place_records in by_place.items():
         gtf_write_row(outfile, chrom, 'FLAIR', 'gene',
-                      min(r[2] for r in place_records), max(r[3] for r in place_records),
+                      min(rec.start for rec in place_records), max(rec.end for rec in place_records),
                       None, strand, None, gene_id=gene_id)
-        for feature, rec_chrom, start, end, rec_strand, attrs in place_records:
-            gtf_write_row(outfile, rec_chrom, 'FLAIR', feature, start, end, None, rec_strand, None,
-                          attrs=attrs)
+        for rec in place_records:
+            gtf_write_row(outfile, rec.chrom, 'FLAIR', rec.feature, rec.start, rec.end, None,
+                          rec.strand, rec.frame, attrs=rec.attrs)
 
 
 def _make_attrs(gene_id, transcript_id, bed, is_flair_bed, exon_number=None):
@@ -71,42 +96,112 @@ def _make_attrs(gene_id, transcript_id, bed, is_flair_bed, exon_number=None):
             attrs[name] = val
     return attrs
 
+def _names_a_stream(path):
+    """whether a path names a stream already open rather than a file to replace, as
+    /dev/stdout does: pycbio's atomicTmpFile returns such a path unchanged and
+    atomicInstall skips the rename, by the same test"""
+    return osp.dirname(osp.normpath(path)) == '/dev'
+
+
+@contextmanager
+def _gtf_output(outputfile):
+    """The GTF output: a stream is written to directly, and any other path through a
+    temporary file, so an interrupted run leaves no partial GTF.  A stream cannot be
+    replaced atomically, and AtomicFileOpen's failure path calls os.unlink on the
+    path it was given, which for a run as root, as in a container from
+    misc/Dockerfile, deletes /dev/stdout"""
+    if _names_a_stream(outputfile):
+        with open(outputfile, 'w') as fh:
+            yield fh
+    else:
+        with fileOps.AtomicFileOpen(outputfile, 'w') as fh:
+            yield fh
+
+
 def bed_to_gtf(query, outputfile, force=False, use_cds=True, is_flair_bed=False):
     """convert a BED to a GTF, gzipping it when the output name ends in .gz, and
     return how many isoforms were written"""
     gene_to_records = _collect_gene_records(query, force, use_cds, is_flair_bed)
-    # through a temporary file, so an interrupted run leaves no partial GTF
-    with fileOps.AtomicFileOpen(outputfile, 'w') as outfile:
+    with _gtf_output(outputfile) as outfile:
         for gene_id, records in gene_to_records.items():
             _write_gene_records(outfile, gene_id, records)
-    return sum(len(records) for records in gene_to_records.values())
+    # the isoforms, which is one transcript record each; the rest of the records are
+    # the exons, CDS, UTR and start codon of those isoforms
+    return sum(1 for records in gene_to_records.values()
+               for record in records if record.feature == 'transcript')
 
 def _record_ids(query, bed, force, is_flair_bed):
-    "the transcript and gene ids of a BED row; a ';' in a name is a GTF separator"
+    """the transcript and gene ids of a BED row; a ';' in a name is a GTF separator.
+    --force is tested before the missing gene id is reported, since the message about
+    it names --force as the remedy"""
     name = bed.name.replace(';', ':')
-    if is_flair_bed:
-        if bed.gene_id is None:
-            raise FlairInputDataError(f'{query}: isoform {name} has no gene id in column 13; every row of a '
-                                      'flair BED must name its gene, or use --force to take each isoform '
-                                      'name as its gene id')
+    if is_flair_bed and (bed.gene_id is not None):
         return name, bed.gene_id
     if force:
         return name, name
+    if is_flair_bed:
+        raise FlairInputDataError(f'{query}: isoform {name} has no gene id in column 13; every row of a '
+                                  'flair BED must name its gene, or use --force to take each isoform '
+                                  'name as its gene id')
     raise FlairInputDataError(f'{query} has no gene ids: give --is_flair_bed for a bed from flair, whose gene '
                               'ids are in column 13, or --force to use each isoform name as its gene id too')
 
 
+def _cds_order(rec):
+    """the CDS records of a transcript in the order they are translated: the pieces of
+    a fusion in fusion order, and within one piece 5' to 3'"""
+    return (rec.piece, -rec.start if rec.strand == '-' else rec.start)
+
+
+def _cds_key(rec):
+    "one CDS record of a transcript, which its position and chromosome identify"
+    return (rec.attrs['transcript_id'], rec.chrom, rec.start, rec.end)
+
+
+def _cds_frames(gene_to_records):
+    """the frame of each CDS record by _cds_key: the bases of a codon that are in the
+    CDS records before it.  Every CDS was written with '.', which a reader cannot
+    translate from.  Chained over the whole transcript, so a fusion's second piece
+    takes up where its first left off"""
+    by_transcript = {}
+    for records in gene_to_records.values():
+        for rec in records:
+            if rec.feature == 'CDS':
+                by_transcript.setdefault(rec.attrs['transcript_id'], []).append(rec)
+    frames = {}
+    for cds_records in by_transcript.values():
+        coded = 0
+        for rec in sorted(cds_records, key=_cds_order):
+            frames[_cds_key(rec)] = (3 - (coded % 3)) % 3
+            coded += rec.end - rec.start
+    return frames
+
+
+def _with_cds_frames(gene_to_records):
+    "the records of every gene, each CDS with its frame"
+    frames = _cds_frames(gene_to_records)
+    return {gene_id: [rec._replace(frame=frames[_cds_key(rec)]) if rec.feature == 'CDS' else rec
+                      for rec in records]
+            for gene_id, records in gene_to_records.items()}
+
+
 def _add_bed_records(records, bed, transcript_id, gene_id, *, is_flair_bed, use_cds):
     "the transcript, exon, CDS and UTR records of one BED row"
+    row_records = []
     attrs = _make_attrs(gene_id, transcript_id, bed, is_flair_bed)
-    _add_record(records, ('transcript', bed.chrom, bed.chromStart, bed.chromEnd, bed.strand, attrs))
+    _add_record(row_records, GtfFeature('transcript', bed.chrom, bed.chromStart, bed.chromEnd,
+                                        bed.strand, attrs))
     for b, blk in enumerate(bed.blocks):
         # 1-based and counted 5' to 3', as the GTF specification has it
         number = b + 1 if bed.strand == '+' else len(bed.blocks) - b
         exon_attrs = _make_attrs(gene_id, transcript_id, bed, is_flair_bed, exon_number=number)
-        _add_record(records, ('exon', bed.chrom, blk.start, blk.end, bed.strand, exon_attrs))
+        _add_record(row_records, GtfFeature('exon', bed.chrom, blk.start, blk.end, bed.strand, exon_attrs))
         if use_cds and _has_cds(bed):
-            _add_cds_records(records, bed, blk, attrs, exon_attrs)
+            _add_cds_records(row_records, bed, blk, exon_attrs)
+    if use_cds and _has_cds(bed):
+        _add_start_codon(row_records, bed, attrs)
+    piece = getattr(bed, 'pos_in_fusion', None) or 0
+    records.extend(rec._replace(piece=piece) for rec in row_records)
 
 
 def _collect_gene_records(query, force, use_cds, is_flair_bed):
@@ -117,7 +212,8 @@ def _collect_gene_records(query, force, use_cds, is_flair_bed):
         transcript_id, gene_id = _record_ids(query, bed, force, is_flair_bed)
         _add_bed_records(gene_to_records.setdefault(gene_id, []), bed, transcript_id, gene_id,
                          is_flair_bed=is_flair_bed, use_cds=use_cds)
-    return gene_to_records
+    # once every row is read: a fusion transcript's CDS runs through rows
+    return _with_cds_frames(gene_to_records)
 
 
 def _has_cds(bed):
@@ -125,43 +221,67 @@ def _has_cds(bed):
     A thick range covering the whole transcript used to be taken for an absent CDS as
     well, which dropped the CDS, start codon and UTR records of a transcript whose
     coding region covers all of its exons.  A BED with no thick columns has neither
-    coordinate."""
-    return (bed.thickStart is not None) and (bed.thickStart < bed.thickEnd)
+    coordinate.  A thick range lying in an intron covers no base of the transcript, so
+    it is no CDS either: it wrote a UTR on each side of nothing and no CDS at all."""
+    return ((bed.thickStart is not None) and (bed.thickStart < bed.thickEnd)
+            and any(blk.start < bed.thickEnd and bed.thickStart < blk.end for blk in bed.blocks))
 
 
 def _utr_feature(strand, before_cds):
-    "the name of the UTR part of an exon before or after the CDS on this strand"
+    """the name of the UTR part of an exon before or after the CDS on this strand.
+    The GENCODE names, which a reader of the GTF recognises; 5UTR and 3UTR, which were
+    written, are in no GTF specification"""
     if before_cds:
-        return '5UTR' if strand == '+' else '3UTR'
+        return 'five_prime_utr' if strand == '+' else 'three_prime_utr'
     else:
-        return '3UTR' if strand == '+' else '5UTR'
+        return 'three_prime_utr' if strand == '+' else 'five_prime_utr'
 
 
-def _add_cds_records(records, bed, blk, attrs, exon_attrs):
+def _add_cds_records(records, bed, blk, exon_attrs):
     """The CDS and UTR parts of one block, each written only where it is not empty, so
     a block containing the whole CDS gets a UTR on both sides of it."""
     utr_left_end = min(blk.end, bed.thickStart)
     if blk.start < utr_left_end:
-        _add_record(records, (_utr_feature(bed.strand, True), bed.chrom, blk.start, utr_left_end,
-                              bed.strand, exon_attrs))
+        _add_record(records, GtfFeature(_utr_feature(bed.strand, True), bed.chrom, blk.start,
+                                        utr_left_end, bed.strand, exon_attrs))
     cds_start, cds_end = max(blk.start, bed.thickStart), min(blk.end, bed.thickEnd)
     if cds_start < cds_end:
-        _add_record(records, ('CDS', bed.chrom, cds_start, cds_end, bed.strand, exon_attrs))
-        _add_start_codon(records, bed, blk, attrs)
+        _add_record(records, GtfFeature('CDS', bed.chrom, cds_start, cds_end, bed.strand, exon_attrs))
     utr_right_start = max(blk.start, bed.thickEnd)
     if utr_right_start < blk.end:
-        _add_record(records, (_utr_feature(bed.strand, False), bed.chrom, utr_right_start, blk.end,
-                              bed.strand, exon_attrs))
+        _add_record(records, GtfFeature(_utr_feature(bed.strand, False), bed.chrom, utr_right_start,
+                                        blk.end, bed.strand, exon_attrs))
 
 
-def _add_start_codon(records, bed, blk, attrs):
-    "the start codon, where this block contains the first base of the CDS"
-    if (bed.strand == '+') and (blk.start <= bed.thickStart < blk.end):
-        _add_record(records, ('start_codon', bed.chrom, bed.thickStart,
-                              min(bed.thickStart + 3, blk.end), bed.strand, attrs))
-    elif (bed.strand == '-') and (blk.start < bed.thickEnd <= blk.end):
-        _add_record(records, ('start_codon', bed.chrom, max(bed.thickEnd - 3, blk.start),
-                              bed.thickEnd, bed.strand, attrs))
+def _codon_piece(bed, blk, bases_left):
+    "the part of the start codon in this block, up to bases_left of it"
+    if bed.strand == '+':
+        start = max(blk.start, bed.thickStart)
+        return start, min(start + bases_left, blk.end)
+    end = min(blk.end, bed.thickEnd)
+    return max(end - bases_left, blk.start), end
+
+
+def _start_codon_pieces(bed):
+    """The start codon as (start, end) pieces, in position order.  An intron can split
+    it, and the GTF has a record per piece: clamping it to the block its first base is
+    in wrote a codon of one or two bases and left the rest unwritten."""
+    blocks = sorted(bed.blocks, key=lambda blk: blk.start)
+    if bed.strand == '-':
+        blocks = list(reversed(blocks))
+    pieces, bases_left = [], 3
+    for blk in blocks:
+        start, end = _codon_piece(bed, blk, bases_left)
+        if (bases_left > 0) and (start < end):
+            pieces.append((start, end))
+            bases_left -= end - start
+    return sorted(pieces)
+
+
+def _add_start_codon(records, bed, attrs):
+    "the start codon of the transcript, a record per piece an intron leaves it in"
+    for start, end in _start_codon_pieces(bed):
+        _add_record(records, GtfFeature('start_codon', bed.chrom, start, end, bed.strand, attrs))
 
 
 if __name__ == "__main__":

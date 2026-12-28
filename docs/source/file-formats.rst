@@ -63,7 +63,7 @@ Input files
    * - ``--isoform_bed``
      - a FLAIR isoform BED, the 25 columns below
    * - ``--manifest``
-     - a sample a line, tab separated, for ``flair quantify`` and ``flair
+     - a TSV of the samples, with a header, for ``flair quantify`` and ``flair
        spliceevents``; an isoform BED path a line for ``flair combine``; see below
    * - phased VCF
      - a VCF with genotypes, of any caller, as ``flair isoalleles`` takes; its
@@ -72,15 +72,23 @@ Input files
 The manifest
 ~~~~~~~~~~~~
 
-``flair quantify`` and ``flair spliceevents`` take a manifest of four fields, the
-sample id, its condition, its batch and its BAM::
+``flair quantify`` and ``flair spliceevents`` take a TSV with a header, the sample
+id, its condition, its batch and its BAM::
 
+   sample_id	condition	batch	bam
    sample1	ctl	batch1	mydata/sample1.bam
    sample2	test	batch1	mydata/sample2.bam
 
-``flair spliceevents`` also takes the two field form, a sample id and its BAM, and
-then writes no conditions beside its counts.  Every line has the same number of
-fields; a manifest of both forms is an error.
+``flair spliceevents`` also takes the two column form, and then writes no conditions
+beside its counts::
+
+   sample_id	bam
+   sample1	mydata/sample1.bam
+   sample2	mydata/sample2.bam
+
+The header names the columns, so which of the two forms a manifest is in is read
+from it, and every row has the columns it names.  As in the other tables, the header
+may begin with ``#``.
 
 A sample id may not contain a comma, which separates the samples of an isoform BED
 and of a GTF attribute, a tab, which separates the fields of every table, or a
@@ -94,8 +102,9 @@ a line, and no other fields::
    sample1/sample1.isoforms.bed
    sample2/sample2.isoforms.bed
 
-In both kinds, lines starting with ``#`` and blank lines are skipped, and a
-relative path is resolved against the directory FLAIR runs in.
+In both kinds, lines starting with ``#`` and blank lines are skipped, after the
+header where there is one, and a relative path is resolved against the directory
+FLAIR runs in.
 
 A counts matrix written by a FLAIR before 3.1 has no sample info file beside it,
 and its conditions and batches are read from its ``sample_condition_batch`` column
@@ -121,8 +130,10 @@ read by ``flair quantify``, ``flair diffsplice``, ``flair spliceevents``,
      - the BED12 columns
      - the isoform's position and exons.  ``name`` is its FLT id, ``score`` is
        ``read_support`` clamped to the 0 to 1000 a genome browser shades, and
-       ``itemRgb`` colors an isoform by its productivity, or red for a fusion and
-       purple for a readthrough
+       ``itemRgb`` is red for a fusion, purple for a readthrough, and otherwise the
+       isoform's productivity colour.  With no productivity call it is the strand
+       colour, green for plus and orange for minus, and gray for a single-exon
+       isoform, whose strand a read does not give
    * - 13
      - ``gene_id``
      - the FLG id of its gene
@@ -163,7 +174,8 @@ read by ``flair quantify``, ``flair diffsplice``, ``flair spliceevents``,
      - for an allele, its group, as ``H2-S1``
    * - 25
      - ``aaseq_id``
-     - the FLP id of its protein, empty where there is no coding prediction
+     - the id of its protein, empty where there is no coding prediction: an ``FLP``
+       id, or the ``FLPV`` id ``flair isoalleles`` builds from the sequence
 
 A fusion isoform is written as one row per fragment, each with the same name and a
 ``pos_in_fusion`` of its own.
@@ -238,6 +250,44 @@ Read maps and id maps
 The isoform FASTA contains one record per isoform, named by its FLT id, or
 ``FLT00000001|H1`` for an allele of ``flair isoalleles``.
 
+.. _read-usage-format-label:
+
+The read usage table
+--------------------
+
+``<output>.read_usage.tsv``, which every subcommand writes, records what became of
+what a run was given; ``flair diffsplice`` writes it only when it tests.  The file
+naming each read, ``<output>.read_discards.tsv``, is written by the four subcommands
+that read reads, with ``--read_discards``.
+:ref:`read-usage-label` covers how to read it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 85
+
+   * - Column
+     - Contents
+   * - ``sample``
+     - the sample these rows count, empty in a run of one unnamed sample
+   * - ``region``
+     - the region they were counted in, ``chrom:start-end``, empty where the stage
+       has no region
+   * - ``stage``
+     - the point in the run that counted them
+   * - ``reason``
+     - why they went no further; ``entered`` and ``left`` on the rows counting what
+       the stage was given and what it passed on
+   * - ``unit``
+     - what is counted: ``alignment`` at an intake stage, ``read`` after it,
+       ``isoform`` where a stage discards isoforms, ``gene`` in ``flair diffexp``
+       and ``event`` in ``flair diffsplice``.  With ``--keep_supplementary`` every
+       stage counts alignments, since each alignment of a split read goes through
+       the run on its own
+   * - ``count``
+     - how many
+   * - ``gene``
+     - the gene they were counted for, empty where the stage has none
+
 flair spliceevents tables
 -------------------------
 
@@ -281,7 +331,7 @@ PSItot divides by.  ``.spliceevents.bed`` has a row per alternative, named
 the regions the events were called in.
 
 ``spliceevents_outliers`` writes the samples whose PSI is far from the median of
-the others; see :ref:`spliceevents-outliers-label`.  Its ``dev_from_median`` is
+the event's samples, that sample included; see :ref:`spliceevents-outliers-label`.  Its ``dev_from_median`` is
 ``inf`` where the other samples' PSIs are identical, so the spread the difference
 is divided by is zero.
 
@@ -319,9 +369,9 @@ flair isoalleles tables
 
 A variant is written ``chrom:pos:ref>alt``, the position one based as a VCF gives
 it.  A CDS is written ``chrom:start-end``, zero based and half open as a BED gives
-it.  A group is a haplotype, ``H1``, ``H2`` or ``untagged``, and in a tumor and
-normal pair a somatic set with it, ``H2-S1``, or ``H2-S?`` where the set is
-unknown.
+it.  A group is a haplotype, ``H1``, ``H2``, ``untagged``, or another the HP tags
+number, and in a tumor and normal pair a somatic set with it, ``H2-S1``, or ``H2-S?``
+where the set is unknown.  Only the groups an isoform's reads show are written.
 
 flair fusion tables
 -------------------

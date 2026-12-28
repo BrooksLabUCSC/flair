@@ -12,6 +12,8 @@ Histogram:
 
 Both written by fasta_seq_lengths.
 """
+from contextlib import contextmanager
+from flair.pycbio.sys import fileOps
 from flair.pycbio.tsv import TsvReader, TsvWriter
 
 LENGTH_COLUMNS = ('name', 'length')
@@ -37,3 +39,19 @@ class SeqLengthHistogramWriter(TsvWriter):
     def __init__(self, histogram_tsv):
         super().__init__(histogram_tsv, columns=HISTOGRAM_COLUMNS,
                          defaultColType=int)
+
+@contextmanager
+def seq_lengths_writer(seq_lengths_tsv):
+    "write atomically; the path appears only once complete"
+    fileOps.ensureFileDir(seq_lengths_tsv)
+    with fileOps.AtomicFileCreate(seq_lengths_tsv) as tmp_tsv:
+        with SeqLengthsWriter(tmp_tsv) as writer:
+            yield writer
+
+@contextmanager
+def seq_length_histogram_writer(histogram_tsv):
+    "write atomically; the path appears only once complete"
+    fileOps.ensureFileDir(histogram_tsv)
+    with fileOps.AtomicFileCreate(histogram_tsv) as tmp_tsv:
+        with SeqLengthHistogramWriter(tmp_tsv) as writer:
+            yield writer

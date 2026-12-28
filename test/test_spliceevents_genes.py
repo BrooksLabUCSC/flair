@@ -9,6 +9,7 @@ from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.isoform_data import Isoform, Junc
 from flair.spliceevents_events import extract_terminal_info
 from flair.spliceevents_genes import novel_genes_of_chains, gene_junctions, group_chains
+from flair.read_usage import ReadUsage, NOT_A_TERMINAL_EXON_FRAGMENT
 from flair.spliceevents_reads import (annotated_genes, ReadEnds, ReadChain, read_read_chains, write_read_chains,
                                       annotated_terminal_exons, annotated_terminal_splice_sites, AnnotatedFragmentExons,
                                       AnnotatedTerminalExon, fragment_chains)
@@ -100,6 +101,16 @@ def test_a_readthroughs_reads_count_with_its_5_gene_for_starts_and_its_3_gene_fo
     # the two chains share A's donor at 200: one cluster
     assert [sorted(chains) for chains in views['cluster'][0].values()] == [sorted([A_JUNCS, readthrough.juncs])]
     assert chain_genes[('+', readthrough.juncs)] == ('A', 'B')
+
+
+def test_both_fragment_chains_of_a_gene_are_counted():
+    # transcripts of a gene that do not overlap are clustered apart, so one partition
+    # can give the gene a fragment chain per cluster.  Keeping them under the one
+    # empty junction key by assignment reported the last of them alone
+    near = ReadChain(('G',), (), '+', [ReadEnds(100, 200)], 'first')
+    far = ReadChain(('G',), (), '+', [ReadEnds(5000, 5100), ReadEnds(5001, 5102)], 'first')
+    views, _, _, _ = group_chains('chr1', ['s1'], [[near, far]], {})
+    assert views['five'] == [{'G': {(): [ReadEnds(100, 200), ReadEnds(5000, 5100), ReadEnds(5001, 5102)]}}]
 
 
 def test_a_gene_nested_in_anothers_intron_is_a_cluster_of_its_own():
@@ -258,16 +269,21 @@ def test_a_fragments_trusted_strand_must_be_its_genes(tmp_path):
 
 class _Read:
     def __init__(self, start, end, strand='+'):
+        # named, as a read of no terminal exon is named in the discards file (read_usage)
+        self.name = f'read{start}_{end}'
         self.start, self.end, self.strand = start, end, strand
 
 
 def test_fragments_are_a_chain_per_gene_and_kind(tmp_path):
     reads = [_Read(520, 650), _Read(530, 640, '-'), _Read(50, 180), _Read(320, 380)]
-    chains = fragment_chains(reads, _fragment_exons(tmp_path), trust_strand=False)
+    usage = ReadUsage()
+    chains = fragment_chains(reads, _fragment_exons(tmp_path), False, usage)
     assert chains == [ReadChain(('A',), (), '+', [ReadEnds(50, 180)], 'first'),
                       ReadChain(('A',), (), '+', [ReadEnds(520, 650), ReadEnds(530, 640)], 'last')]
+    # the read of neither terminal exon is counted rather than left out in silence
+    assert [(row.reason, row.count) for row in usage.rows()] == [(NOT_A_TERMINAL_EXON_FRAGMENT, 1)]
     # with a trusted strand, the read on - isn't A's
-    chains = fragment_chains(reads, _fragment_exons(tmp_path), trust_strand=True)
+    chains = fragment_chains(reads, _fragment_exons(tmp_path), True, ReadUsage())
     assert [len(chain.ends) for chain in chains] == [1, 1]
 
 

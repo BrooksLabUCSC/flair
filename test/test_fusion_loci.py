@@ -3,13 +3,14 @@ flair fusion's preliminary fusions: reads grouped by the genes of their pieces, 
 groups whose loci are in the same places merged, so reads of one fusion given
 different genes aren't split into several fusions.
 """
-from flair.identify_prelim_fusions import breakpoints_consistent, consensus_gene, reads_by_genes, _use_transcript_pieces
+from flair.identify_prelim_fusions import (breakpoints_consistent, consensus_gene, reads_by_genes,
+                                           _use_transcript_pieces, PieceEnd, ReadPiece)
 
 
 def _piece(q5, q3, start, end, gene, strand='+', chrom='chr1'):
     "an id_chimeras piece: read and genome positions in the read's direction"
     pos5, pos3 = (start, end) if strand == '+' else (end, start)
-    return [(q5, pos5), (q3, pos3), gene, strand, chrom]
+    return ReadPiece(PieceEnd(q5, pos5), PieceEnd(q3, pos3), gene, strand, chrom)
 
 
 def _atp9a(end5, start3, end3, gene3):

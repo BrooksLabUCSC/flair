@@ -4,7 +4,8 @@ first-pass isoforms, and the grouping of isoforms of no annotated gene into nove
 genes by shared splicing.  Used by flair transcriptome, and by flair combine and flair
 fusion to name genes as transcriptome does."""
 import hashlib
-import logging
+from typing import NamedTuple
+from flair import read_usage
 from flair.isoform_data import Exon, Gene, covered_bases
 from flair.junction_correct import UNKNOWN_STRAND
 
@@ -77,7 +78,7 @@ def genes_sharing_splice_sites(sites, strand, annots):
                 gene_to_sites.setdefault(gene_id, set()).add(site)
     return gene_to_sites
 
-def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=()):
+def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=(), *, trust_strand=False):
     """Assign a spliced isoform to annotated genes by the junctions and individual
     splice sites it shares with them, with extra_sites, splice sites it has outside
     its junctions, as a fusion piece's at its fusion junctions.  A gene is dropped
@@ -91,14 +92,17 @@ def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=()):
     When some gene shares a junction, genes sharing only splice sites compete only
     within a group with such a gene; they don't make groups of their own, which
     would report a neighboring gene that shares a splice site as if the isoform
-    read through it."""
+    read through it.
+
+    A junction is a pair of genomic coordinates, so an annotated gene on the other
+    strand has it as well where the two genes share an intron.  With trust_strand
+    those genes are left out, the strand being the read's: the splice site search
+    already takes only genes on it."""
     gene_to_juncs = {}
     for j in juncs:
-        if j in annots.junc_to_gene:
-            for transcript_id, gene_id in annots.junc_to_gene[j]:
-                if gene_id not in gene_to_juncs:
-                    gene_to_juncs[gene_id] = set()
-                gene_to_juncs[gene_id].add(j)
+        for transcript_id, gene_id in annots.junc_to_gene.get(j, ()):
+            if (not trust_strand) or (annots.gene_to_strand[gene_id] == strand):
+                gene_to_juncs.setdefault(gene_id, set()).add(j)
     sites = {site for j in juncs for site in (j.start, j.end)} | set(extra_sites)
     if not sites:
         return ()
@@ -119,6 +123,22 @@ def get_genes_with_shared_juncs(juncs, strand, annots, extra_sites=()):
                         for group in groups))
 
 
+def _record_se_overlap(exon, annot_exon_info, gene_hits):
+    """the isoform's exon against one annotated single-exon transcript, kept when each
+    covers enough of the other and the isoform is better covered than by what the
+    gene already has"""
+    overlap = min(exon.end, annot_exon_info.end) - max(exon.start, annot_exon_info.start)
+    if overlap <= 0:
+        return
+    # base coverage of long-read isoform by the annotated isoform
+    frac_of_iso = float(overlap) / (exon.end - exon.start)
+    # base coverage of the annotated isoform by the long-read isoform
+    frac_of_annot = float(overlap) / (annot_exon_info.end - annot_exon_info.start)
+    if frac_of_iso > MIN_ISOFORM_OVERLAP_FRAC and frac_of_annot > MIN_ANNOT_OVERLAP_FRAC:
+        if annot_exon_info.name not in gene_hits or frac_of_iso > gene_hits[annot_exon_info.name][0]:
+            gene_hits[annot_exon_info.name] = [frac_of_iso, frac_of_annot]
+
+
 def get_single_exon_gene_overlaps(strand, iso_readrec, annots):
     """Genes whose single-exon transcripts overlap a single-exon isoform, as
     gene_id -> [fraction of the isoform covered, fraction of the annotation covered].
@@ -129,35 +149,35 @@ def get_single_exon_gene_overlaps(strand, iso_readrec, annots):
     gene_hits = {}
     exon = iso_readrec.exons[0]
     for annot_exon_info in annots.annot_se_index[strand].overlap(exon.start, exon.end):
-        overlap = min(exon.end, annot_exon_info.end) - max(exon.start, annot_exon_info.start)
-        if overlap > 0:
-            # base coverage of long-read isoform by the annotated isoform
-            frac_of_iso = float(overlap) / (exon.end - exon.start)
-            # base coverage of the annotated isoform by the long-read isoform
-            frac_of_annot = float(overlap) / (annot_exon_info.end - annot_exon_info.start)
-            if frac_of_iso > MIN_ISOFORM_OVERLAP_FRAC and frac_of_annot > MIN_ANNOT_OVERLAP_FRAC:
-                if annot_exon_info.name not in gene_hits or frac_of_iso > gene_hits[annot_exon_info.name][0]:
-                    gene_hits[annot_exon_info.name] = [frac_of_iso, frac_of_annot]
+        _record_se_overlap(exon, annot_exon_info, gene_hits)
     return gene_hits
+
+class GeneHit(NamedTuple):
+    """A gene whose annotated exons overlap an isoform's.  covered is first, as the
+    hits are ranked on it, most covered bases first."""
+    covered: int
+    gene_id: str
+    strand: str
+
 
 def get_spliced_exon_overlaps(strand, exons, annots):
     """Genes on the strand whose spliced transcripts' exons cover more than half of
-    the exons' length, as [bases covered, gene_id, strand].  The exons are disjoint
+    the exons' length, as GeneHits.  The exons are disjoint
     and in position order, and annots.spliced_exons contains each gene's exons already
     merged, so the covered bases are summed over the two sets of ranges."""
     exon_len = sum(exon.end - exon.start for exon in exons)
     gene_hits = []
     for annot_gene, annot_intervals in annots.spliced_exons[strand].items():
         # the two spans overlap at all; the sum below determines whether enough does
-        if (annot_intervals[0][0] < exons[-1].end) and (annot_intervals[-1][1] > exons[0].start):
+        if (annot_intervals[0].start < exons[-1].end) and (annot_intervals[-1].end > exons[0].start):
             covered = covered_bases(exons, annot_intervals)
             if covered > exon_len * 0.5:
-                gene_hits.append([covered, annot_gene, strand])
+                gene_hits.append(GeneHit(covered, annot_gene, strand))
     return gene_hits
 
 def get_unspliced_exon_overlaps(strand, exons, annots):
     """Genes on the strand whose single-exon (unspliced) annotated transcripts cover
-    more than half of the exons' length, as [bases covered, gene_id, strand].  Each
+    more than half of the exons' length, as GeneHits.  Each
     gene's ranges are merged when the annotation is loaded, rather than here, which
     rebuilt them for every isoform taking this path."""
     exon_len = sum(e.end - e.start for e in exons)
@@ -165,7 +185,7 @@ def get_unspliced_exon_overlaps(strand, exons, annots):
     for gene_id, intervals in annots.unspliced_exons[strand].items():
         covered = covered_bases(exons, intervals)
         if covered > exon_len * 0.5:
-            gene_hits.append([covered, gene_id, strand])
+            gene_hits.append(GeneHit(covered, gene_id, strand))
     return gene_hits
 
 def fixed_end_exons(juncs):
@@ -187,18 +207,19 @@ def _get_transcript_gene_from_annot(iso_readrec, annots):
         return None, None
 
 
-def _find_gene_id_by_splicing(iso_readrec, annots):
+def _find_gene_id_by_splicing(iso_readrec, annots, *, trust_strand=False):
     """Genes sharing junctions or splice sites with a spliced isoform, or, for a
     single-exon isoform, the best overlapping single-exon gene, as a tuple of gene
     ids, or None"""
     if iso_readrec.juncs != ():
-        gene_hits = get_genes_with_shared_juncs(iso_readrec.juncs, iso_readrec.strand, annots)
+        gene_hits = get_genes_with_shared_juncs(iso_readrec.juncs, iso_readrec.strand, annots,
+                                                trust_strand=trust_strand)
         if gene_hits:
             return gene_hits
     else:
         gene_hits = get_single_exon_gene_overlaps(iso_readrec.strand, iso_readrec, annots)
         if gene_hits:
-            return (sorted(gene_hits.items(), key=lambda x: x[1], reverse=True)[0][0], )
+            return (max(gene_hits, key=gene_hits.get), )
     return None
 
 
@@ -222,16 +243,16 @@ def _find_gene_id_by_exon_overlap(iso_readrec, annots):
                      or get_unspliced_exon_overlaps(iso_readrec.strand, iso_readrec.exons, annots))
     if gene_hits:
         gene_hits.sort(reverse=True)
-        return (gene_hits[0][1], )
+        return (gene_hits[0].gene_id, )
     else:
         return None
 
 
-def _find_gene_id_by_overlap(iso_readrec, annots):
+def _find_gene_id_by_overlap(iso_readrec, annots, *, trust_strand=False):
     """Find gene_id for an isoform without a matching junction chain, using junction or exon overlap."""
-    # this all requires that we already trust the strand of the transcript
+    # this all requires that the strand of the transcript is already correct
     # returns tuple of matching genes, will go into ref_gene_id field
-    return (_find_gene_id_by_splicing(iso_readrec, annots)
+    return (_find_gene_id_by_splicing(iso_readrec, annots, trust_strand=trust_strand)
             or _find_gene_id_by_exon_overlap(iso_readrec, annots))
 
 
@@ -263,10 +284,13 @@ def get_gene_name_unknown_strand(isoform, annots):
     return None, None, None
 
 
-def get_gene_name_firstpass(isoform, annots):
+def get_gene_name_firstpass(isoform, annots, *, trust_strand=False):
+    """the annotated genes of an isoform whose strand is resolved, and the annotated
+    transcript its junction chain matches.  With trust_strand only genes on the
+    isoform's strand are returned, so the isoform keeps the strand of its reads"""
     transcript_id, gene_id = _get_transcript_gene_from_annot(isoform, annots)
     if transcript_id is None:
-        gene_id = _find_gene_id_by_overlap(isoform, annots)
+        gene_id = _find_gene_id_by_overlap(isoform, annots, trust_strand=trust_strand)
     return gene_id, transcript_id
 
 def add_gene_isoform(genes, gene_id, isoform, strand, is_novel):
@@ -282,7 +306,7 @@ def add_gene_isoform(genes, gene_id, isoform, strand, is_novel):
     genes[hashed_id].add_isoform(isoform)
 
 
-def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups):
+def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups, usage, *, trust_strand=False):
     """Assign gene names to firstpass isoforms, building Gene objects.
 
     Returns (genes, novel_gene_isos_to_group) where:
@@ -300,17 +324,21 @@ def build_genes(firstpass, annots, region_chrom, sjc_with_overlap_groups):
             if gene_id is not None:
                 isoform.strand = strand
         else:
-            gene_id, isoform_id = get_gene_name_firstpass(isoform, annots)
+            gene_id, isoform_id = get_gene_name_firstpass(isoform, annots, trust_strand=trust_strand)
         # still unknown: gene identification found no gene on one strand for it
         if isoform.strand == UNKNOWN_STRAND:
-            logging.debug(f"isoform dropped: strand unknown and not resolved by gene identification: {iso_key}")
+            usage.discard_reads(read_usage.GROUPING, read_usage.STRAND_UNRESOLVED,
+                                (read.name for read in isoform.reads),
+                                detail=read_usage.isoform_label(isoform))
             firstpass.remove(iso_key)
         else:
             isoform.ref_transcript_id = isoform_id
             if gene_id is not None:
                 # removing this strand correction breaks the unusual junction (due to underlying variant?) test
                 # currently just using first gene in list, ideally would use the most 5' annotated gene for this
-                # strand correction, if we want to do strand correction at all
+                # strand correction, if we want to do strand correction at all.  With
+                # trust_strand the genes are on the isoform's strand already, so this
+                # keeps the strand of its reads, as --trust_strand and --directRNA state
                 isoform.strand = annots.gene_to_strand[gene_id[0]]
                 add_gene_isoform(genes, gene_id, isoform, annots.gene_to_strand[gene_id[0]], is_novel=False)
             else:
@@ -400,6 +428,14 @@ def group_by_splicing(novel, firstpass, merge_overlapping=True):
     unattached = _attach_single_exon_isos(single, groups, firstpass)
     return groups + _group_by_read_span(unattached, firstpass)
 
+def _isoform_span(isoform):
+    """the isoform's span.  Reading its exons gives it the ends it has at this point,
+    the median of its reads', the end variants not being built yet: isoform.start is
+    None until then"""
+    exons = isoform.exons
+    return exons[0].start, exons[-1].end
+
+
 def novel_genes(novel, firstpass, chrom, strand):
     """The novel genes of isoforms of one strand with no annotated gene, keys of
     firstpass, grouped by group_by_splicing: (gene id, isoform keys) pairs.
@@ -408,8 +444,9 @@ def novel_genes(novel, firstpass, chrom, strand):
     used_ids = set()
     named = []
     for group in group_by_splicing(novel, firstpass):
-        group_start = min(firstpass[k].start for k in group)
-        group_end = max(firstpass[k].end for k in group)
+        spans = [_isoform_span(firstpass[k]) for k in group]
+        group_start = min(start for start, _ in spans)
+        group_end = max(end for _, end in spans)
         gene_id = f'{chrom}:{group_start}-{group_end}:{strand}'
         # groups can now share a span; a shared name would merge them
         suffix = 1

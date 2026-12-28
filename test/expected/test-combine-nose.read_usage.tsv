@@ -1,0 +1,7 @@
+sample	region	stage	reason	unit	count	gene
+		combining	entered	isoform	33	
+		combining	entered	read	1638	
+		combining	single_exon_not_kept	isoform	9	
+		combining	single_exon_not_kept	read	41	
+		combining	left	isoform	24	
+		combining	left	read	1597	

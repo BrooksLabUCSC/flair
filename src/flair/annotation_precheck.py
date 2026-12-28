@@ -20,6 +20,8 @@ transcript alignment would find.
 from bisect import bisect_left
 import pysam
 from flair.count_sam_transcripts import SPLICE_SITE_FLANK
+from typing import NamedTuple
+from flair.isoform_data import Junc
 from flair.read_processing import fetch_reads
 
 # mismatches allowed in the window on each side of a splice site
@@ -37,13 +39,13 @@ class AnnotJunctionIndex:
         self._tx_juncs = {}
         self._junc_index = {}
         for key, exons in annots.transcript_to_exons.items():
-            juncs = tuple((exons[i].end, exons[i + 1].start) for i in range(len(exons) - 1))
+            juncs = tuple(Junc(exons[i].end, exons[i + 1].start) for i in range(len(exons) - 1))
             self._tx_juncs[key] = juncs
             for i, junc in enumerate(juncs):
                 self._junc_index.setdefault(junc, []).append((key, i))
         # intron starts and ends, which a read's right and left ends may be near
-        self._intron_starts = sorted({j[0] for j in self._junc_index})
-        self._intron_ends = sorted({j[1] for j in self._junc_index})
+        self._intron_starts = sorted({j.start for j in self._junc_index})
+        self._intron_ends = sorted({j.end for j in self._junc_index})
 
     def is_annotated_chain(self, juncs):
         "are juncs a contiguous run of one annotated transcript's junctions"
@@ -63,6 +65,14 @@ class AnnotJunctionIndex:
         return self._near(self._intron_ends, start, dist) or self._near(self._intron_starts, end, dist)
 
 
+class AlignBlock(NamedTuple):
+    "one CIGAR operation, placed on the reference and on the query"
+    op: int
+    ref_start: int
+    ref_end: int
+    query_start: int
+
+
 def _alignment_blocks(read):
     """CIGAR operations as (op, reference start, reference end, query start), with
     an insertion at the reference position it precedes"""
@@ -70,14 +80,14 @@ def _alignment_blocks(read):
     rpos, qpos = read.reference_start, 0
     for op, length in read.cigartuples:
         if op in _REF_AND_QUERY:
-            blocks.append((op, rpos, rpos + length, qpos))
+            blocks.append(AlignBlock(op, rpos, rpos + length, qpos))
             rpos += length
             qpos += length
         elif op in (pysam.CDEL, pysam.CREF_SKIP):
-            blocks.append((op, rpos, rpos + length, qpos))
+            blocks.append(AlignBlock(op, rpos, rpos + length, qpos))
             rpos += length
         elif op == pysam.CINS:
-            blocks.append((op, rpos, rpos, qpos))
+            blocks.append(AlignBlock(op, rpos, rpos, qpos))
             qpos += length
         elif op == pysam.CSOFT_CLIP:
             qpos += length
@@ -86,7 +96,8 @@ def _alignment_blocks(read):
 
 def read_introns(read):
     "the read's introns, from the reference skips in its CIGAR"
-    return tuple((b[1], b[2]) for b in _alignment_blocks(read) if b[0] == pysam.CREF_SKIP)
+    return tuple(Junc(b.ref_start, b.ref_end) for b in _alignment_blocks(read)
+                 if b.op == pysam.CREF_SKIP)
 
 
 def splice_sites_cleanly_aligned(read, introns, genome,
@@ -107,23 +118,36 @@ def splice_sites_cleanly_aligned(read, introns, genome,
     return True
 
 
+def _block_window_alignment(block, read, genome, seq, lo, hi):
+    """one alignment block's bases in [lo, hi) and the mismatches among them, none of
+    either where the block is outside the window, or None where an insertion or a
+    deletion falls in it"""
+    op, bstart, bend, bquery = block
+    if op == pysam.CINS:
+        return None if lo <= bstart <= hi else (0, 0)
+    if op == pysam.CREF_SKIP:
+        return 0, 0
+    ov_lo, ov_hi = max(bstart, lo), min(bend, hi)
+    if ov_lo >= ov_hi:
+        return 0, 0
+    if op == pysam.CDEL:
+        return None
+    ref = genome.fetch(read.reference_name, ov_lo, ov_hi).upper()
+    qoff = bquery + ov_lo - bstart
+    return ov_hi - ov_lo, sum(1 for k in range(ov_hi - ov_lo) if seq[qoff + k].upper() != ref[k])
+
+
 def _window_alignment(blocks, read, genome, seq, lo, hi):
     """the bases of the read aligned across [lo, hi) and the mismatches among them, or
     None where an insertion or a deletion falls in the window"""
     covered = mismatches = 0
-    for op, bstart, bend, bquery in blocks:
-        if op == pysam.CINS:
-            if lo <= bstart <= hi:
-                return None
-        elif op != pysam.CREF_SKIP:
-            ov_lo, ov_hi = max(bstart, lo), min(bend, hi)
-            if ov_lo < ov_hi:
-                if op == pysam.CDEL:
-                    return None
-                ref = genome.fetch(read.reference_name, ov_lo, ov_hi).upper()
-                qoff = bquery + ov_lo - bstart
-                mismatches += sum(1 for k in range(ov_hi - ov_lo) if seq[qoff + k].upper() != ref[k])
-                covered += ov_hi - ov_lo
+    for block in blocks:
+        counts = _block_window_alignment(block, read, genome, seq, lo, hi)
+        if counts is None:
+            return None
+        block_covered, block_mismatches = counts
+        covered += block_covered
+        mismatches += block_mismatches
     return covered, mismatches
 
 

@@ -57,7 +57,10 @@ Options to consider:
     fusion does not report: to find those, align with a smaller ``-G`` and lower flair
     fusion's ``--min_dist_between_breakpoints`` to match.
 ``--MD``
-    Adds the MD tags that ``identify_vars.py`` needs to find the reads' mismatches.
+    Optional.  The tag records the reference base at each mismatch, so a variant
+    caller or samtools can work from the BAM without the genome FASTA.  FLAIR does
+    not read it here: the transcriptome alignments that need it are FLAIR's own, made
+    with its own ``--MD``.
 ``--secondary=no``
     Leaves out secondary alignments.  FLAIR uses each read's primary alignment, and
     ``flair fusion`` its supplementary ones.
@@ -119,7 +122,10 @@ basecaller names each read with a UUID, and a PacBio HiFi read is named
 reads are merged in twice, or when a step between the instrument and FLAIR renames or
 renumbers reads.
 
-FLAIR stops with an error naming a repeated id rather than counting two reads as one.
+``flair quantify --generate_map`` stops with an error naming the repeated ids: every
+read of a sample passes through its read map, so that check covers the whole sample.
+Elsewhere a repeat is detected only where both reads fall in one partition or batch,
+so label the reads rather than relying on the check.
 Labelling the reads of a BAM leaves its sort order alone, so only the index is
 remade::
 
@@ -276,11 +282,12 @@ sample.fusions.prelim.bed
     The preliminary fusions' loci, with their reads and distances to a TSS
 sample.genome_aligned.chim.bam, sample.transcriptome_aligned.chim.bam
     The chimeric reads of the genome alignment and of the alignment to annotated
-    transcripts, reused by a later run with the same output name when its reads,
-    genome, annotation and options are those the files were made from, which is
-    recorded in a .provenance.json beside each of them.  A run that was given other
-    reads or other options makes them again, and reports which it reuses and which
-    it makes again
+    transcripts, reused by a later run with the same output name when the inputs it
+    was given are those the file was made from, which is recorded in a
+    .provenance.json beside it: ``-b`` and ``--min_fragment_size`` for the
+    genome-aligned one, and those with ``-g`` and ``-f`` for the transcriptome
+    one.  A run given anything else makes the file again, and reports which it
+    reuses and which it makes again
 
 The intermediate files, the synthetic fusion genome (sample.synthetic_fusion_genome.fa),
 its annotation, the reads aligned to it (sample.synthetic_aligned.bam) and the flair
@@ -355,7 +362,8 @@ on every sample against the combined transcriptome.
  - ``<output>.combined.isoforms.counts.tsv``, each sample's reads for each combined
    isoform, as that sample's transcriptome counted them
  - ``<output>.combined.isoforms.map.tsv`` and ``<output>.combined.genes.map.tsv``,
-   each combined id against the sample ids it came from, ``sample:id``
+   each combined id against the sample ids it came from, ``samples:id`` with the
+   samples comma separated
  - ``<output>.combined.aaseq.tsv``, the proteins, numbered anew; written with ``-f``
 
 Options
@@ -379,26 +387,28 @@ samples, and of the isoforms of a gene, can be compared.
 
 **Samples**
 
-``--manifest`` is a tab-separated file of a line per sample, of four fields: its id, its
+``--manifest`` is a TSV with a header, a row per sample, of four columns: its id, its
 condition, its batch, and its reads aligned to the genome as a sorted, indexed BAM::
 
+   sample_id	condition	batch	bam
    sample1	condition1	batch1	mydata/sample1.bam
    sample2	condition1	batch1	mydata/sample2.bam
    sample3	condition2	batch1	mydata/sample3.bam
    sample4	condition2	batch1	mydata/sample4.bam
 
-Lines starting with ``#`` and blank lines are skipped.  A line of other than four
-fields, fields separated by spaces, a sample id given twice, a missing or unindexed
-BAM, and a BAM with none of the isoforms' chromosomes (as ``chr1`` against ``1``) are
-errors.  A relative path in a manifest is read relative to the directory flair runs
+The header may begin with ``#``; after it, lines starting with ``#`` and blank lines
+are skipped, which is how a sample is commented out.  A header naming other columns,
+a row of other than four fields, fields separated by spaces, a sample id given twice,
+a missing or unindexed BAM, and a BAM with none of the isoforms' chromosomes (as
+``chr1`` against ``1``) are errors.  A relative path in a manifest is read relative to the directory flair runs
 in, not the manifest's directory, so absolute paths are safest.
 
 **Isoforms**
 
 ``--isoform_bed`` is a FLAIR isoform BED, the 25 columns ``flair transcriptome``,
 ``flair combine`` and ``flair fusion`` write: an isoform's gene id is its 13th column.
-A gene's isoforms must be on one chromosome and strand, and an isoform's name used
-once on a chromosome.  A set from an older ``flair combine`` can have a gene on both
+A gene's isoforms must be on one chromosome and strand, and each isoform's name must
+be unique in the set.  A set from an older ``flair combine`` can have a gene on both
 strands: combine its samples again.  The pieces of a fusion isoform, sharing its name,
 are counted as the fusion.
 
@@ -465,8 +475,11 @@ named ``sample_condition_batch``, is still read by taking the fields back out of
 column name.
 
 The sample info file is found beside the counts matrix, by the matrix's name, so the
-two are moved, renamed and copied together.  A matrix of this FLAIR without its sample
-info file is an error naming the file that is missing.
+two are moved, renamed and copied together.  A matrix without one is read as a matrix
+written before FLAIR 3.1, taking the condition and the batch from each column name,
+and the error naming the missing file is reported only when some column name has no
+underscore.  A sample id containing an underscore is split there, so keep the sample
+info with the matrix.
 
 ``<output>.isoforms.cpm.tsv`` has the counts as counts per million: each count over the
 sample's counted reads, times a million, so each column sums to a million.  A sample
@@ -542,8 +555,9 @@ and then a line per sample column, in the order of the columns:
 
 Without it, the sample columns must be named ``sample_condition_batch``.
 
-With more than two conditions in the matrix, name the two to compare, or split the
-matrix beforehand.
+The matrix must name exactly two conditions: ``--condition_a`` and ``--condition_b``
+select which of them is the reference, not which pair of several to compare.  With
+more than two, cut the matrix and its sample info down to the two to compare.
 
 **Outputs**
 
@@ -576,8 +590,8 @@ the matrix was built from:
    likelihood ratio, and ``adj_pvalue``.
  - ``isoforms_sig_exp_change_norm_by_gene.tsv``: ``gene_id``, ``isoform_id``,
    ``delta_usage``, the change in the isoform's share of its gene, B minus A,
-   between -1 and 1, and ``adj_pval``, Holm-Sidak adjusted; only rows below 0.05
-   are written.
+   between -1 and 1, and ``adj_pval``, Holm-Sidak adjusted and written to six
+   significant digits; only rows below 0.05 are written.
 
 
 Options
@@ -604,8 +618,8 @@ Gene A averages 1 read in group s and 2 in group v, and its counts range from 0 
 4.  Gene B varies by as much, from 99 to 104, and is not called differentially
 expressed, because that variation is small beside its counts.
 
-FLAIR does not drop low count genes as long as they are expressed in every sample of
-one group, so a gene of a few reads can be reported as significant.
+FLAIR keeps a gene whose reads, summed over the samples of one group, reach
+``--min_expression``, so a gene of a few reads can be reported as significant.
 
 The results tables are filtered to rows below p 0.05 and ordered by p-value.  The
 tables before filtering are in the run's own directory, which
@@ -658,6 +672,13 @@ removed at the end unless ``--keep_intermediate`` is given.
 
 All four are written whichever events were called: an event type that called nothing, or
 whose events DRIMSeq found nothing significant in, leaves a file of only its header.
+
+Each row is one side of one event: ``feature_id``, ``gene_id``, the event the two
+sides belong to, a column per sample of the two conditions, named as the counts
+matrix names them, then ``lr``, DRIMSeq's likelihood ratio, and ``adj_pvalue``.  The
+adjustment is Benjamini-Hochberg over the events of all four types together, which
+are the events the run tested, rather than within each type; only rows at or below
+0.05 are written.
 
 Options
 -------
@@ -735,9 +756,10 @@ optionally short-read junctions, as ``flair transcriptome`` corrects them, and a
 genes as ``flair transcriptome`` assigns them: to annotated genes, a read through two genes
 to both, and reads of no annotated gene, over all samples, to novel genes named for
 their locus.  Unspliced reads count only as fragments, for starts and ends: one
-whose 5' end lies in an annotated last exon, or within 100 bases before it, is a 3'
-fragment, whose end counts as one of the gene's transcript ends, and one whose 3' end
-lies in an annotated first exon is a 5' fragment, whose start counts as a start.  A
+whose 5' end lies in an annotated last exon, or within 100 bases past its splice
+site, is a 3' fragment, whose end counts as one of the gene's transcript ends, and
+one whose 3' end lies in an annotated first exon, or within the same 100 bases of its
+splice site, is a 5' fragment, whose start counts as a start.  A
 read overlapping several genes' exons is the fragment of the one whose exons share the
 most bases with it, if it's at that gene's first or last exon; a tie leaves it out.
 Without ``--trust_strand``, the genes of both strands count, as an unspliced read's
@@ -788,7 +810,7 @@ exon and end with the gene it ends in.
 An event is named ``TYPE|CHROM:START-END(STRAND)|GENE``, its locus being its skipped
 exon for es, and otherwise the outer bounds of its introns, in BED coordinates written
 5' to 3' as ``flair diffsplice`` writes them, so on the minus strand the first number
-is the larger, and its gene, as the ``gene`` column, the genes
+is the larger, and its gene, as the ``gene_id`` column, the genes
 comma-separated if tied, so the events of two genes of one locus, as the ends of a gene
 and a readthrough of it, are distinguished.  Each row is one alternative of its event, named by
 what sets it apart from the event's other rows: ``inc`` and ``exc`` for es and
@@ -833,26 +855,29 @@ Clusters are grouped into partitions of about 1000 reads and annotated transcrip
 run in parallel, one task each.  ``--partition_items`` sets the count, and 0 gives a
 partition per chromosome.  It sets how much work a task is and changes no result.
 
-The manifest is a tab-separated file of a sample name and the path to its sorted and
-indexed BAM file, a line per sample::
+The manifest is a TSV with a header, a row per sample: the sample's id and the path
+to its sorted and indexed BAM file::
 
+   sample_id	bam
    sample1	sample1.genome_aligned.bam
    sample2	sample2.genome_aligned.bam
 
-It may instead be a ``flair quantify`` manifest, the same four fields: the sample id,
+It may instead be a ``flair quantify`` manifest, the same four columns: the sample id,
 its condition, its batch and the BAM file.  The conditions are written beside the
 counts table as ``OUTPUT.spliceevents.sample_info.tsv``, which is what ``flair
 diffexp`` reads to compare the events of two conditions::
 
+   sample_id	condition	batch	bam
    sample1	ctl	batch1	sample1.genome_aligned.bam
    sample2	test	batch1	sample2.genome_aligned.bam
 
-Every line has the same number of fields; a manifest of both forms is an error.
+The header states which of the two forms a manifest is in, and every row has the
+columns it names.
 
 **Outputs**
 
  - ``OUTPUT.spliceevents.counts.tsv``, the reads of each event row in each sample,
-   with the row's ``event``, ``alternative``, ``event_type``, ``gene`` and
+   with the row's ``event``, ``alternative``, ``event_type``, ``gene_id`` and
    ``gene_name``, the annotation's name of the gene, empty if it has none,
    ``additional_genes`` and ``additional_gene_names``, the other annotated genes
    sharing an intron or splice site with a splicing event, best scoring first, to
@@ -877,8 +902,9 @@ directory of the run's own in ``--temp_dir``, by default ``$TMPDIR`` or the syst
 temporary directory, which is best on a local disk, and removed when the run ends,
 even on failure.  With ``--keep_intermediate`` they are kept in
 ``OUTPUT.intermediate`` instead, where a rerun with ``--keep_intermediate`` reads the
-corrected reads it finds rather than correcting those samples again; the two options
-are not given together.
+corrected reads it finds rather than correcting those samples again.  Given both, the
+run reports that ``--temp_dir`` is not used and keeps the files in
+``OUTPUT.intermediate``.
 
 A sample's corrected reads are reused only where the sample's BAM, the genome, the
 annotations, the junction files and the correction options are those they were
@@ -939,8 +965,8 @@ phase variants itself.
 
 **One sample**
 
-Each isoform's reads are split by haplotype, H1, H2 or untagged, and H1 and H2 each
-get a sequence with their germline variants::
+Each isoform's reads are split by haplotype, H1, H2 or untagged, and each group with
+reads gets a sequence with its germline variants::
 
   ``flair isoalleles`` --isoform_bed ISOFORMS.bed -g GENOME.fa \
       --bam SAMPLE.haplotagged.bam --read_map QUANT.isoforms.SAMPLE.read.map.tsv \
@@ -983,9 +1009,15 @@ somatic only if it is none of the normal's germline calls.
 **How reads are grouped**
 
 - A read's haplotype is its HP tag, H1 or H2, or ``untagged`` when the phasing
-  could not place it.
+  could not place it. A phasing that numbers more haplotypes, H0 or H3, gives those
+  groups too.
+- A read's PS tag names the phase block its HP tag numbers the haplotypes of. Where
+  an isoform's phased hets are all in one block, a read tagged in another is untagged
+  on that isoform, since its H1 is a different haplotype, and the reads moved are
+  reported in ``warnings.tsv``.
 - Germline variants: homozygous ones are in every sequence, and phased hets on their
-  haplotype. An unphased het is put on the haplotype with at least
+  haplotype. The untagged group's sequence, and that of a haplotype beyond H1 and H2,
+  has the homozygous variants alone, no phased het being on it. An unphased het is put on the haplotype with at least
   ``--carrier_min`` (0.9) of the isoform's tagged reads that have it, of at least
   ``--min_tagged`` (10); otherwise the reference base is kept, with a warning.
 - Somatic sets, in a pair: the somatic variants a read has make its set, numbered
@@ -1003,10 +1035,18 @@ somatic only if it is none of the normal's germline calls.
   somatic site has its terminal ones define the sets.
 - Each sequence's CDS starts at the isoform's annotated start codon and runs to the
   first stop in the variant sequence, so nonsense, frameshift and stop-lost variants
-  move its end. Its productivity follows ``flair transcriptome``'s rules. Its protein
-  keeps the isoform's own id if unchanged, and otherwise is named FLPV and a hash of
-  its sequence, the same in every run.
-- Only isoforms with reads get sequences. Fusion isoforms are left out.
+  move its end. Its productivity follows ``flair transcriptome``'s rules.
+- Each protein is named ``FLPV`` and 16 hexadecimal digits of its sequence's SHA-1,
+  so one sequence has one id whatever gene, allele group, sample or run produced it,
+  which is how every FLAIR output names proteins (:ref:`ids-label`). The ids of the
+  isoform set given to ``--isoform_bed`` are not reused, so an allele's protein has a
+  new id even where it is the isoform's reference protein. ``protein_change`` in
+  ``<output>.isoalleles.sequences.tsv`` is ``none`` for that case, and
+  ``<output>.isoalleles.aaseq.tsv`` gives the sequence of every id written, to join
+  against the isoform set's own ``aaseq.tsv``.
+- Only isoforms with reads get sequences, and only the groups with reads, so an
+  isoform whose reads are all untagged has one ``untagged`` sequence and no H1 or H2.
+  Fusion isoforms are left out.
 
 **Outputs**
 

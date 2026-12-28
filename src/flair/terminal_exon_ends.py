@@ -108,10 +108,11 @@ class TerminalExonEnds:
 
     def furthest_ends(self, gene_id, strand, exon_bounds):
         """return the unpadded (start, end) for a spliced transcript in the gene, given
-        its exons as (start, end) pairs in genomic order"""
-        return self.fetch(gene_id, strand).furthest_ends(exon_bounds[0][1], exon_bounds[-1][0])
+        its exons as PosRanges in genomic order"""
+        return self.fetch(gene_id, strand).furthest_ends(exon_bounds[0].end, exon_bounds[-1].start)
 
     def normalized_ends(self, gene_id, strand, exon_bounds, chrom_len):
         """return the padded, clamped (start, end) for a spliced transcript in the gene,
-        given its exons as (start, end) pairs in genomic order"""
-        return self.fetch(gene_id, strand).normalized_ends(exon_bounds[0][1], exon_bounds[-1][0], chrom_len)
+        given its exons as PosRanges in genomic order"""
+        return self.fetch(gene_id, strand).normalized_ends(exon_bounds[0].end, exon_bounds[-1].start,
+                                                           chrom_len)

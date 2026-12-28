@@ -3,6 +3,8 @@ from types import SimpleNamespace
 import pysam
 from flair.isoform_data import Exon
 from flair.read_correction import _correct_and_group_read
+from flair.read_usage import (ReadUsage, CORRECTION, JUNCTION_CORRECTION_FAILED,
+                              SINGLE_EXON_NOT_KEPT)
 
 # _correct_and_group_read, for a read whose annotation match lacks one of its introns
 
@@ -38,7 +40,8 @@ def _correct(read, corrector, annots=ANNOTS):
     # matched to the transcript from its first junction to its first, 100 bases before it and 400 past
     _correct_and_group_read(read, read_to_annot_transcript={'r': (tid, 0, 100, 0, 400)}, annots=annots,
                             junction_corrector=corrector, sj_to_ends=sj_to_ends, genome=None,
-                            keep_single_exon=True, trust_strand=False, check_motifs=False)
+                            keep_single_exon=True, trust_strand=False, check_motifs=False,
+                            usage=ReadUsage())
     ((chrom, juncs), isoform), = sj_to_ends.items()
     read_rec = isoform.reads[0]
     return tuple((j.start, j.end) for j in juncs), (read_rec.start, read_rec.end)
@@ -96,7 +99,8 @@ def _flags(read, annotated, all_flags=False):
     sj_to_ends = {}
     _correct_and_group_read(read, read_to_annot_transcript={'r': ('TX', 0, 100, 0, 400)} if annotated else {},
                             annots=ANNOTS, junction_corrector=_Corrector(supported=True), sj_to_ends=sj_to_ends,
-                            genome=GENOME, keep_single_exon=True, trust_strand=False, check_motifs=False)
+                            genome=GENOME, keep_single_exon=True, trust_strand=False, check_motifs=False,
+                            usage=ReadUsage())
     read_rec = next(iter(sj_to_ends.values())).reads[0]
     if all_flags:
         return (read_rec.junctions_from_annotation, read_rec.junctions_moved, read_rec.terminal_junctions_moved,
@@ -125,3 +129,38 @@ def test_terminal_junctions_moved():
     assert _flags(_genome_read('100M200N400M'), annotated=True, all_flags=True) == (True, False, False, True)
     # the annotation gives an unspliced read a junction: its ends' junctions moved
     assert _flags(_genome_read('700M'), annotated=True, all_flags=True) == (True, True, True, None)
+
+
+# what a read that joins no group is counted as, BrooksLabUCSC/flair#739
+
+def _grouped_with_usage(read, *, supported=True, keep_single_exon=True):
+    "whether _correct_and_group_read grouped the read, and what it counted"
+    usage, sj_to_ends = ReadUsage(), {}
+    grouped = _correct_and_group_read(read, read_to_annot_transcript={}, annots=ANNOTS,
+                                      junction_corrector=_Corrector(supported=supported),
+                                      sj_to_ends=sj_to_ends, genome=None,
+                                      keep_single_exon=keep_single_exon, trust_strand=False,
+                                      check_motifs=False, usage=usage)
+    return grouped, sj_to_ends, [(row.stage, row.reason, row.count) for row in usage.rows()]
+
+
+def test_a_corrected_read_is_grouped_and_counted_as_nothing():
+    grouped, sj_to_ends, counted = _grouped_with_usage(_read('100M200N100M'))
+    assert (grouped, len(sj_to_ends), counted) == (True, 1, [])
+
+
+def test_a_read_whose_junction_correction_fails_is_counted():
+    grouped, sj_to_ends, counted = _grouped_with_usage(_read('100M200N100M'), supported=False)
+    assert (grouped, sj_to_ends) == (False, {})
+    assert counted == [(CORRECTION, JUNCTION_CORRECTION_FAILED, 1)]
+
+
+def test_a_single_exon_read_that_is_not_kept_is_counted():
+    grouped, sj_to_ends, counted = _grouped_with_usage(_read('300M'), keep_single_exon=False)
+    assert (grouped, sj_to_ends) == (False, {})
+    assert counted == [(CORRECTION, SINGLE_EXON_NOT_KEPT, 1)]
+
+
+def test_a_single_exon_read_that_is_kept_is_grouped():
+    grouped, sj_to_ends, counted = _grouped_with_usage(_read('300M'))
+    assert (grouped, len(sj_to_ends), counted) == (True, 1, [])

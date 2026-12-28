@@ -1,0 +1,13 @@
+# Reads for bin/bam-lower-quality, a read name and the mapping quality to give its
+# alignments.  minimap2 gives every read of the simulated data a quality of 60, so
+# a run filtering on --quality drops all of them or none; these eight, which span
+# KRAS's skipped exon chr12:25215436-25215560, are lowered to 10 so that a
+# threshold between the two values drops them alone.
+m54284U_201028_155127/101124422/ccs	10
+m54284U_201028_155127/103680429/ccs	10
+m54284U_201028_155127/105316879/ccs	10
+m54284U_201028_155127/106826020/ccs	10
+m54284U_201028_155127/109643610/ccs	10
+m54284U_201028_155127/113904089/ccs	10
+m54284U_201028_155127/122751676/ccs	10
+m54284U_201028_155127/130025013/ccs	10

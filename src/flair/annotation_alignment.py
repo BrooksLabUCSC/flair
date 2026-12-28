@@ -5,7 +5,7 @@ extended to its transcripts' furthest ends, and the alignment of reads to it, wh
 passing matches correct the reads' junctions and ends.
 """
 import logging
-from flair import thread_share
+from flair import PosRange, thread_share
 from flair.annotation_precheck import reads_skipping_annotation_alignment
 from flair.count_sam_transcripts import run_count_sam_transcripts, MINIMAP2_SECONDARY_ALIGNMENTS
 from flair.isoform_data import Exon, get_bed_exons_from_exons, get_sequence_for_exons
@@ -17,7 +17,8 @@ from flair.terminal_exon_ends import TerminalExonEnds
 # terminal exon normalization
 ####
 def _exon_bounds(exons):
-    return [(e.start, e.end) for e in exons]
+    "the exons as PosRanges, which is what terminal_exon_ends takes"
+    return [PosRange(e.start, e.end) for e in exons]
 
 def max_terminal_exons_ends_from_annots(annots):
     max_terminal_exons_ends = TerminalExonEnds()
@@ -74,14 +75,19 @@ def generate_transcriptome_reference(temp_prefix, annots, chrom, genome):
 
 def _write_reads_subset(in_fasta, out_fasta, skip):
     "write the reads of a FASTA not named in skip; returns the number written"
-    nwritten, keep = 0, False
     with open(in_fasta) as in_fh, open(out_fasta, 'w') as out_fh:
-        for line in in_fh:
-            if line.startswith('>'):
-                keep = line[1:].split()[0] not in skip
-                nwritten += keep
-            if keep:
-                out_fh.write(line)
+        return _write_fasta_lines_kept(in_fh, out_fh, skip)
+
+
+def _write_fasta_lines_kept(in_fh, out_fh, skip):
+    "the lines of each read not named in skip; returns how many reads were written"
+    nwritten, keep = 0, False
+    for line in in_fh:
+        if line.startswith('>'):
+            keep = line[1:].split()[0] not in skip
+            nwritten += keep
+        if keep:
+            out_fh.write(line)
     return nwritten
 
 def identify_good_match_to_annot(temp_prefix, region, annots, genome, bam_file, *, no_align_to_annot, directRNA,
@@ -128,6 +134,7 @@ def identify_good_match_to_annot(temp_prefix, region, annots, genome, bam_file, 
 
 def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_name, map_file, is_annot, clipping_file,
                                   *, unique_bound=None, directRNA, trust_strand, fusion_breakpoints,
+                                  read_usage_tsv=None, read_discards_tsv=None,
                                   secondary_alignments=MINIMAP2_SECONDARY_ALIGNMENTS):
     """Align reads to transcripts with minimap2 and assign each to its best
     transcript with count_sam_transcripts: to the annotated transcripts (is_annot),
@@ -135,7 +142,9 @@ def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_
     secondary_alignments other alignments of each read, which must reach the
     transcript it fits among many alike, as a truncated read among the isoforms
     containing its own.  unique_bound, the file of unique sequence boundaries, is
-    used only with stringent, so the annotation pass passes none."""
+    used only with stringent, so the annotation pass passes none.  read_usage_tsv and
+    read_discards_tsv name the files count_sam_transcripts records why a read was
+    counted for no transcript in, for the caller to merge (read_usage)."""
     # minimap (results are piped into count_sam_transcripts.py)
     # '--split-prefix', 'minimap2transcriptomeindex', doesn't work with MD tag
     if isinstance(input_reads, str):
@@ -171,6 +180,8 @@ def transcriptome_align_and_count(input_reads, align_ref_fasta, ref_bed, output_
             # reads come from samtools fasta in their sequenced orientation, and
             # transcript sequences are sense, so an antisense read aligns reversed
             stranded=trust_strand,
+            read_usage_tsv=read_usage_tsv,
+            read_discards_tsv=read_discards_tsv,
             # in the annotation pass, an alignment clipped where the read runs past the
             # transcript's end would cut the read's corrected ends short; without its
             # match the read keeps its own ends through junction correction.  The final

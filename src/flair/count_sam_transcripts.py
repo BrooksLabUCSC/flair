@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 
 import argparse
+import collections
 import logging
 import re
 import sys
 from math import inf
+from typing import NamedTuple
 import os
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -12,11 +14,15 @@ from flair.cli_retired import RetiredCheckParser
 from flair.io_utils import run_program
 from flair.run_logging import child_log_level_opt, configure_logging
 import pysam
-from flair import FlairError, FlairInputDataError
-from flair.isoform_data import cigar_clipping
+from flair import FlairError, FlairInputDataError, SeqRange
+from flair.isoform_data import cigar_clipping, EndPair
+from flair import read_usage
+from flair.read_discards_tsv import ReadDiscardsWriter
 from flair.read_ends_tsv import ReadEndsWriter
+from flair.read_usage import ReadUsage
 from flair.read_map_tsv import ReadMapWriter
 from flair.transcript_counts_tsv import TranscriptCountsWriter
+from flair.unique_bounds_tsv import FIVE_PRIME, THREE_PRIME, read_unique_bounds
 from flair.pycbio.hgdata.bed import BedReader
 from flair.pycbio.sys import cli
 
@@ -24,7 +30,7 @@ from flair.pycbio.sys import cli
 _COUNT_SAM_TRANSCRIPTS_SCRIPT = os.path.realpath(__file__)
 
 
-def parse_args():
+def build_parser():
     parser = RetiredCheckParser(prog='count_sam_transcripts', description='''for counting transcript abundances after
             aligning reads to transcripts; for multiple mappers, only the best alignment
             for each read is used''')
@@ -66,6 +72,13 @@ def parse_args():
     parser.add_argument('--trimmedreads',
                         help='[requires file path] specify if your reads are properly trimmed and you want to remove alignments '
                         'with too much softclipping at the ends (improves accuracy when possible). Provide a file of read to level of clipping when aligned to the genome.')
+    parser.add_argument('--read_usage',
+                        help='write why a read was counted for no transcript to this file, as the '
+                             'stages and reasons of BrooksLabUCSC/flair#739.  The rows name no sample '
+                             'or region: the program that runs this names them when it combines the files')
+    parser.add_argument('--read_discards',
+                        help='write a row per read counted for no transcript to this file, naming it.  '
+                             'As with --read_usage, the rows name no sample or region')
     parser.add_argument('--output_endpos',
                         help='if desired, specify path to which to output the genomic position of all read ends after transcriptomic alignment')
     parser.add_argument('--no_extra_clipping', action='store_true',
@@ -76,7 +89,11 @@ def parse_args():
     parser.add_argument('--stranded', action='store_true',
                         help='reads are in their sense orientation, so alignments to the reverse '
                              'complement of a transcript are not used')
-    return cli.parseArgsWithLogging(parser, defaultLevel=logging.INFO)
+    return parser
+
+
+def parse_args():
+    return cli.parseArgsWithLogging(build_parser(), defaultLevel=logging.INFO)
 
 
 def check_args(args):
@@ -135,8 +152,8 @@ def read_transcript_fasta(path):
     return {name: ''.join(parts) for name, parts in seqs.items()}
 
 
-def _breakpoint_pos(chrtobp, chrom, name, fusion_breakpoints):
-    "the breakpoint of a fusion isoform's sequence"
+def _breakpoint_positions(chrtobp, chrom, name, fusion_breakpoints):
+    "the breakpoints of a fusion isoform's sequence, one between each pair of its genes"
     try:
         return chrtobp[chrom]
     except KeyError as ex:
@@ -146,37 +163,48 @@ def _breakpoint_pos(chrtobp, chrom, name, fusion_breakpoints):
             "flair fusion writes beside those isoforms do") from ex
 
 
-def _breakpoint_ss_index(bed, breakpoint_pos):
-    """the index of the splice site at the fusion breakpoint, -1 where no intron
-    contains it.  Fusion transcripts are on the synthetic fusion genome, which
-    make_synthetic_fusion_reference always builds on the plus strand, so the index
-    needs no flipping for the minus strand"""
-    bpindex = -1
-    for i in range(len(bed.blocks) - 1):
-        if bed.blocks[i].end <= breakpoint_pos <= bed.blocks[i + 1].start:
-            bpindex = i
-    return bpindex
+def _breakpoint_ss_indexes(bed, breakpoint_positions):
+    """the indexes of the splice sites at the fusion breakpoints, one per breakpoint an
+    intron of the isoform contains and none for a breakpoint inside an exon.  A fusion
+    of three genes has two breakpoints, and a read is counted for the isoform only
+    where it covers every one of them.  Fusion transcripts are on the synthetic fusion
+    genome, which make_synthetic_fusion_reference always builds on the plus strand, so
+    the indexes need no flipping for the minus strand"""
+    return tuple(i for i in range(len(bed.blocks) - 1)
+                 for pos in breakpoint_positions
+                 if bed.blocks[i].end <= pos <= bed.blocks[i + 1].start)
+
+
+def _transcript_exons(info, name, unique_bound):
+    "the exons of a transcript the unique bounds name, which must be in the isoforms BED"
+    exons = info.transcript_to_exons.get(name)
+    if exons is None:
+        raise FlairInputDataError(f"{unique_bound}: no isoform named {name} in the isoforms BED; "
+                                  "the two files are of different runs")
+    return exons
 
 
 def _read_unique_bounds(info, unique_bound):
-    """each transcript's unique sequence boundaries, as distances into its first and
-    last exons, from the TSV flair transcriptome writes"""
-    for line in open(unique_bound):
-        name, bounds = line.rstrip().split('\t')
-        bounds = [x.split('_') for x in bounds.split(',')]
-        leftbounds = [int(x[1]) for x in bounds if x[0] == '0']
-        rightbounds = [int(x[1]) for x in bounds if x[0] == '1']
+    """each transcript's unique sequence boundaries as positions along the transcript,
+    from the distances into its first and last exons flair transcriptome writes"""
+    for name, bounds in read_unique_bounds(unique_bound).items():
+        exons = _transcript_exons(info, name, unique_bound)
         boundsdict = {'left': None, 'right': None}
-        if len(leftbounds) > 0:
-            boundsdict['left'] = info.transcript_to_exons[name][0] - max(leftbounds)
-        if len(rightbounds) > 0:
-            boundsdict['right'] = sum(info.transcript_to_exons[name][:-1]) + max(rightbounds)
+        if FIVE_PRIME in bounds:
+            boundsdict['left'] = exons[0] - bounds[FIVE_PRIME]
+        if THREE_PRIME in bounds:
+            boundsdict['right'] = sum(exons[:-1]) + bounds[THREE_PRIME]
         info.transcript_to_unique_bounds[name] = boundsdict
 
 
 def _read_breakpoints(fusion_breakpoints):
-    "fusion contig -> the position of its breakpoint"
-    return {bed.chrom: bed.chromStart for bed in BedReader(fusion_breakpoints, numStdCols=3)}
+    """fusion contig -> the positions of its breakpoints, in file order.  A fusion of
+    three genes has a row per breakpoint on one contig, so one position per contig
+    described the last of them alone"""
+    chrtobp = {}
+    for bed in BedReader(fusion_breakpoints, numStdCols=3):
+        chrtobp.setdefault(bed.chrom, []).append(bed.chromStart)
+    return chrtobp
 
 
 def read_isoforms_bed(*, isoforms, fusion_breakpoints=None, unique_bound=None, transcript_fasta=None):
@@ -193,10 +221,10 @@ def read_isoforms_bed(*, isoforms, fusion_breakpoints=None, unique_bound=None, t
         blocksizes = [len(blk) for blk in bed.blocks]
         # the exons of a transcript are in its own 5' to 3' order
         info.transcript_to_exons[name] = blocksizes if bed.strand == '+' else blocksizes[::-1]
-        info.transcript_to_genomic_ends[name] = (bed.chromStart, bed.chromEnd, bed.strand)
+        info.transcript_to_genomic_ends[name] = SeqRange(name, bed.chromStart, bed.chromEnd, bed.strand)
         if fusion_breakpoints:
-            breakpoint_pos = _breakpoint_pos(chrtobp, bed.chrom, name, fusion_breakpoints)
-            info.transcript_to_bp_ss_index[name] = _breakpoint_ss_index(bed, breakpoint_pos)
+            positions = _breakpoint_positions(chrtobp, bed.chrom, name, fusion_breakpoints)
+            info.transcript_to_bp_ss_index[name] = _breakpoint_ss_indexes(bed, positions)
     if unique_bound:
         _read_unique_bounds(info, unique_bound)
 
@@ -246,7 +274,7 @@ def check_firstlastexon(first_blocksize, last_blocksize, read_start, read_end, t
     return right_coverage and left_coverage
 
 
-def check_stringent(coveredpos, exonpos, tlen, blockstarts, blocksizes, trust_ends, tname, transcript_to_unique_bounds):
+def check_stringent(exonpos, tlen, blockstarts, blocksizes, trust_ends, tname, transcript_to_unique_bounds):
     """Stringent-mode coverage test: single-exon transcripts need 50%
     coverage; multi-exon transcripts need their terminal exons covered."""
     # FIXME - could add back the 80% of the transcript rule - maybe as an option? needs further testing
@@ -264,35 +292,62 @@ def check_stringent(coveredpos, exonpos, tlen, blockstarts, blocksizes, trust_en
         return check_firstlastexon(first_blocksize, last_blocksize, read_start, read_end, tlen, trust_ends, unique_bound_left, unique_bound_right)
 
 
-def _divergence(ssvals):
-    "inserted bases plus unmatched positions in a window of coveredpos"
-    totinsert = sum([x - 1 for x in ssvals if x > 1])  # value is match = 1 + insertsize
-    totmatch = sum([1 for x in ssvals if x >= 1])  # insert at pos still counts as match
-    return totinsert + (len(ssvals) - totmatch)
+class TranscriptCoverage:
+    """What one alignment of a read did at each position of the transcript: matched,
+    in covered, and the query bases inserted after that position, in inserted.  The
+    two are kept apart because a position can be both deleted and followed by an
+    insertion, which one vector could not state: a deleted position counted as
+    matched understates the divergence of the window it is in."""
+
+    def __init__(self, startpos):
+        # the transcript before the alignment's start is unmatched
+        self.covered = [0] * startpos
+        self.inserted = [0] * startpos
+        self.aligned = False
+
+    def add_matches(self, matchvals):
+        "a CIGAR match block, 1 per matching transcript position and 0 per mismatch"
+        self.covered.extend(matchvals)
+        self.inserted.extend([0] * len(matchvals))
+        self.aligned = True
+
+    def add_unaligned(self, blen):
+        "a deletion or a reference skip: transcript positions the read does not cover"
+        self.covered.extend([0] * blen)
+        self.inserted.extend([0] * blen)
+
+    def add_insertion(self, blen):
+        """query bases inserted after the last transcript position the alignment
+        reached.  Bases inserted before its first match are clipping: no position of
+        the transcript is between them and its start."""
+        if self.aligned:
+            self.inserted[-1] += blen
+
+    def divergence(self, start, end):
+        """inserted bases plus unmatched positions of the transcript in [start, end).
+        The vectors end at the alignment's end: the transcript positions past that
+        are unmatched, so a read reaching a base or two past a splice site does not
+        pass it."""
+        covered = self.covered[start:end]
+        unmatched = sum(1 for x in covered if x == 0) + (end - start - len(covered))
+        return sum(self.inserted[start:end]) + unmatched
+
+    def splice_site_divergence(self, currpos, tlen, flank):
+        """divergence within flank of the splice site at currpos.  Positions outside
+        the transcript are left out: a negative start would read from the end of the
+        vector, and for a first exon shorter than the flank the window came back
+        empty, which scored zero mistakes and passed the junction."""
+        return self.divergence(max(0, currpos - flank), min(tlen, currpos + flank))
 
 
-def _splice_site_window(coveredpos, currpos, tlen):
-    """coveredpos within SPLICE_SITE_FLANK of the splice site at currpos.  coveredpos
-    has zeros, unmatched, before the alignment's start, and ends at the alignment's
-    end: the transcript positions past that are added as unmatched, so a read
-    reaching a base or two past a splice site doesn't pass it.  Positions outside
-    the transcript are left out: max(0, ...), as a negative start reads from the end
-    of the vector, and for a first exon shorter than SPLICE_SITE_FLANK the slice came
-    back empty, which scored zero mistakes and passed the junction."""
-    start, end = max(0, currpos - SPLICE_SITE_FLANK), min(tlen, currpos + SPLICE_SITE_FLANK)
-    window = coveredpos[start:end]
-    return window + [0] * (end - start - len(window))
-
-
-def check_splicesites(coveredpos, exonpos, tstart, tend, tname):
+def check_splicesites(coverage, exonpos, tstart, tend, tname):
     """The read's total divergence from the transcript near the splice sites it
     covers, summed over the sites.  None if any covered site has more than
     MAX_SPLICE_SITE_MISTAKES in its SPLICE_SITE_FLANK window, or the read covers no
-    splice site.  The total, over the wider SPLICE_SITE_RANKING_FLANK window within
-    the aligned part of the read, ranks alignments, so a transcript whose splice
-    sites match the read exactly is ranked above a near-identical one whose sites
-    are a few bases off, wherever the aligner puts the indel that makes up the
-    difference."""
+    splice site.  The total, over the wider SPLICE_SITE_RANKING_FLANK window, ranks
+    alignments, so a transcript whose splice sites match the read exactly is ranked
+    above a near-identical one whose sites are a few bases off, wherever the aligner
+    puts the indel that makes up the difference."""
     currpos = 0
     allerrors = []
     all_ss_res = ['notcov' for x in range(len(exonpos) - 1)]
@@ -300,36 +355,45 @@ def check_splicesites(coveredpos, exonpos, tstart, tend, tname):
         elen = exonpos[i]
         currpos += elen
         if tstart < currpos < tend:
-            ssvals = _splice_site_window(coveredpos, currpos, sum(exonpos))
-            if _divergence(ssvals) > MAX_SPLICE_SITE_MISTAKES:
+            if coverage.splice_site_divergence(currpos, sum(exonpos), SPLICE_SITE_FLANK) > MAX_SPLICE_SITE_MISTAKES:
                 all_ss_res[i] = 0
             else:
                 all_ss_res[i] = 1
-            # positions outside the alignment, [tstart, tend), aren't divergence, just
-            # not covered
-            allerrors.append(_divergence(coveredpos[max(tstart, currpos - SPLICE_SITE_RANKING_FLANK):
-                                                    min(tend, currpos + SPLICE_SITE_RANKING_FLANK)]))
+            # the same window of the transcript for every alignment of the read, what
+            # one does not reach counted as unmatched, as the check above counts it.
+            # Clipped to the alignment instead, [tstart, tend), an alignment stopping
+            # a few bases past the junction was scored over those few bases alone and
+            # so ranked above one covering the whole window and matching it
+            allerrors.append(coverage.splice_site_divergence(currpos, sum(exonpos), SPLICE_SITE_RANKING_FLANK))
     # Does cover at least one SJ, does not fail to match any junctions it covers
     if 0 not in all_ss_res and 1 in all_ss_res:
         return sum(allerrors)
     return None
 
 
-def check_fusionbp(coveredpos, exonpos, tstart, tend, tname, transcript_to_bp_ss_index):
-    """Require that the read's alignment covers the fusion breakpoint splice
-    site of a fusion transcript with few mismatches in the window."""
-    if tname not in transcript_to_bp_ss_index or transcript_to_bp_ss_index[tname] == -1:
-        return False
+def _covers_splice_site(coverage, exonpos, tstart, tend, eindex):
+    "does the alignment cover the splice site at eindex with few mistakes in its window"
+    currpos = sum(exonpos[:eindex + 1])
+    return (tstart < currpos < tend
+            and coverage.splice_site_divergence(currpos, sum(exonpos), SPLICE_SITE_FLANK) <= MAX_SPLICE_SITE_MISTAKES)
+
+
+def check_fusionbp(coverage, exonpos, tstart, tend, tname, transcript_to_bp_ss_index):
+    """Require that the read's alignment covers each fusion breakpoint splice site of a
+    fusion transcript with few mismatches in the window.  A transcript of three genes
+    has two of them, and a read covering one is evidence of that pair, not of the
+    transcript."""
+    indexes = transcript_to_bp_ss_index.get(tname, ())
+    return (len(indexes) > 0
+            and all(_covers_splice_site(coverage, exonpos, tstart, tend, eindex) for eindex in indexes))
+
+
+def _add_md_block(matchvals, block):
+    "one MD block: a run of matching bases, or one mismatched base"
+    if block.isnumeric():
+        matchvals.extend([1] * int(block))
     else:
-        eindex = transcript_to_bp_ss_index[tname]
-        currpos = sum(exonpos[:eindex + 1])
-        if tstart < currpos < tend:
-            ssvals = _splice_site_window(coveredpos, currpos, sum(exonpos))
-            totinsert = sum([x - 1 for x in ssvals if x > 1])  # value is match = 1 + insertsize
-            totmatch = sum([1 for x in ssvals if x >= 1])  # insert at pos still counts as match
-            if totinsert + (len(ssvals) - totmatch) <= MAX_SPLICE_SITE_MISTAKES:
-                return True
-        return False
+        matchvals.append(0)
 
 
 def get_matchvals(md, *, stringent, check_splice, fusion_breakpoints):
@@ -337,13 +401,9 @@ def get_matchvals(md, *, stringent, check_splice, fusion_breakpoints):
     and 0 (mismatch), used later to score splice-site windows."""
     matchvals = []
     if stringent or check_splice or fusion_breakpoints:
-        mdblocks = re.findall(r'\d+|\D+', md)
-        for b in mdblocks:
-            if b[0] != '^':
-                if b.isnumeric():
-                    matchvals.extend([1] * int(b))
-                else:
-                    matchvals.append(0)
+        for block in re.findall(r'\d+|\D+', md):
+            if block[0] != '^':
+                _add_md_block(matchvals, block)
     return matchvals
 
 
@@ -402,30 +462,29 @@ def process_cigar(matchvals, cigarblocks, startpos, exoninfo, tseq=None):
     where the transcript isn't (deletion_on_splice_motif)."""
     matchpos = 0
     # indexed by transcript position; startpos is 0-based (pysam reference_start)
-    coveredpos = [0] * startpos
-    query_clipping = list(cigar_clipping(cigarblocks))
+    coverage = TranscriptCoverage(startpos)
+    query_clipping = cigar_clipping(cigarblocks)
     tendpos = startpos
     blockstarts, blocksizes = [], []
     bounds = _terminal_indel_bounds(exoninfo)
     indel_detected = False
     for btype, blen in cigarblocks:
-        if btype == pysam.CMATCH:
-            coveredpos.extend(matchvals[matchpos:matchpos + blen])
+        if btype in (pysam.CMATCH, pysam.CEQUAL, pysam.CDIFF):
+            coverage.add_matches(matchvals[matchpos:matchpos + blen])
             blockstarts.append(tendpos)
             blocksizes.append(blen)
             matchpos += blen
             tendpos += blen
         elif btype in (pysam.CDEL, pysam.CREF_SKIP):
-            coveredpos.extend([0] * blen)
+            coverage.add_unaligned(blen)
             if (blen > LARGE_INDEL_TOLERANCE) and _deletion_detected(tendpos, blen, bounds, exoninfo, tseq):
                 indel_detected = True
             tendpos += blen
         elif btype == pysam.CINS:
-            if len(coveredpos) > 0:
-                coveredpos[-1] += blen
+            coverage.add_insertion(blen)
             if (blen > LARGE_INDEL_TOLERANCE) and _insertion_detected(tendpos, bounds, exoninfo):
                 indel_detected = True
-    return indel_detected, coveredpos, query_clipping, blockstarts, blocksizes, tendpos
+    return indel_detected, coverage, query_clipping, blockstarts, blocksizes, tendpos
 
 
 def check_transcript_in_annot(exondict, tname):
@@ -446,7 +505,7 @@ def check_transcript_in_annot(exondict, tname):
     return exoninfo
 
 
-def check_stringent_and_splice(exoninfo, tname, coveredpos, tlen, blockstarts, blocksizes, tstart, tend,
+def check_stringent_and_splice(exoninfo, tname, coverage, tlen, blockstarts, blocksizes, tstart, tend,
                                transcript_to_bp_ss_index, transcript_to_unique_bounds,
                                *, stringent, check_splice, fusion_breakpoints, trust_ends):
     """Combined filter: an alignment must pass the stringent coverage, splice-site,
@@ -456,13 +515,13 @@ def check_stringent_and_splice(exoninfo, tname, coveredpos, tlen, blockstarts, b
     passes_stringent, splice_divergence, passes_fusion = True, 0, True
     if stringent or check_splice or fusion_breakpoints:
         # single exon genes always get checked
-        passes_stringent = check_stringent(coveredpos, exoninfo, tlen, blockstarts, blocksizes,
+        passes_stringent = check_stringent(exoninfo, tlen, blockstarts, blocksizes,
                                            trust_ends, tname,
                                            transcript_to_unique_bounds) if stringent or len(exoninfo) == 1 else True
         # only run if spliced transcript
         if check_splice and len(exoninfo) > 1:
-            splice_divergence = check_splicesites(coveredpos, exoninfo, tstart, tend, tname)
-        passes_fusion = check_fusionbp(coveredpos, exoninfo, tstart, tend, tname, transcript_to_bp_ss_index) if fusion_breakpoints else True
+            splice_divergence = check_splicesites(coverage, exoninfo, tstart, tend, tname)
+        passes_fusion = check_fusionbp(coverage, exoninfo, tstart, tend, tname, transcript_to_bp_ss_index) if fusion_breakpoints else True
     if passes_stringent and (splice_divergence is not None) and passes_fusion:
         return splice_divergence
     return None
@@ -510,7 +569,65 @@ def identify_corrected_ends(exoninfo, startpos, endpos, gtstrand, tname, output_
         right_end_dist = tlen - endpos
         if gtstrand == '-':
             left_end_dist, right_end_dist = right_end_dist, left_end_dist
-    return (left_intron_index, left_dist, left_end_dist, left_clipping), (right_intron_index, right_dist, right_end_dist, right_clipping)
+    return (ReadEnd(left_intron_index, left_dist, left_end_dist, left_clipping),
+            ReadEnd(right_intron_index, right_dist, right_end_dist, right_clipping))
+
+class ReadEnd(NamedTuple):
+    """where one end of a read is on a transcript, from identify_corrected_ends: the
+    junction it is nearest, how far from it, how far from the transcript's own end,
+    and the bases clipped there beyond the genome alignment's clipping.  The junction
+    index and the distance to the transcript end are None where the end is not in a
+    terminal exon."""
+    junction_index: int
+    junction_dist: int
+    transcript_end_dist: int
+    clipping: int
+
+
+class TranscriptFit(NamedTuple):
+    """how well one alignment of a read fits one transcript, which is what
+    get_best_transcript ranks and return_best_transcript_stringent selects from."""
+    splice_divergence: int
+    align_score: int
+    matched: int
+    covered_juncs: int
+    clipping: int
+    tlen: int
+    tname: str
+    left_end: ReadEnd
+    right_end: ReadEnd
+
+    def ranking(self, *, by_juncs_first):
+        """the fields in the order they rank an alignment, negated where more is
+        better, the name last so that ties don't follow the order of the SAM.  With
+        the splice sites checked, the junctions covered rank first and the divergence
+        at them second: that total is over the junctions covered, so it compares
+        alignments covering as many.  Without the check, an alignment to a transcript
+        with an extra short exon the read lacks would be selected on junctions
+        covered alone."""
+        if by_juncs_first:
+            return (-self.covered_juncs, self.splice_divergence, -self.align_score,
+                    -self.matched, self.clipping, self.tlen, self.tname)
+        return (-self.align_score, -self.matched, -self.covered_juncs,
+                self.clipping, self.tlen, self.tname)
+
+    def assignment(self):
+        "the transcript the read is counted for, with where its ends are on it"
+        return (self.tname, self.left_end, self.right_end)
+
+    def within_clipping_buffer(self, soft_clipping_buffer):
+        "is this alignment clipped less than the buffer at both of its ends"
+        return (self.left_end.clipping < soft_clipping_buffer
+                and self.right_end.clipping < soft_clipping_buffer)
+
+    def ends_near(self, clipping_min):
+        """is each end either clipped within 5 bases of the least clipped alignment's
+        or at the transcript's own end, the 5 bases allowing for a suboptimal
+        alignment near the ends"""
+        return all(end.clipping <= least + 5 or _end_dist(end) <= 5
+                   for end, least in ((self.left_end, clipping_min.left),
+                                      (self.right_end, clipping_min.right)))
+
 
 def _covered_splice_junctions(left_intron_index, right_intron_index):
     "number of splice junctions a read spans, 0 when it is inside a single exon"
@@ -519,99 +636,145 @@ def _covered_splice_junctions(left_intron_index, right_intron_index):
     return (right_intron_index + 1) - left_intron_index
 
 
-def _end_dist(end_info):
-    """distance from a read end to the transcript end, from identify_corrected_ends;
-    None, when the read end isn't in the transcript's terminal exon, is the farthest"""
-    return inf if end_info[2] is None else end_info[2]
+def _end_dist(read_end):
+    """distance from a read end to the transcript end; None, when the read end isn't
+    in the transcript's terminal exon, is the farthest"""
+    return inf if read_end.transcript_end_dist is None else read_end.transcript_end_dist
 
 
-def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, rname,
+def _least_clipped(fits):
+    """the clipping at each end of the least clipped alignment, which is the
+    threshold the others are compared against.  The sum is broken by transcript name, since
+    alignments tied on it can split it differently between the ends"""
+    least = min(fits, key=lambda fit: (fit.left_end.clipping + fit.right_end.clipping, fit.tname))
+    return EndPair(least.left_end.clipping, least.right_end.clipping)
+
+
+def _end_sort_key(fit):
+    "an alignment's distance to the transcript's ends, with its clipping, then its name"
+    return (_end_dist(fit.left_end) + fit.left_end.clipping
+            + _end_dist(fit.right_end) + fit.right_end.clipping, fit.tname)
+
+
+def _best_fitting_ends(fits, outcomes):
+    """of the alignments left, those whose ends are near the least clipped one's,
+    with what the rest were left out for counted into outcomes"""
+    clipping_min = _least_clipped(fits)
+    passes_end_qual = [fit for fit in fits if fit.ends_near(clipping_min)]
+    outcomes[read_usage.EXCESS_CLIPPING] += len(fits) - len(passes_end_qual)
+    # of tied transcripts, such as paralogs, the same one is selected for every read,
+    # whatever order minimap2 reported them in
+    return sorted(passes_end_qual, key=_end_sort_key)
+
+
+def _ranked_first(fits, key):
+    "the alignments whose key is the least of those left, least being best"
+    best = min(key(fit) for fit in fits)
+    return [fit for fit in fits if key(fit) == best]
+
+
+def return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, outcomes,
                                      no_extra_clipping=False):
+    """The transcripts the read is counted for, or None and the reason it is counted
+    for none (read_usage)"""
     if no_extra_clipping and genomicclipping is not None:
-        passing_transcripts = [x for x in passing_transcripts if x[-2][3] <= 0 and x[-1][3] <= 0]
+        passing_transcripts = [fit for fit in passing_transcripts
+                               if fit.left_end.clipping <= 0 and fit.right_end.clipping <= 0]
         if len(passing_transcripts) == 0:
-            logging.debug(f"{rname} read dropped: soft-clipping beyond the genomic clipping in all transcript alignments")
-            return None
-    # check that any of the alignments have low clipping
-    # if there's no genomic clipping info, skip this first filter (will filter for minimum clipping later)
-    if genomicclipping is None or any([x[-2][3] < soft_clipping_buffer and x[-1][3] < soft_clipping_buffer for x in passing_transcripts]):
-        top_sj_cov = min([x[3] for x in passing_transcripts])
-        passing_transcripts = [x for x in passing_transcripts if x[3] == top_sj_cov]
-        # then the least divergence from the transcript at its splice sites, before
-        # ends and clipping, so a near-identical transcript with splice sites a few
-        # bases off the read's cannot take precedence for a closer end
-        min_divergence = min(x[0] for x in passing_transcripts)
-        passing_transcripts = [x for x in passing_transcripts if x[0] == min_divergence]
-        passes_end_qual = []
-        # the least clipped alignment, broken by transcript name, since the two
-        # lengths become the threshold below and alignments tied on their sum can
-        # split it differently between the ends
-        clipping_min = min(passing_transcripts, key=lambda x: (x[-2][3] + x[-1][3], x[6]))
-        clipping_min = (clipping_min[-2][3], clipping_min[-1][3])
-        for t in passing_transcripts:
-            # check each end for either has minimum clipping, or has 0 distance to transcript end
-            # allowing wiggle room of 5, to allow for suboptimal alignment near transcript/read ends
-            if (t[-2][3] <= clipping_min[0] + 5 or _end_dist(t[-2]) <= 5) and (t[-1][3] <= clipping_min[1] + 5 or _end_dist(t[-1]) <= 5):
-                passes_end_qual.append(t)
-            else:
-                logging.debug(f"{rname} transcript alignment dropped: excess soft-clipping: {t[-3]}")
-        # sort by end distance, for each end is distance to transcript end plus soft
-        # clipping, then by transcript name, so of tied transcripts, such as paralogs,
-        # the same one is selected for every read, whatever order minimap2 reported them in
-        passes_end_qual.sort(key=lambda x: (_end_dist(x[-2]) + x[-2][3] + _end_dist(x[-1]) + x[-1][3], x[6]))
+            return None, read_usage.CLIPPING_BEYOND_GENOMIC
+    # the read must have an alignment that is lightly clipped.  With no genomic
+    # clipping to compare against, the least clipped alignment is selected below instead
+    if genomicclipping is not None and not any(fit.within_clipping_buffer(soft_clipping_buffer)
+                                               for fit in passing_transcripts):
+        return None, read_usage.EXCESS_CLIPPING
+    # the most splice junctions covered, then the least divergence from the transcript
+    # at its splice sites, before ends and clipping, so a near-identical transcript
+    # with splice sites a few bases off the read's cannot take precedence for a
+    # closer end
+    most_junctions = _ranked_first(passing_transcripts, lambda fit: -fit.covered_juncs)
+    fits = _ranked_first(most_junctions, lambda fit: fit.splice_divergence)
+    best = _best_fitting_ends(fits, outcomes)[0]
+    if (genomicclipping is not None) and not best.within_clipping_buffer(soft_clipping_buffer):
+        # the test above is of the read: the lightly clipped alignment that let it
+        # through can be dropped by the checks between, leaving one clipped past the
+        # buffer to be counted
+        outcomes[read_usage.EXCESS_CLIPPING] += 1
+        return None, read_usage.EXCESS_CLIPPING
+    return [best.assignment(), ], None
 
-        return [passes_end_qual[0][-3:], ]
-    else:
-        logging.debug(f"{rname} read dropped: excess soft-clipping in all transcript alignments")
-        return None
+def _clipping_within_buffer(stringent, genomicclipping, query_clipping, soft_clipping_buffer,
+                            no_extra_clipping):
+    """Is the alignment's soft clipping within the buffer?  Only without stringent is it
+    checked here: a stringent assignment takes the clipping into the ends and checks it
+    there, with them.  With the genomic clipping known, the clipping past it must be
+    within the buffer, or be none with no_extra_clipping; without it, the buffer is
+    doubled."""
+    if stringent:
+        return True
+    if genomicclipping is None:
+        return (query_clipping.left < soft_clipping_buffer * 2
+                and query_clipping.right < soft_clipping_buffer * 2)
+    if no_extra_clipping:
+        return query_clipping.left <= 0 and query_clipping.right <= 0
+    return query_clipping.left < soft_clipping_buffer and query_clipping.right < soft_clipping_buffer
 
-def filter_transcript_by_align_issue(passing_transcripts, rname, tname, indel_detected, exoninfo, thist,
-                                     coveredpos, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
+
+def _add_passing_transcript(passing_transcripts, outcomes, tname, exoninfo, thist, tendpos, gtstrand,
+                            output_endpos, query_clipping, matchvals, splice_divergence, stringent):
+    "the alignment's fit to the transcript, unless stringent requires junctions it doesn't span"
+    left_end_info, right_end_info = identify_corrected_ends(exoninfo, thist.startpos, tendpos, gtstrand,
+                                                            tname, output_endpos, thist.tlen, query_clipping)
+    # a read inside one exon of a spliced transcript covers no junction, and leaves one
+    # or both indexes None
+    covered_sj = _covered_splice_junctions(left_end_info.junction_index, right_end_info.junction_index)
+    # stringent assignments must span all of a spliced transcript's junctions, which
+    # calc_final_iso_support relies on.  The end checks should ensure it; this keeps a
+    # gap in them from reaching there
+    if stringent and len(exoninfo) > 1 and covered_sj != len(exoninfo) - 1:
+        outcomes[read_usage.NOT_FULL_LENGTH] += 1
+        return
+    passing_transcripts.append(
+        TranscriptFit(splice_divergence=splice_divergence, align_score=thist.alignscore,
+                      matched=sum(matchvals), covered_juncs=covered_sj,
+                      clipping=sum(query_clipping), tlen=thist.tlen, tname=tname,
+                      left_end=left_end_info, right_end=right_end_info))
+
+
+def filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel_detected, exoninfo, thist,
+                                     coverage, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
                                      fusion_breakpoints, trust_ends, genomicclipping, soft_clipping_buffer,
                                      query_clipping, matchvals, gtstrand, output_endpos, no_extra_clipping=False):
+    """One alignment of a read to one transcript, added to passing_transcripts where
+    it qualifies.  Where it does not, what left it out is counted into outcomes, the
+    read's own: a read has one row of the discards file, and what became of each of
+    its alignments is the detail of that row (read_usage.alignments_label)."""
     if indel_detected:
-        logging.debug(f"{rname} transcript alignment dropped: indel detected: {tname}")
-    else:
-        splice_divergence = check_stringent_and_splice(exoninfo, thist.name, coveredpos, thist.tlen, blockstarts, blocksizes,
-                                                       thist.startpos, tendpos, info.transcript_to_bp_ss_index,
-                                                       info.transcript_to_unique_bounds,
-                                                       stringent=stringent, check_splice=check_splice,
-                                                       fusion_breakpoints=fusion_breakpoints,
-                                                       trust_ends=trust_ends)
-        if splice_divergence is not None:
-            # if not stringent, check soft clipping here, otherwise clipping gets incorporated into ends and checked later
-            # not stringent, has genomic clipping info: clipping beyond the genomic
-            #   clipping less than the buffer, or none with no_extra_clipping
-            # not stringent, no genomic clipping info: check clipping with extended buffer (double buffer)
-            # stringent: clipping is checked later, with the ends
-            if (not stringent and genomicclipping is not None
-                and ((query_clipping[0] <= 0 and query_clipping[1] <= 0) if no_extra_clipping
-                     else (query_clipping[0] < soft_clipping_buffer and query_clipping[1] < soft_clipping_buffer))) \
-                    or (not stringent and genomicclipping is None and (query_clipping[0] < soft_clipping_buffer * 2 and query_clipping[1] < soft_clipping_buffer * 2)) \
-                    or stringent:
-                left_end_info, right_end_info = identify_corrected_ends(exoninfo, thist.startpos, tendpos, gtstrand, tname, output_endpos, thist.tlen, query_clipping)
-                # a read inside one exon of a spliced transcript covers no junction, and
-                # leaves one or both indexes None
-                covered_sj = _covered_splice_junctions(left_end_info[0], right_end_info[0])
-                # stringent assignments must span all of a spliced transcript's
-                # junctions, which calc_final_iso_support relies on.  The end checks
-                # should ensure it; this keeps a gap in them from reaching there
-                if stringent and len(exoninfo) > 1 and covered_sj != len(exoninfo) - 1:
-                    logging.debug(f"{rname} transcript alignment dropped: not full length: {tname}")
-                    return
-                passing_transcripts.append([splice_divergence, -1 * thist.alignscore, -1 * sum(matchvals), -1 * covered_sj, sum(query_clipping), thist.tlen, tname, left_end_info, right_end_info])
-            else:
-                logging.debug(f"{rname} transcript alignment dropped: excess soft clipping ({query_clipping}): {tname}")
-        else:
-            logging.debug(f"{rname} transcript alignment dropped: failed stringent/splice check: {tname}")
+        outcomes[read_usage.LARGE_INDEL] += 1
+        return
+    splice_divergence = check_stringent_and_splice(exoninfo, thist.name, coverage, thist.tlen, blockstarts, blocksizes,
+                                                   thist.startpos, tendpos, info.transcript_to_bp_ss_index,
+                                                   info.transcript_to_unique_bounds,
+                                                   stringent=stringent, check_splice=check_splice,
+                                                   fusion_breakpoints=fusion_breakpoints,
+                                                   trust_ends=trust_ends)
+    if splice_divergence is None:
+        outcomes[read_usage.FAILED_SPLICE_CHECK] += 1
+        return
+    if not _clipping_within_buffer(stringent, genomicclipping, query_clipping, soft_clipping_buffer,
+                                   no_extra_clipping):
+        outcomes[read_usage.EXCESS_CLIPPING] += 1
+        return
+    _add_passing_transcript(passing_transcripts, outcomes, tname, exoninfo, thist, tendpos, gtstrand,
+                            output_endpos, query_clipping, matchvals, splice_divergence, stringent)
 
 
 def get_best_transcript(tinfo, info, genomicclipping,
                         *, stringent, check_splice, fusion_breakpoints, allow_UTR_indels,
                         trimmedreads, soft_clipping_buffer, output_endpos,
-                        trust_ends, rname, no_extra_clipping=False):
-    """Given all transcript alignments for a single read, apply the filtering
-    checks and return the single best assignment (or None if none qualify).  Of
+                        trust_ends, outcomes, no_extra_clipping=False):
+    """Given all transcript alignments for a single read, apply the filtering checks
+    and return the single best assignment, with None as the reason, or None and the
+    reason the read is counted for no transcript (read_usage).  Of
     alignments tied on every ranking criterion, the one to the transcript whose
     name sorts first is returned, so tied reads, as of paralogs, all go to the same
     transcript."""
@@ -629,46 +792,34 @@ def get_best_transcript(tinfo, info, genomicclipping,
         matchvals = get_matchvals(thist.md, stringent=stringent, check_splice=check_splice,
                                   fusion_breakpoints=fusion_breakpoints)
         terminal_exon_info = exoninfo if allow_UTR_indels else None
-        indel_detected, coveredpos, query_clipping, blockstarts, blocksizes, tendpos = process_cigar(
+        indel_detected, coverage, query_clipping, blockstarts, blocksizes, tendpos = process_cigar(
             matchvals, thist.cigar, thist.startpos, terminal_exon_info, info.transcript_to_seq.get(thist.name))
-        gtstrand = info.transcript_to_genomic_ends[tname][2]
+        gtstrand = info.transcript_to_genomic_ends[tname].strand
 
         # correcting clipping values to subtract out genomic clipping
         if gtstrand == '-':
-            query_clipping = query_clipping[::-1]
+            query_clipping = EndPair(query_clipping.right, query_clipping.left)
         # FIXME: run without the genomic clipping input, as flair quantify runs it, the
         # clipping is checked less strictly; what that changes in the counts needs a
         # measurement
         if genomicclipping:
-            query_clipping = [query_clipping[x] - genomicclipping[x] for x in range(2)]
+            query_clipping = EndPair(query_clipping.left - genomicclipping.left,
+                                     query_clipping.right - genomicclipping.right)
 
-        filter_transcript_by_align_issue(passing_transcripts, rname, tname, indel_detected, exoninfo, thist,
-                                         coveredpos, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
+        filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel_detected, exoninfo, thist,
+                                         coverage, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
                                          fusion_breakpoints, trust_ends, genomicclipping, soft_clipping_buffer,
                                          query_clipping, matchvals, gtstrand, output_endpos, no_extra_clipping)
 
-    if len(passing_transcripts) > 0:
-        # if not stringent, report top transcript, even if there's ties (only SJ + ends correction is needed, not the exactly correct transcript)
-        # order passing transcripts by alignment score, amount of query covered,
-        # splice junctions covered, clipping, and transcript length.  When splice
-        # sites are checked, first by the number of splice junctions covered and
-        # then divergence at splice sites (a total over the junctions covered, so
-        # only comparable between alignments covering as many), as in the stringent
-        # selection.  Without the check, an alignment to a transcript with an extra
-        # short exon the read lacks would be selected on junctions covered.
-        if not stringent:
-            # x[6], the transcript name, is last, so ties don't depend on the SAM order
-            if check_splice:
-                passing_transcripts.sort(key=lambda x: (x[3], x[0], x[1], x[2], x[4], x[5], x[6]))
-            else:
-                passing_transcripts.sort(key=lambda x: (x[1], x[2], x[3], x[4], x[5], x[6]))
-            return [passing_transcripts[0][-3:], ]
-        else:
-            return return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer, rname,
-                                                    no_extra_clipping=no_extra_clipping)
-    else:
-        logging.debug(f"{rname} read dropped: no transcripts passed filters")
-        return None
+    if len(passing_transcripts) == 0:
+        return None, read_usage.NO_TRANSCRIPT_PASSED
+    if stringent:
+        return return_best_transcript_stringent(passing_transcripts, genomicclipping, soft_clipping_buffer,
+                                                outcomes, no_extra_clipping=no_extra_clipping)
+    # without stringent, the top alignment is reported whether or not others tie it:
+    # the junctions and the ends are what is corrected from it, not the transcript
+    best = min(passing_transcripts, key=lambda fit: fit.ranking(by_juncs_first=check_splice))
+    return [best.assignment(), ], None
 
 
 class IsoAln(object):
@@ -695,12 +846,17 @@ def read_clipping(trimmedreads):
     so it is an error rather than the last line taking precedence."""
     readstoclipping = {}
     with open(trimmedreads) as fh:
-        for line in fh:
-            rname, left_clipping, right_clipping = line.rstrip().split('\t')
-            if rname in readstoclipping:
-                raise repeated_read_id_error(rname)
-            readstoclipping[rname] = [int(left_clipping), int(right_clipping)]
+        _read_clipping_rows(fh, readstoclipping)
     return readstoclipping
+
+
+def _read_clipping_rows(fh, readstoclipping):
+    "each row of an open clipping file, read into readstoclipping by read name"
+    for line in fh:
+        rname, left_clipping, right_clipping = line.rstrip().split('\t')
+        if rname in readstoclipping:
+            raise repeated_read_id_error(rname)
+        readstoclipping[rname] = EndPair(int(left_clipping), int(right_clipping))
 
 def _read_alignment(read, samfile):
     "one alignment of a read to a transcript, as get_best_transcript compares them"
@@ -714,18 +870,45 @@ def _read_alignment(read, samfile):
                   samfile.get_reference_length(read.reference_name), alignscore, mdtag)
 
 
-def _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options):
-    "the transcripts a finished read is counted for, added to transcript_to_reads"
+def _best_alignment(current, candidate):
+    """Which of a read's alignments to one transcript is scored, where it has several:
+    the highest scoring, and the first of equals.  minimap2 writes a supplementary
+    alignment and can write a second secondary one to the same transcript, and the
+    last one read was scored before, so the isoform a read was counted for depended
+    on the order of the SAM."""
+    if (current is None) or (candidate.alignscore > current.alignscore):
+        return candidate
+    return current
+
+
+def _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options,
+                 usage, outcomes):
+    """the transcripts a finished read is counted for, added to transcript_to_reads,
+    counting into usage, a ReadUsage, the reason for a read counted for none"""
     clipping = readstoclipping.get(rname)
-    assignedts = get_best_transcript(curr_transcripts, info, clipping, rname=rname, **assign_options)
+    assignedts, reason = get_best_transcript(curr_transcripts, info, clipping, outcomes=outcomes, **assign_options)
     if not assignedts:
-        logging.debug(f"read dropped: no passing transcript assignment: {rname}")
+        usage.discard(read_usage.REALIGNMENT, reason, rname,
+                      detail=read_usage.alignments_label(outcomes))
     else:
         for assignedt, gtstart, gtend in assignedts:
             transcript_to_reads.setdefault(assignedt, []).append((rname, gtstart, gtend))
 
 
-def parse_sam(sam, info, readstoclipping,
+def check_transcript_lengths(samfile, info, sam):
+    """The sequences the reads were aligned to must be of the isoforms they are
+    counted for: a different length is two coordinate systems, the terminal exon
+    check measuring in the SAM reference length and the splice site checks in the
+    BED block sizes."""
+    for name, length in zip(samfile.references, samfile.lengths):
+        exons = info.transcript_to_exons.get(name)
+        if (exons is not None) and (sum(exons) != length):
+            raise FlairInputDataError(
+                f"{sam}: the sequence of {name} is {length} bases, against {sum(exons)} in the "
+                "isoforms BED; align the reads to the sequences of the same isoforms")
+
+
+def parse_sam(sam, info, readstoclipping, usage,
               *, stringent, check_splice, fusion_breakpoints, allow_UTR_indels,
               trimmedreads, soft_clipping_buffer, output_endpos,
               trust_ends, stranded=False, no_extra_clipping=False):
@@ -736,7 +919,11 @@ def parse_sam(sam, info, readstoclipping,
     A read's alignments are taken to be together in the stream, as an aligner writes
     them, and that is checked: a name coming back after another read's alignments is
     two reads sharing an id.  The check keeps the names of this stream, which is the
-    reads of one batch of loci, not of a sample."""
+    reads of one batch of loci, not of a sample.
+
+    Why a read is counted for no transcript is counted into usage, a ReadUsage.  The
+    reasons an alignment of a read is left out are not: a read has one row here, the
+    reason it ended at, and the caller counts what entered this and what left it."""
     assign_options = dict(stringent=stringent, check_splice=check_splice,
                           fusion_breakpoints=fusion_breakpoints, allow_UTR_indels=allow_UTR_indels,
                           trimmedreads=trimmedreads, soft_clipping_buffer=soft_clipping_buffer,
@@ -746,38 +933,61 @@ def parse_sam(sam, info, readstoclipping,
     finished = set()
     curr_transcripts = {}
     transcript_to_reads = {}
+    # what became of this read's alignments, counted for its own row and cleared with
+    # it, so nothing is retained beyond the read in hand
+    outcomes = collections.Counter()
     samfile = pysam.AlignmentFile(sam, 'r')
+    check_transcript_lengths(samfile, info, sam)
+
+    def finish_read(rname):
+        "the read in hand is complete: count it, then start the next one"
+        if outcomes[read_usage.UNMAPPED] and not curr_transcripts:
+            usage.discard(read_usage.REALIGNMENT, read_usage.UNMAPPED, rname)
+        else:
+            _assign_read(rname, curr_transcripts, info, readstoclipping, transcript_to_reads,
+                         assign_options, usage, outcomes)
 
     for read in samfile:
+        readname = read.query_name
+        if lastread and readname != lastread:
+            finish_read(lastread)
+            curr_transcripts, outcomes = {}, collections.Counter()
+            finished.add(lastread)
+            if readname in finished:
+                raise repeated_read_id_error(readname)
+        # every record of a read, scored or not, so that a name returning after
+        # another read's alignments is detected
+        lastread = readname
         if not read.is_mapped:
-            logging.debug(f"read dropped: unmapped: {read.query_name}")
+            outcomes[read_usage.UNMAPPED] += 1
         elif stranded and read.is_reverse:
-            logging.debug(f"alignment dropped: antisense to {read.reference_name}: {read.query_name}")
+            # an alignment to the reverse complement of the transcript, counted into
+            # the read's own row rather than reported per alignment
+            outcomes[read_usage.ANTISENSE] += 1
         else:
-            readname = read.query_name
-            if lastread and readname != lastread:
-                _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads,
-                             assign_options)
-                curr_transcripts = {}
-                finished.add(lastread)
-                if readname in finished:
-                    raise repeated_read_id_error(readname)
-            curr_transcripts[read.reference_name] = _read_alignment(read, samfile)
-            lastread = readname
+            aln = _read_alignment(read, samfile)
+            curr_transcripts[read.reference_name] = _best_alignment(curr_transcripts.get(read.reference_name), aln)
     if lastread:
-        _assign_read(lastread, curr_transcripts, info, readstoclipping, transcript_to_reads, assign_options)
+        finish_read(lastread)
 
     return transcript_to_reads
 
 
 def _write_transcript_counts(transcript_to_reads, countout, mapout, endout):
-    for t in transcript_to_reads:
-        countout.writeRow((t, len(transcript_to_reads[t])))
+    for tname, counted in transcript_to_reads.items():
+        countout.writeRow((tname, len(counted)))
         if mapout is not None:
-            mapout.writeReads(t, [x[0] for x in transcript_to_reads[t]])
+            mapout.writeReads(tname, [read_name for read_name, _, _ in counted])
         if endout is not None:
-            for r, s, e in transcript_to_reads[t]:
-                endout.writeRow((r, t, s[0], s[1], s[2], e[0], e[1], e[2]))
+            _write_read_ends(endout, tname, counted)
+
+
+def _write_read_ends(endout, tname, counted):
+    "where each read counted for the transcript starts and ends on it"
+    for read_name, left, right in counted:
+        endout.writeRow((read_name, tname,
+                         left.junction_index, left.junction_dist, left.transcript_end_dist,
+                         right.junction_index, right.junction_dist, right.transcript_end_dist))
 
 
 def write_output(args, transcript_to_reads):
@@ -799,7 +1009,7 @@ def build_count_sam_transcripts_cmd(*, output, sam='-', threads=4,
                                     fusion_breakpoints=None,
                                     allow_UTR_indels=False, trimmedreads=None,
                                     output_endpos=None, stranded=False, no_extra_clipping=False,
-                                    transcript_fasta=None):
+                                    transcript_fasta=None, read_usage_tsv=None, read_discards_tsv=None):
     """Build count_sam_transcripts.py argv.  The interpreter is this one, not a
     python3 from PATH: a child started by name fails with ModuleNotFoundError when
     the ambient python3 is not the one flair is installed in, which an unactivated
@@ -824,6 +1034,8 @@ def build_count_sam_transcripts_cmd(*, output, sam='-', threads=4,
                           ('--transcript_fasta', transcript_fasta or None),
                           ('--trimmedreads', trimmedreads or None),
                           ('--output_endpos', output_endpos or None),
+                          ('--read_usage', read_usage_tsv or None),
+                          ('--read_discards', read_discards_tsv or None),
                           ('--stranded', stranded or None),
                           ('--no_extra_clipping', no_extra_clipping or None)):
         if value is True:
@@ -841,7 +1053,7 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
                               fusion_breakpoints=None,
                               allow_UTR_indels=False, trimmedreads=None,
                               output_endpos=None, stranded=False, no_extra_clipping=False,
-                              transcript_fasta=None):
+                              transcript_fasta=None, read_usage_tsv=None, read_discards_tsv=None):
     """Run count_sam_transcripts.py; if mm2_cmd given, pipe its stdout in as SAM."""
     cmd = build_count_sam_transcripts_cmd(
         output=output, sam=sam, threads=threads,
@@ -852,31 +1064,40 @@ def run_count_sam_transcripts(*, output, mm2_cmd=None, sam='-', threads=4,
         fusion_breakpoints=fusion_breakpoints,
         allow_UTR_indels=allow_UTR_indels, trimmedreads=trimmedreads,
         output_endpos=output_endpos, stranded=stranded, no_extra_clipping=no_extra_clipping,
-        transcript_fasta=transcript_fasta)
+        transcript_fasta=transcript_fasta, read_usage_tsv=read_usage_tsv,
+        read_discards_tsv=read_discards_tsv)
     pipeline = [mm2_cmd, cmd] if mm2_cmd else [cmd]
     run_program(pipeline)
+
+
+def _run(args, usage):
+    """The counting, inside the error handler, so an input error is reported as one line
+    rather than as a traceback inside the diagnostics of the pipeline that runs this"""
+    check_args(args)
+    info = read_isoforms_bed(isoforms=args.isoforms, fusion_breakpoints=args.fusion_breakpoints,
+                             unique_bound=args.unique_bound, transcript_fasta=args.transcript_fasta)
+    readstoclipping = read_clipping(args.trimmedreads) if args.trimmedreads else {}
+    transcript_to_reads = parse_sam(args.sam, info, readstoclipping, usage,
+                                    stringent=args.stringent, check_splice=args.check_splice,
+                                    fusion_breakpoints=args.fusion_breakpoints,
+                                    allow_UTR_indels=args.allow_UTR_indels,
+                                    trimmedreads=args.trimmedreads,
+                                    soft_clipping_buffer=args.soft_clipping_buffer,
+                                    output_endpos=args.output_endpos,
+                                    trust_ends=args.trust_ends, stranded=args.stranded,
+                                    no_extra_clipping=args.no_extra_clipping)
+    write_output(args, transcript_to_reads)
+    if args.read_usage:
+        usage.write(args.read_usage)
 
 
 def main():
     args = parse_args()
     configure_logging()
-    with cli.ErrorHandler():
-        # inside the handler, so an input error is reported as one line rather than
-        # as a traceback inside the diagnostics of the pipeline that runs this
-        check_args(args)
-        info = read_isoforms_bed(isoforms=args.isoforms, fusion_breakpoints=args.fusion_breakpoints,
-                                 unique_bound=args.unique_bound, transcript_fasta=args.transcript_fasta)
-        readstoclipping = read_clipping(args.trimmedreads) if args.trimmedreads else {}
-        transcript_to_reads = parse_sam(args.sam, info, readstoclipping,
-                                        stringent=args.stringent, check_splice=args.check_splice,
-                                        fusion_breakpoints=args.fusion_breakpoints,
-                                        allow_UTR_indels=args.allow_UTR_indels,
-                                        trimmedreads=args.trimmedreads,
-                                        soft_clipping_buffer=args.soft_clipping_buffer,
-                                        output_endpos=args.output_endpos,
-                                        trust_ends=args.trust_ends, stranded=args.stranded,
-                                        no_extra_clipping=args.no_extra_clipping)
-        write_output(args, transcript_to_reads)
+    with cli.ErrorHandler(), ExitStack() as stack:
+        # written as each read is finished, so a run buffers no row
+        discards = stack.enter_context(ReadDiscardsWriter(args.read_discards)) if args.read_discards else None
+        _run(args, ReadUsage(discards=discards))
 
 
 if __name__ == '__main__':

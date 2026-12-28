@@ -3,25 +3,30 @@
 import os
 import pysam
 import logging
+from typing import NamedTuple
 from collections import namedtuple
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair.gtf_to_bed import gtf_data_to_bed
 from flair.convert_synthetic_to_genome_bed import convert_synthetic_isos, get_paralog_ref, paralog_groups_for_genes
-from flair.identify_prelim_fusions import id_chimeras, scan_genome_alignment
+from flair.identify_prelim_fusions import GeneInfo, GenePos, id_chimeras, scan_genome_alignment
+from flair.prelim_fusion_bed import PrelimFusionLocus, write_prelim_fusion_locus
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.annotation_data import AnnotsByChrom
 from flair.make_synthetic_fusion_reference import make_synthetic_reference
 from flair.read_processing import get_sequence_from_bed
-from flair.pycbio.hgdata.bed import Bed, BedReader
+from flair.pycbio.hgdata.bed import BedReader
 from flair.flair_bed import FlairBed
 from flair.bed_to_gtf import bed_to_gtf
-from flair.isoform_data import make_big_bed
+from flair.isoform_data import make_big_bed, Junc
 from flair.fusion_table import write_fusion_table, write_table
 from flair.flair_transcriptome import DEFAULT_FILTER, parse_filter
 from flair.io_utils import (GenomeFasta, index_bam, index_fasta, keep_or_remove,
                             make_run_temp_dir, run_program)
 from flair.pycbio.sys import fileOps
 from flair.reuse import provenance, record_provenance, reuse_file
+from contextlib import ExitStack
+from flair.read_discards_tsv import ReadDiscardsWriter
+from flair.read_usage import READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage
 from flair.run_checks import (check_annotation, check_option_ranges, check_sample_name, precheck,
                               report_result_count,
                               count_records)
@@ -48,14 +53,16 @@ def add_subparser(subparsers):
                                'not only the chimeric ones: reads are also aligned to annotated transcripts, which '
                                'finds partner pieces the genome alignment leaves clipped.  The chimeric reads taken '
                                'from it are kept as OUTPUT.genome_aligned.chim.bam and '
-                               'OUTPUT.transcriptome_aligned.chim.bam, and reused if they exist: with a different '
-                               'bam, use a new -o or remove them first')
+                               'OUTPUT.transcriptome_aligned.chim.bam, which a later run with this -o reuses '
+                               'when they were made from the same bam, genome, annotation and '
+                               '--min_fragment_size, and makes again otherwise')
     required.add_argument('--sample_name', required=True,
                           help='name of the sample, written as metadata in the output files')
     parser.add_argument('-o', '--output',
                         help='output file name base for FLAIR isoforms, defaults to --sample_name.  The chimeric '
                              'reads bams OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam '
-                             'from an earlier run with this -o are reused, whatever -b and --min_fragment_size are')
+                             'from an earlier run with this -o are reused when that run was given the same -b, '
+                             '-g, -f and --min_fragment_size')
     parser.add_argument('-t', '--threads', type=int, default=12,
                         help='number of threads for minimap2 and for flair transcriptome on the synthetic '
                              'fusion genome (default: %(default)s)')
@@ -120,17 +127,27 @@ def add_subparser(subparsers):
                              'otherwise.  The fusion isoforms can be viewed on the synthetic fusion genome it '
                              'contains.  The chimeric reads bams and OUTPUT.fusions.prelim.bed are beside the '
                              'output and always kept')
+    parser.add_argument('--read_discards', action='store_true',
+                        help='write the chimeric reads this run does not use, '
+                             '<output>.read_discards.tsv: a row of a read, the stage that went no '
+                             'further with it and why.  The counts of <output>.read_usage.tsv are '
+                             'written whatever this is; this names the reads those counts are of.  '
+                             'It is a row per discarded read, which for a large library is a large '
+                             'file: run a region while investigating '
+                             '(docs/source/understanding-results.rst)')
     parser.set_defaults(entry=fusion_cmd)
 
 
 # what a run writes, so that an input that is one of them is rejected before the run
-# starts (precheck).  The bigBed and the two chimeric reads bams are the ones that do
-# not take the compression suffix
+# starts (precheck)
 OUTPUT_TEXT_SUFFIXES = ('.fusions.isoforms.bed', '.fusions.isoforms.gtf', '.fusions.isoforms.fa',
                         '.fusions.isoforms.counts.tsv', '.fusions.isoforms.read.map.tsv',
-                        '.fusions.aaseq.tsv', '.fusions.tsv', '.fusions.prelim.bed')
+                        '.fusions.aaseq.tsv', '.fusions.tsv',
+                        READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
+# the files written under their plain names, whatever --compress: the preliminary
+# fusions are a text file among them, written and read by name beside the output
 OUTPUT_BINARY_SUFFIXES = ('.fusions.isoforms.bb', '.genome_aligned.chim.bam',
-                          '.transcriptome_aligned.chim.bam')
+                          '.transcriptome_aligned.chim.bam', '.fusions.prelim.bed')
 
 
 def fusion_cmd(args):
@@ -157,7 +174,8 @@ def fusion_cmd(args):
                   min_dist_between_breakpoints=args.min_dist_between_breakpoints,
                   frac_support=args.frac_support, subset_filter=args.filter, quality=args.quality,
                   max_partners=args.max_partners, transcriptome_alignment=not args.no_transcriptome_alignment,
-                  keep_intermediate=args.keep_intermediate, temp_dir=args.temp_dir)
+                  keep_intermediate=args.keep_intermediate, temp_dir=args.temp_dir,
+                  read_discards=args.read_discards)
 
 def report_nofusions(outputprefix):
     # the empty outputs; the run goes on to report the fusion count, which states
@@ -190,15 +208,30 @@ CANONICAL_MOTIFS = {"GT/AG", "GC/AG", "AT/AC"}
 NONCANONICAL_MIN_SHARE = 0.5
 
 
+def _breakpoints_within(fusiontobp, chrom, start, end):
+    "the breakpoints of a fusion contig that lie strictly inside an interval on it"
+    return [bp for bp in fusiontobp.get(chrom, ()) if start < bp < end]
+
+
+def is_primary(a):
+    return a.is_mapped and not a.is_secondary and not a.is_supplementary
+
+
+def _count_crossing_reads(aligns, fusiontobp, crossing):
+    "each primary alignment counted against every breakpoint it spans"
+    for a in aligns:
+        if is_primary(a):
+            for bp in _breakpoints_within(fusiontobp, a.reference_name, a.reference_start, a.reference_end):
+                crossing[(a.reference_name, bp)] += 1
+
+
 def count_breakpoint_reads(bam, fusiontobp):
-    """fusion contig -> the number of reads aligned across its breakpoint"""
-    crossing = {f: 0 for f in fusiontobp}
+    """(fusion contig, breakpoint) -> the number of reads aligned across that
+    breakpoint.  A fusion of three genes has two of them, and a read can cross
+    either or both"""
+    crossing = {(contig, bp): 0 for contig, bps in fusiontobp.items() for bp in bps}
     with pysam.AlignmentFile(bam, 'rb') as aligns:
-        for a in aligns:
-            if a.is_mapped and not a.is_secondary and not a.is_supplementary:
-                breakpoint = fusiontobp.get(a.reference_name)
-                if breakpoint is not None and a.reference_start < breakpoint < a.reference_end:
-                    crossing[a.reference_name] += 1
+        _count_crossing_reads(aligns, fusiontobp, crossing)
     return crossing
 
 
@@ -217,19 +250,35 @@ def select_junctions(junctions, fusiontobp, crossing):
         # for synthetic alignment, all junctions should be '+'
         if bed.name.split('_')[-1] in CANONICAL_MOTIFS and bed.strand == '+':
             good_sj.append(bed.toRow())
-            breakpoint = fusiontobp.get(bed.chrom)
-            if breakpoint is not None and bed.chromStart < breakpoint < bed.chromEnd:
-                has_canonical_bp.add(bed.chrom)
+            has_canonical_bp.update((bed.chrom, bp) for bp in
+                                    _breakpoints_within(fusiontobp, bed.chrom, bed.chromStart, bed.chromEnd))
     for bed in junctions:
-        breakpoint = fusiontobp.get(bed.chrom)
-        if breakpoint is not None and bed.chrom not in has_canonical_bp and bed.chromStart < breakpoint < bed.chromEnd \
-                and bed.score >= NONCANONICAL_MIN_SHARE * crossing.get(bed.chrom, 0):
+        if _supports_a_breakpoint(bed, fusiontobp, has_canonical_bp, crossing):
             good_sj.append(bed.toRow())
     return good_sj
 
 
+def _supports_a_breakpoint(bed, fusiontobp, has_canonical_bp, crossing):
+    """is this junction the support of a breakpoint no canonical junction crosses:
+    NONCANONICAL_MIN_SHARE of the reads crossing that breakpoint.  A junction
+    crossing two breakpoints of a three gene fusion is written once"""
+    for bp in _breakpoints_within(fusiontobp, bed.chrom, bed.chromStart, bed.chromEnd):
+        if ((bed.chrom, bp) not in has_canonical_bp
+                and bed.score >= NONCANONICAL_MIN_SHARE * crossing.get((bed.chrom, bp), 0)):
+            return True
+    return False
+
+
 Annotation = namedtuple('Annotation', ['genetoinfo', 'genetoname', 'chrom_to_gene_pos', 'gene_to_all_exons',
                                        'juncs_to_gene', 'intronLocs', 'intronToGenome', 'gene_to_paralogs'])
+
+
+def _align_and_sort(mm2_cmd, filter_cmd, out_bam):
+    "the alignment, filtered to chimeric records, sorted into out_bam"
+    unsorted_sam = out_bam + '.unsorted.sam'
+    run_program([mm2_cmd, filter_cmd], stdout=unsorted_sam)
+    run_program([('samtools', 'sort', '-o', out_bam, unsorted_sam)])
+    os.remove(unsorted_sam)
 
 
 def align_reads_to_transcripts(genome, gtf_data, output, work, reads_fa, nreads, threads, min_fragment_size):
@@ -247,10 +296,7 @@ def align_reads_to_transcripts(genome, gtf_data, output, work, reads_fa, nreads,
 
     filter_cmd = ('samtools', 'view', '-hF', '0x104', '-e', '[SA] != ""')
     with fileOps.AtomicFileCreate(transcriptchimbam) as tmp_bam:
-        unsorted_sam = tmp_bam + '.unsorted.sam'
-        run_program([mm2_cmd, filter_cmd], stdout=unsorted_sam)
-        run_program([('samtools', 'sort', '-o', tmp_bam, unsorted_sam)])
-        os.remove(unsorted_sam)
+        _align_and_sort(mm2_cmd, filter_cmd, tmp_bam)
     os.remove(reads_fa)
     index_bam(transcriptchimbam)
 
@@ -274,10 +320,12 @@ def make_chimeric_bams(genome, gtf_data, annot_gtf, genome_aligned_bam, output, 
     transcriptchimbam = output + '.transcriptome_aligned.chim.bam'
     genome_prov, transcript_prov = _chimeric_bam_provenances(genome, annot_gtf, genome_aligned_bam,
                                                              min_fragment_size)
-    make_chim = not reuse_file(genomechimbam, genome_prov,
+    # the BAMs are read by region, so one whose index was removed is made again
+    make_chim = not reuse_file(genomechimbam, genome_prov, beside=('.bai',),
                                what="the genome alignment's chimeric reads")
     align_to_transcripts = transcriptome_alignment and not reuse_file(
-        transcriptchimbam, transcript_prov, what='the chimeric alignments to the annotated transcripts')
+        transcriptchimbam, transcript_prov, beside=('.bai',),
+        what='the chimeric alignments to the annotated transcripts')
     transcriptome_reads_fa = work + '.transcriptome_reads.fa'
     transcriptome_reads = None
     if make_chim or transcriptome_alignment:
@@ -296,46 +344,46 @@ def make_chimeric_bams(genome, gtf_data, annot_gtf, genome_aligned_bam, output, 
 
 
 def parse_gtf(gtf_data):
-    """From the parsed annotation (GtfData): gene -> [chrom, start, end, strand,
-    transcript 5' ends], gene -> transcript -> exons, gene -> name, chrom -> genes'
-    (start, end, strand, gene), and chrom -> an empty junction dict.  A gene spans its
-    transcripts on the chromosome of its first one"""
+    """From the parsed annotation (GtfData): gene -> GeneInfo, gene -> transcript ->
+    exons, gene -> name, chrom -> genes' (start, end, strand, gene), and chrom -> an
+    empty junction dict.  A gene spans its transcripts on the chromosome of its first
+    one"""
     genetoinfo, genetoexons, genetoname = {}, {}, {}
     chrom_to_gene_pos, juncs_to_gene = {}, {}
     for transcript in gtf_data.transcripts:
         gene_id = transcript.gene_id
         if gene_id not in genetoinfo:
-            genetoinfo[gene_id] = [transcript.chrom, transcript.start, transcript.end, transcript.strand, []]
+            genetoinfo[gene_id] = GeneInfo(transcript.chrom, transcript.start, transcript.end, transcript.strand)
             genetoname[gene_id] = transcript.gene_name if transcript.gene_name else gene_id
             juncs_to_gene.setdefault(transcript.chrom, {})
         info = genetoinfo[gene_id]
         # a transcript of the gene on another chromosome is left out of its bounds
-        if transcript.chrom == info[0]:
-            info[1], info[2] = min(info[1], transcript.start), max(info[2], transcript.end)
-            info[4].append(transcript.start if transcript.strand == '+' else transcript.end)
+        if transcript.chrom == info.chrom:
+            info.start, info.end = min(info.start, transcript.start), max(info.end, transcript.end)
+            info.tss.append(transcript.start if transcript.strand == '+' else transcript.end)
             if len(transcript.exons) > 0:
                 genetoexons.setdefault(gene_id, {})[transcript.transcript_id] = [(e.start, e.end)
                                                                                  for e in transcript.exons]
-    for gene_id, (chrom, start, end, strand, _) in genetoinfo.items():
-        chrom_to_gene_pos.setdefault(chrom, []).append((start, end, strand, gene_id))
+    for gene_id, info in genetoinfo.items():
+        chrom_to_gene_pos.setdefault(info.chrom, []).append(GenePos(info.start, info.end, info.strand, gene_id))
     for chrom in chrom_to_gene_pos:
         chrom_to_gene_pos[chrom] = sorted(chrom_to_gene_pos[chrom])
     return genetoinfo, genetoexons, genetoname, chrom_to_gene_pos, juncs_to_gene
 
 
 def merge_exons(exons):
-    "sorted exons merged where they overlap"
+    "sorted exons merged where they overlap, as PosRanges"
     newexons = []
     laststart, lastend = -1, -1
     for s, e in exons:
         if s > lastend:
             if laststart != -1:
-                newexons.append((laststart, lastend))
+                newexons.append(PosRange(laststart, lastend))
             laststart, lastend = s, e
         else:
             lastend = max(lastend, e)
     if laststart != -1:
-        newexons.append((laststart, lastend))
+        newexons.append(PosRange(laststart, lastend))
     return newexons
 
 
@@ -345,30 +393,38 @@ def gene_exons_and_junctions(genetoexons, genetoinfo, juncs_to_gene):
     gene_to_all_exons = {}
     for gene in genetoexons:
         allexons = set()
-        chrom = genetoinfo[gene][0]
+        chrom = genetoinfo[gene].chrom
         for t in genetoexons[gene]:
-            exons = sorted(list(genetoexons[gene][t]))
+            exons = [PosRange(*exon) for exon in sorted(genetoexons[gene][t])]
             allexons.update(set(exons))
             for x in range(len(exons) - 1):
-                juncs_to_gene[chrom].setdefault((exons[x][1], exons[x + 1][0]), set()).add(gene)
+                juncs_to_gene[chrom].setdefault(Junc(exons[x].end, exons[x + 1].start), set()).add(gene)
         gene_to_all_exons[gene] = merge_exons(sorted(list(allexons)))
     return gene_to_all_exons
+
+
+class SpliceSiteLoc(NamedTuple):
+    "a splice site or transcript end, at tpos in the transcript, with the genomic interval around it"
+    tpos: int
+    start: int
+    end: int
 
 
 def intron_locs(exons, strand):
     """transcript positions of a transcript's splice sites, with its two ends, each with
     the genomic interval around it: the intron, or 500 bases past an end"""
-    myexons = sorted(exons)
-    mylocs = [[0, myexons[0][0] - 500, myexons[0][0]]]  # add start of transcript
+    myexons = [PosRange(*exon) for exon in sorted(exons)]
+    mylocs = [SpliceSiteLoc(0, myexons[0].start - 500, myexons[0].start)]  # add start of transcript
     runningtot = 0
     for i in range(len(myexons) - 1):
-        runningtot += myexons[i][1] - myexons[i][0]  # add size of last exon
-        mylocs.append([runningtot, myexons[i][1], myexons[i + 1][0]])  # add intron
-    runningtot += myexons[-1][1] - myexons[-1][0]
-    mylocs.append([runningtot, myexons[-1][1], myexons[-1][1] + 500])
+        runningtot += len(myexons[i])  # add size of last exon
+        mylocs.append(SpliceSiteLoc(runningtot, myexons[i].end, myexons[i + 1].start))  # add intron
+    runningtot += len(myexons[-1])
+    mylocs.append(SpliceSiteLoc(runningtot, myexons[-1].end, myexons[-1].end + 500))
     if strand == '-':
-        mylocs = [[runningtot - mylocs[x][0], mylocs[x][1], mylocs[x][2]] for x in range(len(mylocs))]
-    return sorted([x[0] for x in mylocs]), {x[0]: (x[1], x[2]) for x in mylocs}
+        # transcript positions are from the transcript's own 5' end
+        mylocs = [loc._replace(tpos=runningtot - loc.tpos) for loc in mylocs]
+    return sorted([loc.tpos for loc in mylocs]), {loc.tpos: PosRange(loc.start, loc.end) for loc in mylocs}
 
 
 def read_annotation(gtf_data):
@@ -378,7 +434,7 @@ def read_annotation(gtf_data):
     gene_to_all_exons = gene_exons_and_junctions(genetoexons, genetoinfo, juncs_to_gene)
     intronLocs, intronToGenome = {}, {}
     for g in genetoexons:
-        strand = genetoinfo[g][3]
+        strand = genetoinfo[g].strand
         for t in genetoexons[g]:
             intronLocs[t], intronToGenome[t] = intron_locs(genetoexons[g][t], strand)
     gene_to_paralogs = paralog_groups_for_genes(
@@ -387,36 +443,59 @@ def read_annotation(gtf_data):
                       intronLocs, intronToGenome, gene_to_paralogs)
 
 
-def write_prelim_fusions(combchim, bedfile):
-    """write the preliminary fusions' loci to bedfile, their reads the score, capped at 1000 as
-    a BED score is, and the last column, and return their reads"""
+def _write_fusion_loci(bedout, prelim):
+    "a preliminary fusion's loci, one row each, in fusion order"
+    genes = tuple(piece.gene for piece in prelim.pieces)
+    for piece in prelim.pieces:
+        strand = '+' if piece.pos5 < piece.pos3 else '-'
+        start, end = sorted((piece.pos5, piece.pos3))
+        write_prelim_fusion_locus(bedout, PrelimFusionLocus(piece.gene, genes, piece.chrom, start, end,
+                                                            strand, prelim.tss_dist, len(prelim.reads)))
+
+
+def write_prelim_fusions(prelim_fusions, bedfile):
+    "write the preliminary fusions' loci to bedfile and return their reads"
     fusionreads = set()
     with fileOps.AtomicFileOpen(bedfile) as bedout:
-        for f in combchim:
-            fusionreads.update(combchim[f]['reads'])
-            genes = f.split('__')
-            startdiststr = ','.join([str(x) for x in combchim[f]['disttostart']])
-            for g in genes:
-                strand = '+' if combchim[f][g][1] < combchim[f][g][2] else '-'
-                positions = sorted(combchim[f][g][1:])
-                Bed(combchim[f][g][0], positions[0], positions[1],
-                    name=g + '__' + '--'.join(genes), score=len(combchim[f]['reads']), strand=strand,
-                    # the reads again, as a BED score is capped at 1000
-                    extraCols=[startdiststr, str(len(combchim[f]['reads']))]).write(bedout)
+        _write_prelim_fusion_loci(prelim_fusions, bedout, fusionreads)
     return fusionreads
+
+
+def _write_prelim_fusion_loci(prelim_fusions, bedout, fusionreads):
+    "each preliminary fusion's loci, its reads added to fusionreads"
+    for prelim in prelim_fusions.values():
+        fusionreads.update(prelim.reads)
+        _write_fusion_loci(bedout, prelim)
+
+
+def _is_unwritten_fusion_read(a, fusionreads, seenreads):
+    "is this a primary alignment of a fusion read whose sequence is not written yet"
+    return (not a.is_secondary and not a.is_supplementary
+            and a.query_name in fusionreads and a.query_name not in seenreads)
+
+
+def _write_unseen_reads(out_fa, bamfile, fusionreads, seenreads):
+    "the sequences of the fusion reads of bamfile that no earlier bam supplied"
+    for a in bamfile:
+        if _is_unwritten_fusion_read(a, fusionreads, seenreads):
+            out_fa.write('>' + a.query_name + '\n' + a.get_forward_sequence() + '\n')
+            seenreads.add(a.query_name)
+
+
+def _write_reads_of_bam(out_fa, bam, fusionreads, seenreads):
+    with pysam.AlignmentFile(bam, 'rb') as bamfile:
+        _write_unseen_reads(out_fa, bamfile, fusionreads, seenreads)
+
+
+def _write_reads_of_bams(out_fa, bams, fusionreads, seenreads):
+    for bam in bams:
+        _write_reads_of_bam(out_fa, bam, fusionreads, seenreads)
 
 
 def write_fusion_reads(fusionreads, bams, fasta):
     "the sequences of fusionreads, from the first of the chimeric read bams containing each, to fasta"
-    seenreads = set()
     with fileOps.AtomicFileOpen(fasta) as out_fa:
-        for bam in bams:
-            with pysam.AlignmentFile(bam, 'rb') as bamfile:
-                for a in bamfile:
-                    if not a.is_secondary and not a.is_supplementary and a.query_name in fusionreads \
-                            and a.query_name not in seenreads:
-                        out_fa.write('>' + a.query_name + '\n' + a.get_forward_sequence() + '\n')
-                        seenreads.add(a.query_name)
+        _write_reads_of_bams(out_fa, bams, fusionreads, set())
 
 
 def make_synthetic_genome(annot_gtf, gtf_data, genome, prelim_bed, work):
@@ -429,28 +508,39 @@ def make_synthetic_genome(annot_gtf, gtf_data, genome, prelim_bed, work):
     return True
 
 
-def is_primary(a):
-    return a.is_mapped and not a.is_secondary and not a.is_supplementary
+def _matched_and_inserted(a):
+    "the bases an alignment matches and the bases it inserts"
+    counts = a.get_cigar_stats()[0]
+    return counts[pysam.CIGAR_OPS.CMATCH], counts[pysam.CIGAR_OPS.CINS]
+
+
+def _matches_more_bases(nosplice, withsplice):
+    "does the alignment without splicing match more bases with fewer insertions"
+    nosplice_match, nosplice_insert = _matched_and_inserted(nosplice)
+    withsplice_match, withsplice_insert = _matched_and_inserted(withsplice)
+    return nosplice_match > withsplice_match and nosplice_insert < withsplice_insert
+
+
+def _primary_alignments(bam):
+    "read name -> its primary alignment in bam"
+    with pysam.AlignmentFile(bam, 'rb') as bamfile:
+        return {a.query_name: a for a in bamfile if is_primary(a)}
+
+
+def _take_better_alignments(rname_to_read, bamfile):
+    "each alignment of bamfile that no alignment is recorded for, or that improves on one"
+    for a in bamfile:
+        if is_primary(a) and (a.query_name not in rname_to_read
+                              or _matches_more_bases(a, rname_to_read[a.query_name])):
+            rname_to_read[a.query_name] = a
 
 
 def choose_synthetic_alignments(withsplice_bam, nosplice_bam):
     """read -> its alignment to the synthetic genome: with splicing, or without when that
     matches more bases with fewer insertions"""
-    rname_to_read = {}
-    with pysam.AlignmentFile(withsplice_bam, 'rb') as bamfile:
-        for a in bamfile:
-            if is_primary(a):
-                rname_to_read[a.query_name] = a
+    rname_to_read = _primary_alignments(withsplice_bam)
     with pysam.AlignmentFile(nosplice_bam, 'rb') as bamfile:
-        for a in bamfile:
-            if is_primary(a):
-                if a.query_name not in rname_to_read:
-                    rname_to_read[a.query_name] = a
-                else:
-                    nosplice_match, nosplice_insert = a.get_cigar_stats()[0][0], a.get_cigar_stats()[0][1]
-                    withsplice_stats = rname_to_read[a.query_name].get_cigar_stats()[0]
-                    if nosplice_match > withsplice_stats[0] and nosplice_insert < withsplice_stats[1]:
-                        rname_to_read[a.query_name] = a
+        _take_better_alignments(rname_to_read, bamfile)
     return rname_to_read
 
 
@@ -475,18 +565,24 @@ def align_to_synthetic_genome(work, freadsname, min_fragment_size, threads):
                   work + '.synthetic_aligned.unsorted.bam')])
 
 
+def _call_junctions(work, out_bed):
+    "intron-prospector over the synthetic alignments, every junction it finds"
+    ipcmd = ('intron-prospector', f'--genome-fasta={work}.synthetic_fusion_genome.fa',
+             f'--intron-bed6={out_bed}', '-C', '0.0', '--sj-filter=all',
+             f'{work}.synthetic_aligned.bam')
+    run_program([ipcmd])
+
 def write_synthetic_junctions(work):
     "WORK.synthetic_aligned.SJ.bed: the junctions of the synthetic alignments to pass flair transcriptome"
     logging.info('finding the splice sites of the synthetic alignments')
     with fileOps.AtomicFileCreate(f'{work}.synthetic_aligned.IPSJ.bed') as tmp_bed:
-        ipcmd = ('intron-prospector', f'--genome-fasta={work}.synthetic_fusion_genome.fa',
-                 f'--intron-bed6={tmp_bed}', '-C', '0.0', '--sj-filter=all',
-                 f'{work}.synthetic_aligned.bam')
-        run_program([ipcmd])
+        _call_junctions(work, tmp_bed)
 
+    # a fusion of three genes has a row per breakpoint on one contig: keeping one
+    # position per contig left the junction across the first breakpoint unreported
     fusiontobp = {}
     for bed in BedReader(f'{work}.synthetic_breakpoint_loc.bed', numStdCols=3):
-        fusiontobp[bed.chrom] = bed.chromStart
+        fusiontobp.setdefault(bed.chrom, []).append(bed.chromStart)
 
     crossing = count_breakpoint_reads(f'{work}.synthetic_aligned.bam', fusiontobp)
     # rawScores: the score is intron-prospector's read count, kept as it is rather
@@ -540,15 +636,20 @@ def run_synthetic_transcriptome(work, sample_name, threads, frac_support, subset
     run_program(transcriptome_command)
 
 
+def _write_named_records(in_fa, out, names):
+    "the records of in_fa whose name is in names"
+    keeping = False
+    for line in open(in_fa):
+        if line[0] == '>':
+            keeping = line[1:].rstrip() in names
+        if keeping:
+            out.write(line)
+
+
 def filter_fasta(in_fa, out_fa, names):
     "the records of in_fa named in names, to out_fa"
     with open_fasta_output(out_fa) as out:
-        good = False
-        for line in open(in_fa):
-            if line[0] == '>':
-                good = line[1:].rstrip() in names
-            if good:
-                out.write(line)
+        _write_named_records(in_fa, out, names)
 
 
 def filter_by_first_column(in_tsv, out_tsv, names, header=False):
@@ -586,10 +687,54 @@ def write_final_fusions(output, work, genome, min_dist_between_breakpoints, gene
         make_big_bed(genome_fa, output + '.fusions.isoforms')
 
 
+def _preliminary_fusions(annot, usage, output, transcriptome_reads, *, min_support, max_loci,
+                         max_dist_to_tss, max_partners, quality, transcriptome_alignment):
+    """The preliminary fusions of the chimeric reads, from only the reads that needed
+    aligning to transcripts, as a bam left by an earlier run may contain others.  A read
+    aligned to the genome in one piece is left out, and with it a fusion from a deletion
+    between genes closer than the genome aligner's maximum intron length, which aligns to
+    the genome as one spliced read."""
+    logging.info('finding preliminary fusions')
+    return id_chimeras(output + '.genome_aligned.chim.bam', annot, min_support, usage,
+                       max_loci=max_loci,
+                       max_dist_to_tss=max_dist_to_tss, max_partners=max_partners,
+                       transcriptome_bam=output + '.transcriptome_aligned.chim.bam' if transcriptome_alignment else None,
+                       min_mapq=quality, transcriptome_reads=transcriptome_reads)
+
+
+def _detect_in_run_dir(run_dir, usage, gtf_data, *, genome, annot_gtf, genome_aligned_bam, sample_name,
+                       output, threads, min_fragment_size, min_support, max_loci, max_dist_to_tss,
+                       min_dist_between_breakpoints, keep_intermediate, frac_support, subset_filter,
+                       quality, transcriptome_alignment, max_partners):
+    "the run itself, with its intermediate files under run_dir"
+    work = run_dir + os.path.basename(output)
+    transcriptome_reads = make_chimeric_bams(genome, gtf_data, annot_gtf, genome_aligned_bam, output, work,
+                                             threads, min_fragment_size, transcriptome_alignment)
+    annot = read_annotation(gtf_data)
+    prelim_fusions = _preliminary_fusions(annot, usage, output, transcriptome_reads,
+                                          min_support=min_support, max_loci=max_loci,
+                                          max_dist_to_tss=max_dist_to_tss, max_partners=max_partners,
+                                          quality=quality,
+                                          transcriptome_alignment=transcriptome_alignment)
+    fusionreads = write_prelim_fusions(prelim_fusions, output + '.fusions.prelim.bed')
+    if os.path.getsize(output + '.fusions.prelim.bed') > 0:
+        find_fusion_isoforms(fusionreads, annot_gtf, gtf_data, genome, output, work, sample_name, threads,
+                             min_fragment_size, min_dist_between_breakpoints, frac_support, subset_filter,
+                             transcriptome_alignment, annot.genetoname,
+                             run_dir=run_dir, keep_intermediate=keep_intermediate)
+    else:
+        report_nofusions(output)
+    usage.write(compressed_path(output + READ_USAGE_SUFFIX))
+    report_result_count('fusion', count_records(compressed_path(output + '.fusions.tsv')) - 1,
+                        remedy='check that the reads are stranded and aligned with minimap2 -ax splice, or '
+                        'lower --min_support')
+
+
 def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output, threads,
                   min_fragment_size, min_support, max_loci, max_dist_to_tss,
                   min_dist_between_breakpoints, keep_intermediate, temp_dir=None, frac_support=0.05,
-                  subset_filter=DEFAULT_FILTER, quality=10, transcriptome_alignment=True, max_partners=1000):
+                  subset_filter=DEFAULT_FILTER, quality=10, transcriptome_alignment=True, max_partners=1000,
+                  read_discards=False):
     # fusion detection relies on stranded reads, as the help and docs state: a read's pieces
     # are ordered 5' to 3' by their position in the read
     # parsed once for everything that needs the annotation.  Without CDS records,
@@ -598,35 +743,22 @@ def detectfusions(*, genome, annot_gtf, genome_aligned_bam, sample_name, output,
     gtf_data = gtf_data_parser(annot_gtf, attrs=GtfAttrsSet.FLAIR, include_features=TRANSCRIPT_EXON_FEATURES)
     check_annotation(gtf_data, genome)
     # the intermediate files go in a directory of this run's own, removed at the end
-    # unless they were asked for.  The chimeric reads bams and the preliminary fusions
+    # unless they were requested.  The chimeric reads bams and the preliminary fusions
     # are beside the output, where a later run finds them
     run_dir = make_run_temp_dir(output, temp_dir)
     logging.info(f'temporary files in {run_dir}')
-    with keep_or_remove(run_dir, keep_intermediate):
-        work = run_dir + os.path.basename(output)
-        transcriptome_reads = make_chimeric_bams(genome, gtf_data, annot_gtf, genome_aligned_bam, output, work,
-                                                 threads, min_fragment_size, transcriptome_alignment)
-        annot = read_annotation(gtf_data)
-        logging.info('finding preliminary fusions')
-        # only the reads that needed aligning to transcripts, as a bam left by an earlier
-        # run may contain others.  A read aligned to the genome in one piece is left out, and
-        # with it a fusion from a deletion between genes closer than the genome aligner's
-        # maximum intron length, which aligns to the genome as one spliced read
-        prelim_fusions = id_chimeras(output + '.genome_aligned.chim.bam', annot, min_support, max_loci=max_loci,
-                                     max_dist_to_tss=max_dist_to_tss, max_partners=max_partners,
-                                     transcriptome_bam=output + '.transcriptome_aligned.chim.bam' if transcriptome_alignment else None,
-                                     min_mapq=quality, transcriptome_reads=transcriptome_reads)
-        fusionreads = write_prelim_fusions(prelim_fusions, output + '.fusions.prelim.bed')
-        if os.path.getsize(output + '.fusions.prelim.bed') > 0:
-            find_fusion_isoforms(fusionreads, annot_gtf, gtf_data, genome, output, work, sample_name, threads,
-                                 min_fragment_size, min_dist_between_breakpoints, frac_support, subset_filter,
-                                 transcriptome_alignment, annot.genetoname,
-                                 run_dir=run_dir, keep_intermediate=keep_intermediate)
-        else:
-            report_nofusions(output)
-        report_result_count('fusion', count_records(compressed_path(output + '.fusions.tsv')) - 1,
-                            remedy='check that the reads are stranded and aligned with minimap2 -ax splice, or '
-                            'lower --min_support')
+    with keep_or_remove(run_dir, keep_intermediate), ExitStack() as stack:
+        discards = (stack.enter_context(ReadDiscardsWriter(compressed_path(output + READ_DISCARDS_SUFFIX)))
+                    if read_discards else None)
+        _detect_in_run_dir(run_dir, ReadUsage(sample=sample_name, discards=discards), gtf_data,
+                           genome=genome, annot_gtf=annot_gtf, genome_aligned_bam=genome_aligned_bam,
+                           sample_name=sample_name, output=output, threads=threads,
+                           min_fragment_size=min_fragment_size, min_support=min_support,
+                           max_loci=max_loci, max_dist_to_tss=max_dist_to_tss,
+                           min_dist_between_breakpoints=min_dist_between_breakpoints,
+                           keep_intermediate=keep_intermediate, frac_support=frac_support,
+                           subset_filter=subset_filter, quality=quality,
+                           transcriptome_alignment=transcriptome_alignment, max_partners=max_partners)
 
 
 def find_fusion_isoforms(fusionreads, annot_gtf, gtf_data, genome, output, work, sample_name, threads,

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Copy a FASTA to stdout, then add reads spliced over a semi-canonical intron.
+
+An intron that is neither annotated nor GT-AG, such as GC-AG or AT-AC, is only weak
+evidence of a read's strand: a read stranded by such an intron alone is dropped
+unless --trust_junctions is given, which takes the strand of every input junction
+without checking the motif.  Every junction of the test reads is GT-AG, so no read
+was stranded this way and --trust_junctions changed nothing.
+
+The intron must also be in the junction set given to the run: one in neither the
+annotation nor that set has no support, so correction discards the read before the
+motif is read at all.  The targets derive their junctions from the BAM with
+intron-prospector, which calls this intron from the added reads and names it GC/AG.
+
+Each site is CHROM:DONOR-ACCEPTOR in a sites file, DONOR and ACCEPTOR being the
+intron's zero-based half-open bounds.  A site whose motif is canonical is an error,
+since a read over it would be stranded whatever --trust_junctions is.
+"""
+import argparse
+import sys
+import pysam
+
+# the donor and acceptor dinucleotides of a canonical intron, by strand, as they read
+# on the + strand of the genome (_CANONICAL_MOTIFS in src/flair/junction_correct.py)
+CANONICAL_MOTIFS = (('GT', 'AG'), ('CT', 'AC'))
+
+
+def parse_args():
+    desc = "copy a FASTA, adding reads spliced over a semi-canonical intron"
+    parser = argparse.ArgumentParser(description=desc)
+    parser.add_argument('genome', help="genome FASTA, indexed")
+    parser.add_argument('sites_file', help="file of CHROM:DONOR-ACCEPTOR introns, one per line")
+    parser.add_argument('--flank', type=int, default=400,
+                        help="bases of exon each side of the intron (default: %(default)s)")
+    parser.add_argument('--reads_per_site', type=int, default=5,
+                        help="reads added for each intron (default: %(default)s)")
+    return parser.parse_args()
+
+
+def read_sites(sites_file):
+    "the introns as (chrom, donor, acceptor), ignoring blank lines and comments"
+    sites = []
+    for line in open(sites_file):
+        text = line.split('#')[0].strip()
+        if text:
+            chrom, span = text.split(':')
+            donor, acceptor = span.split('-')
+            sites.append((chrom, int(donor), int(acceptor)))
+    return sites
+
+
+def intron_motif(genome, chrom, donor, acceptor):
+    return genome.fetch(chrom, donor, donor + 2).upper(), genome.fetch(chrom, acceptor - 2, acceptor).upper()
+
+
+def check_site_is_semicanonical(genome, site, sites_file):
+    "the intron's motif is not a canonical one, so its strand is weak evidence"
+    chrom, donor, acceptor = site
+    motif = intron_motif(genome, chrom, donor, acceptor)
+    if motif in CANONICAL_MOTIFS:
+        raise SystemExit(f"{sites_file}: the intron {chrom}:{donor}-{acceptor} is "
+                         f"{motif[0]}..{motif[1]}, which is canonical, so a read over it is "
+                         f"stranded whether or not --trust_junctions is given; give an intron "
+                         f"of another motif, such as GC..AG")
+
+
+def write_site_reads(out, genome, site, flank, reads_per_site):
+    "two-exon reads spliced over the intron, whose only junction it is"
+    chrom, donor, acceptor = site
+    seq = (genome.fetch(chrom, donor - flank, donor).upper()
+           + genome.fetch(chrom, acceptor, acceptor + flank).upper())
+    for num in range(reads_per_site):
+        out.write(f'>semicanonical-{chrom}-{donor}-{num}\n{seq}\n')
+
+
+def main():
+    args = parse_args()
+    sites = read_sites(args.sites_file)
+    genome = pysam.FastaFile(args.genome)
+    for site in sites:
+        check_site_is_semicanonical(genome, site, args.sites_file)
+    sys.stdout.write(sys.stdin.read())
+    for site in sites:
+        write_site_reads(sys.stdout, genome, site, args.flank, args.reads_per_site)
+
+
+main()

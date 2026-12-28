@@ -1,3 +1,4 @@
+sample_id	condition	batch	bam
 A1	A	b0	output/basic.reads.1.genome_aligned.bam
 A2	A	b0	output/basic.reads.2.genome_aligned.bam
 A3	A	b0	output/basic.reads.3.genome_aligned.bam

@@ -1,24 +1,41 @@
 #!/usr/bin/env python3
-"""Copy a TSV from stdin to stdout, rounding numeric fields to N significant digits.
+"""Copy a TSV from stdin to stdout, rounding fractional fields to N significant digits.
 
 R's results are not bit-identical when the same samples arrive in a different column
 order, differing in the last printed digit, so comparing two such runs field for
 field fails on floating point rather than on anything meaningful.  Rounding first
 compares what the numbers say rather than how they last rounded.
+
+An integer field is left exact.  Every numeric field was rounded, to two significant
+digits, so a read count and a coordinate were compared that way too: 889 and 894 both
+printed 8.9e+2, and starts a quarter of a megabase apart both printed 2.5e+7.
+
+Two digits remains the default for the fractional fields.  R prints three significant
+digits and its noise is in the third, so a p-value of 7.74e-56 is 7.73e-56 from the
+same data in another column order; there is no value between that separates the noise
+from a real difference.  The comparison is therefore coarse for those columns, and is
+made only where a test changes R's input column order.
 """
 import argparse
 import sys
 from decimal import Decimal
 
 def parse_args():
-    desc = "round numeric TSV fields to a number of significant digits"
+    desc = "round numeric TSV fields to the given number of significant digits"
     parser = argparse.ArgumentParser(description=desc)
     parser.add_argument('--sig_digits', type=int, default=2,
                         help="significant digits to keep (default: %(default)s)")
     return parser.parse_args()
 
+def is_integer_field(field):
+    "an integer written without a point or an exponent, such as a count or a coordinate"
+    return ('.' not in field) and ('e' not in field) and ('E' not in field)
+
+
 def round_field(field, sig_digits):
-    "the field rounded, or unchanged when it is not a number"
+    "the field rounded, or unchanged when it is an integer or is not a number"
+    if is_integer_field(field):
+        return field
     try:
         value = Decimal(field)
     except Exception:

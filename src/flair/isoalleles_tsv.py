@@ -14,7 +14,7 @@ sequences: one row per sequence, an isoform's group with the variants applied
   terminal_exon_somatic_added   the terminal-exon somatic variants also applied
   productivity                  PRO, PTC, NST or NGO, as flair transcriptome calls it
   productivity_note             why there is no ORF or no stop, if so
-  aaseq_id                      the protein's id: the isoform's own, or FLPV and a hash
+  aaseq_id                      the protein's id, FLPV and a hash of its sequence
   protein_change                the changes from the isoform's own protein
   somatic_protein_change        the changes from the same haplotype's protein
                                 without the somatic variants

@@ -36,6 +36,21 @@ read_counts <- function(matrixFile) {
   read.table(matrixFile, header = TRUE, sep = "\t", row.names = 1, check.names = FALSE)
 }
 
+# Function giving the name DESeq2 fitted the comparison under.  model.matrix builds
+# the design matrix column names with make.names, so a condition name containing
+# anything outside [A-Za-z0-9._] (MCF-7, A-549) is spelled differently in
+# resultsNames than in the sample info, and results() stopped with "subscript
+# contains invalid names" after DESeq had fitted
+coefficient_name <- function(dds, condition_a, condition_b) {
+  name <- paste0("condition_", make.names(condition_b), "_vs_", make.names(condition_a))
+  if (!(name %in% resultsNames(dds))) {
+    stop(sprintf(paste("DESeq2 fitted no coefficient %s for conditions %s and %s; it fitted: %s.",
+                       "flair diffexp selects the two conditions, so this is a bug; please report it"),
+                 name, condition_a, condition_b, paste(resultsNames(dds), collapse = ", ")))
+  }
+  name
+}
+
 # Function to check that the counts columns and the formula rows name the same samples
 check_sample_names <- function(countData, colData, matrixFile, formulaFile) {
   if (!identical(colnames(countData), rownames(colData))) {
@@ -80,7 +95,7 @@ run_deseq_analysis <- function(args) {
   dds <- DESeqDataSetFromMatrix(countData = countData, colData = colData, design = design)
   dds$condition <- relevel(dds$condition, ref=condition_a)
   dds <- DESeq(dds)
-  name <- paste('condition_', condition_b, '_vs_', condition_a, sep='')
+  name <- coefficient_name(dds, condition_a, condition_b)
 
   res <- results(dds, name = name)
   resLFC <- lfcShrink(dds, coef = name)
@@ -113,21 +128,29 @@ plot_results <- function(dds, args) {
 
   # the named coefficient, as the results table uses: bare results(dds) takes the last
   # coefficient in resultsNames, which is the batch term once batch is in the design
-  name <- paste('condition_', condition_b, '_vs_', condition_a, sep='')
+  name <- coefficient_name(dds, condition_a, condition_b)
   plotMA(results(dds, name = name), ylim = c(-3, 3),
          main = sprintf("MA-plot: %s vs %s", condition_b, condition_a))
   plotDispEsts(dds, main = "Dispersion Estimates")
 
   nsub <- min(nrow(read_counts(matrixFile)), 1000)
+  # a warning, not a stop: run_deseq_analysis has already written this prefix's result
+  # tables and flair runs this script once per prefix, so stopping here left the run
+  # with the gene tables and no isoform ones
   vsd <- tryCatch({
     vst(dds, nsub = nsub, blind = FALSE)
   }, error = function(e) {
-    dev.off()
-    unlink(qcTmp)
-    stop(sprintf(paste('the PCA plot failed where DESeq2 and the other QC plots succeeded: %s.',
-                       'This is usually too few genes in the counts matrix'),
-                 conditionMessage(e)))
+    warning(sprintf(paste('no PCA plot in %s: the variance stabilizing transformation failed',
+                          'where DESeq2 and the other QC plots succeeded: %s.',
+                          'This is usually too few genes in the counts matrix'),
+                    qcOut, conditionMessage(e)), call. = FALSE, immediate. = TRUE)
+    NULL
   })
+  if (is.null(vsd)) {
+    dev.off()
+    file.rename(qcTmp, qcOut)
+    return(invisible(NULL))
+  }
 
   colData <- read.table(args$formula, header = TRUE, sep = "\t", row.names = 1, check.names = FALSE)
   pcaData <- plotPCA(vsd, intgroup = if ("batch" %in% colnames(colData)) c("condition", "batch") else "condition", returnData = TRUE)
@@ -156,7 +179,9 @@ plot_results <- function(dds, args) {
 main <- function() {
   args <- parse_arguments()
   dds <- run_deseq_analysis(args)
-  plot_results(dds, args)
+  # invisible: Rscript prints the value of the last expression, so file.rename's TRUE
+  # was written to stdout, where the run's own output goes
+  invisible(plot_results(dds, args))
 }
 
 main()

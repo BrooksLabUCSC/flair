@@ -1,6 +1,6 @@
 import io
 from types import SimpleNamespace
-from flair.isoform_data import Isoform, Junc
+from flair.isoform_data import Isoform, Junc, EndPair
 import pysam
 from flair.isoform_data import ReadRec
 from flair.direct_assignment import covers_unique_bounds, direct_assignments, unassignable_reads, write_direct_assignments
@@ -19,7 +19,8 @@ def _isoform(name, juncs=JUNCS, strand='+'):
 def _read(name, juncs=JUNCS, start=1000, end=1700, moved=False, clean=True, annotation=False, terminal_moved=False,
           clipping=(0, 0)):
     return SimpleNamespace(name=name, juncs=juncs, start=start, end=end, junctions_moved=moved, clean_splice_sites=clean,
-                           junctions_from_annotation=annotation, terminal_junctions_moved=terminal_moved, clipping=clipping)
+                           junctions_from_annotation=annotation, terminal_junctions_moved=terminal_moved,
+                           clipping=EndPair(*clipping))
 
 
 def _assigned(reads, isoforms, bounds=None):

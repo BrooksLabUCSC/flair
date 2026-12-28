@@ -7,6 +7,7 @@ from flair.pycbio.hgdata.bed import BedBlock
 from flair.flair_quantify import (direct_assignment_chains, direct_isoform, read_count_sam_results, make_batches, GeneData,
                                   batch_reads, is_realigned_to, single_exon_index, single_exon_isoform,
                                   fused_transcript, load_isoform_data)
+from flair.read_usage import ReadUsage
 
 GENOME_SEQ = ''.join('ACGT'[(i * 7 + i // 3) % 4] for i in range(2000))
 _HEADER = pysam.AlignmentHeader.from_dict({'SQ': [{'SN': 'chr1', 'LN': 2000}]})
@@ -186,8 +187,9 @@ def test_each_read_overlapping_a_locus_taken_by_one_batch(tmp_path):
     taken = []
     with pysam.AlignmentFile(bam_path) as bam:
         for batch in make_batches(genes, 3):
-            direct, num_realign = batch_reads(bam, batch, {}, _Genome(), False, se_index,
-                                              str(tmp_path / 'r.fa'), str(tmp_path / 'clip.txt'))
+            direct, num_realign, _ = batch_reads(bam, batch, {}, _Genome(), False, se_index,
+                                                 str(tmp_path / 'r.fa'), str(tmp_path / 'clip.txt'),
+                                                 ReadUsage())
             realigned = [line[1:].strip() for line in open(tmp_path / 'r.fa') if line.startswith('>')]
             taken.append((batch['gene_ids'], direct, realigned))
             assert num_realign == len(realigned)

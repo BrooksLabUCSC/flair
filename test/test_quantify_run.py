@@ -7,6 +7,7 @@ from flair import FlairInputDataError
 from flair.flair_bed import FlairBed
 from flair.pycbio.hgdata.bed import BedBlock
 from flair.flair_quantify import quantify
+from flair.manifest_tsv import WITH_CONDITIONS_COLUMNS
 
 _RNG = random.Random(1)
 GENOME = ''.join(_RNG.choice('ACGT') for _ in range(6000))
@@ -19,6 +20,8 @@ ISOFORMS = [('A1', 'G1', [(1000, 1200), (1500, 1700), (2000, 2200)]),
             ('S1', 'G3', [(3000, 3500)]),
             ('S2', 'G4', [(3100, 3400)])]
 
+
+MANIFEST_HEADER = '\t'.join(WITH_CONDITIONS_COLUMNS) + '\n'
 
 def _cigar(exons):
     "the cigar of a read aligned over exons"
@@ -75,7 +78,7 @@ def _inputs(tmp_path):
             out.write(seg)
     pysam.index(bam)
     manifest = tmp_path / 'manifest.tsv'
-    manifest.write_text(f's1\tA\tb0\t{bam}\n')
+    manifest.write_text(MANIFEST_HEADER + f's1\tA\tb0\t{bam}\n')
     return str(manifest), str(genome), str(bed)
 
 
@@ -133,7 +136,7 @@ def test_read_map_per_sample_matches_its_counts_column(tmp_path):
     s2_bam = str(tmp_path / 'reads.s2.bam')
     _subset_bam(s1_bam, s2_bam, {'a_full', 's1_read'})
     with open(manifest, 'w') as fh:
-        fh.write(f's1\tA\tb0\t{s1_bam}\ns2\tB\tb0\t{s2_bam}\n')
+        fh.write(MANIFEST_HEADER + f's1\tA\tb0\t{s1_bam}\ns2\tB\tb0\t{s2_bam}\n')
 
     output = str(tmp_path / 'out')
     quantify(manifest=manifest, genome=genome, isoform_bed=bed, output=output, threads=1,
@@ -172,7 +175,7 @@ def test_repeated_read_id_is_an_error(tmp_path):
     dup_bam = str(tmp_path / 'reads.dup.bam')
     _bam_with_repeated_id(str(tmp_path / 'reads.bam'), dup_bam, 's1_read', 'a_full')
     with open(manifest, 'w') as fh:
-        fh.write(f's1\tA\tb0\t{dup_bam}\n')
+        fh.write(MANIFEST_HEADER + f's1\tA\tb0\t{dup_bam}\n')
 
     with pytest.raises(FlairInputDataError, match=r'1 read ids name more than one read .*a_full'):
         quantify(manifest=manifest, genome=genome, isoform_bed=bed, output=str(tmp_path / 'out'),

@@ -14,13 +14,13 @@
                        [--frac_support FRAC_SUPPORT]
                        [--filter {nosubset,comprehensive,ginormous,<N>X}]
                        [--no_transcriptome_alignment] [--temp_dir TEMP_DIR]
-                       [--keep_intermediate]
+                       [--keep_intermediate] [--read_discards]
 
 .. rubric:: options
 
 .. option:: -o, --output OUTPUT
 
-   output file name base for FLAIR isoforms, defaults to --sample_name. The chimeric reads bams OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam from an earlier run with this -o are reused, whatever -b and --min_fragment_size are
+   output file name base for FLAIR isoforms, defaults to --sample_name. The chimeric reads bams OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam from an earlier run with this -o are reused when that run was given the same -b, -g, -f and --min_fragment_size
 
 .. option:: -t, --threads THREADS
 
@@ -74,6 +74,10 @@
 
    keep intermediate and temporary files for debugging, in the run's own directory, whose path the run reports: it is in --temp_dir when that is given and in $TMPDIR otherwise. The fusion isoforms can be viewed on the synthetic fusion genome it contains. The chimeric reads bams and OUTPUT.fusions.prelim.bed are beside the output and always kept
 
+.. option:: --read_discards
+
+   write the chimeric reads this run does not use, <output>.read_discards.tsv: a row of a read, the stage that went no further with it and why. The counts of <output>.read_usage.tsv are written whatever this is; this names the reads those counts are of. It is a row per discarded read, which for a large library is a large file: run a region while investigating (docs/source/understanding-results.rst)
+
 .. rubric:: required named arguments
 
 .. option:: -g, --genome GENOME
@@ -86,7 +90,7 @@
 
 .. option:: -b, --genome_aligned_bam GENOME_ALIGNED_BAM
 
-   BAM file of reads aligned to the genome with minimap2 -ax splice. All reads, not only the chimeric ones: reads are also aligned to annotated transcripts, which finds partner pieces the genome alignment leaves clipped. The chimeric reads taken from it are kept as OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam, and reused if they exist: with a different bam, use a new -o or remove them first
+   BAM file of reads aligned to the genome with minimap2 -ax splice. All reads, not only the chimeric ones: reads are also aligned to annotated transcripts, which finds partner pieces the genome alignment leaves clipped. The chimeric reads taken from it are kept as OUTPUT.genome_aligned.chim.bam and OUTPUT.transcriptome_aligned.chim.bam, which a later run with this -o reuses when they were made from the same bam, genome, annotation and --min_fragment_size, and makes again otherwise
 
 .. option:: --sample_name SAMPLE_NAME
 

@@ -1,0 +1,5 @@
+# Introns for bin/add-semicanonical-junction: CHROM:DONOR-ACCEPTOR, zero-based and
+# half-open.  chr12:25205332-25209332 is GC..AG, semi-canonical, so a read whose only
+# junction it is gets its strand only from --trust_junctions; without it the read is
+# dropped as weakly stranded.
+chr12:25205332-25209332

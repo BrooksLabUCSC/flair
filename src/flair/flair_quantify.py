@@ -8,13 +8,21 @@ import itertools
 import logging
 from bisect import bisect_right
 from contextlib import ExitStack
-from flair import FlairInputDataError
+from dataclasses import dataclass
+from typing import NamedTuple
+from flair import FlairInputDataError, PosRange
 from flair.counts_matrix_tsv import CountsRow, write_counts_matrix
+from flair import read_usage
 from flair.read_map_tsv import ReadMapReader, ReadMapWriter, check_read_ids_unique
+from flair.read_discards_tsv import ReadDiscardsReader, ReadDiscardsWriter, alignment_kind
+from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
+                              combine_discard_files, combine_usage_files, write_usage_rows)
+from flair.read_usage_tsv import ReadUsageWriter
 from flair.transcript_counts_tsv import TranscriptCountsReader
 from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
-from flair.io_utils import GenomeFasta, make_run_temp_dir, read_manifest_rows
-from flair.run_checks import check_option_ranges, check_sample_name, precheck, report_result_count
+from flair.io_utils import GenomeFasta, make_run_temp_dir
+from flair.manifest_tsv import read_manifest
+from flair.run_checks import check_option_ranges, precheck, report_result_count
 from flair.run_logging import (count_reads_read, plural, report_reads_used, report_task_done,
                                start_task_progress)
 from flair.output_compress import compressed_path, open_seekable_output, output_paths
@@ -61,9 +69,10 @@ def add_subparser(subparsers):
                                    description=desc)
     required = parser.add_argument_group('required named arguments')
     required.add_argument('--manifest', type=str, required=True,
-                          help='tab-separated file of the samples, a line each of four fields: sample id, condition, '
-                               "batch, and the sample's reads aligned to the genome as a sorted, indexed BAM.  Blank "
-                               "lines and lines starting with '#' are skipped; each sample id once")
+                          help='TSV of the samples, with the header sample_id, condition, batch, bam: the '
+                               "sample's id, the condition and batch it is assigned, and its reads aligned to the "
+                               "genome as a sorted, indexed BAM.  Blank lines and lines starting with '#' after "
+                               'the header are skipped; each sample id once')
     required.add_argument('-g', '--genome', type=str, required=True,
                           help='FASTA of the genome the reads are aligned to, plain or bgzip, indexed with samtools '
                                'faidx (for a plain FASTA, a .fai is made beside it if missing and the directory is '
@@ -79,6 +88,13 @@ def add_subparser(subparsers):
     parser.add_argument('--trust_ends', action='store_true',
                         help="count a read for a spliced isoform only if its ends are within 50 bp of the isoform's, "
                              'for reads of full-length molecules, as from a protocol with little fragmentation')
+    parser.add_argument('--read_discards', action='store_true',
+                        help='write the reads this run does not count, <output>.read_discards.tsv: a '
+                             'row of a read, the stage that went no further with it and why.  The '
+                             'counts of <output>.read_usage.tsv are written whatever this is; this '
+                             'names the reads those counts are of.  It is a row per discarded read, which for a '
+                             'large library is a large file: run a region while investigating '
+                             '(docs/source/understanding-results.rst)')
     parser.add_argument('--generate_map', action='store_true',
                         help="write each sample's reads by isoform, <output>.isoforms.<sample id>.read.map.tsv: a row of "
                              'an isoform and its reads, comma-separated, under a header')
@@ -100,7 +116,8 @@ def add_subparser(subparsers):
 # what a run writes, so that an input that is one of them is rejected before the run
 # starts (precheck).  The read maps, one a sample, are named for samples the manifest
 # has not been read for yet, so they are not here
-OUTPUT_TEXT_SUFFIXES = ('.isoforms.counts.tsv', '.isoforms.cpm.tsv', '.isoforms.sample_info.tsv')
+OUTPUT_TEXT_SUFFIXES = ('.isoforms.counts.tsv', '.isoforms.cpm.tsv', '.isoforms.sample_info.tsv',
+                        READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
 
 
 def quantify_cmd(args):
@@ -117,23 +134,25 @@ def quantify_cmd(args):
     quantify(manifest=args.manifest, genome=args.genome, isoform_bed=args.isoform_bed,
              output=args.output, threads=args.threads,
              trust_ends=args.trust_ends, generate_map=args.generate_map,
+             read_discards=args.read_discards,
              normalize_ends=args.normalize_ends,
              temp_dir=args.temp_dir, keep_intermediate=args.keep_intermediate)
 
+def _bam_has_index(bamfile):
+    "a BAM read by region must be indexed"
+    with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
+        return bam_file.has_index()
+
 def load_manifest(manifest):
-    """the manifest rows, (id, condition, batch, bam) each (io_utils.read_manifest_rows),
-    each bam indexed.  The id, condition and batch fields may contain anything:
-    they are written to the sample info file as their own columns rather than being
-    joined into the counts column names."""
-    sample_data = [tuple(row) for row in read_manifest_rows(
-        manifest, (4,), "a sample id, its condition, its batch, and the sample's reads aligned to the genome as a "
-        'sorted, indexed BAM', {3: 'reads file'})]
-    for sample, group, batch, bamfile in sample_data:
-        check_sample_name(sample, where=f'{manifest}: sample')
-        with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
-            if not bam_file.has_index():
-                raise FlairInputDataError(f"{manifest}: sample {sample}'s BAM {bamfile} has no index; make one with "
-                                          'samtools index')
+    """the manifest's samples, (id, condition, batch, bam) each (manifest_tsv), each
+    bam indexed.  The id, condition and batch fields may contain anything: they are
+    written to the sample info file as their own columns rather than being joined
+    into the counts column names."""
+    sample_data = read_manifest(manifest, require_conditions=True)
+    for sample in sample_data:
+        if not _bam_has_index(sample.bam):
+            raise FlairInputDataError(f"{manifest}: sample {sample.sample_id}'s BAM {sample.bam} has no index; "
+                                      'make one with samtools index')
     return sample_data
 
 def check_bam_chromosomes(sample_data, gene_data, fusions, isoform_bed):
@@ -223,20 +242,34 @@ def _order_fusion_pieces(isoform_bed, fusions, other_names):
         if name in other_names:
             raise FlairInputDataError(f"{isoform_bed}: isoform name '{name}' is both a fusion and another isoform")
 
+def _normalize_isoform_ends(bed, gene_info, genome):
+    "one spliced isoform given the ends its gene's isoforms with like terminal exons share"
+    bed.chromStart, bed.chromEnd = gene_info.terminal_exon_ends.normalized_ends(
+        bed.blocks[0].end, bed.blocks[-1].start, genome.get_reference_length(bed.chrom))
+    bed.blocks[0] = BedBlock(bed.chromStart, bed.blocks[0].end)
+    bed.blocks[-1] = BedBlock(bed.blocks[-1].start, bed.chromEnd)
+
+
+def _normalize_gene_ends(gene_info, genome):
+    "one gene's spliced isoforms normalized, and the gene's bounds taken over them all"
+    for bed in gene_info.isoform_beds:
+        if len(bed.blocks) > 1:
+            _normalize_isoform_ends(bed, gene_info, genome)
+    gene_info.left_bound = min(bed.chromStart for bed in gene_info.isoform_beds)
+    gene_info.right_bound = max(bed.chromEnd for bed in gene_info.isoform_beds)
+
+
+def _normalize_genes_ends(gene_data, genome):
+    for gene_info in gene_data.values():
+        _normalize_gene_ends(gene_info, genome)
+
+
 def normalize_isoform_ends(gene_data, genome_file):
     """With --normalize_ends, give each spliced isoform the ends its gene's isoforms
     with terminal exons like its own share (GeneTerminalExonEnds), before batching,
     so the batches' loci and the direct assignments see the isoforms as realigned to"""
     with GenomeFasta(genome_file) as genome:
-        for gene_info in gene_data.values():
-            for bed in gene_info.isoform_beds:
-                if len(bed.blocks) > 1:
-                    bed.chromStart, bed.chromEnd = gene_info.terminal_exon_ends.normalized_ends(
-                        bed.blocks[0].end, bed.blocks[-1].start, genome.get_reference_length(bed.chrom))
-                    bed.blocks[0] = BedBlock(bed.chromStart, bed.blocks[0].end)
-                    bed.blocks[-1] = BedBlock(bed.blocks[-1].start, bed.chromEnd)
-            gene_info.left_bound = min(bed.chromStart for bed in gene_info.isoform_beds)
-            gene_info.right_bound = max(bed.chromEnd for bed in gene_info.isoform_beds)
+        _normalize_genes_ends(gene_data, genome)
 
 def gene_weight(gene_info):
     """What a gene costs a batch: its isoforms, which go into the reference the batch
@@ -264,33 +297,50 @@ def make_batches(gene_data, num_batches):
     batches = []
     for chrom, genes in by_chrom.items():
         genes.sort(key=lambda g: (g.left_bound, g.right_bound))
-        loci = []   # [start, end, gene ids, weight]
-        for gene_info in genes:
-            if loci and gene_info.left_bound < loci[-1][1]:
-                loci[-1][1] = max(loci[-1][1], gene_info.right_bound)
-                loci[-1][2].append(gene_info.gene_id)
-                loci[-1][3] += gene_weight(gene_info)
-            else:
-                loci.append([gene_info.left_bound, gene_info.right_bound, [gene_info.gene_id], gene_weight(gene_info)])
         chrom_batches = []
-        for locus in loci:
+        for locus in _overlapping_loci(genes):
             if chrom_batches and chrom_batches[-1]['weight'] < per_batch:
                 batch = chrom_batches[-1]
-                batch['end'] = locus[1]
-                batch['loci'].append((locus[0], locus[1]))
-                batch['gene_ids'].extend(locus[2])
-                batch['weight'] += locus[3]
+                batch['end'] = locus.end
+                batch['loci'].append(PosRange(locus.start, locus.end))
+                batch['gene_ids'].extend(locus.gene_ids)
+                batch['weight'] += locus.weight
             else:
-                chrom_batches.append({'chrom': chrom, 'start': locus[0], 'end': locus[1], 'loci': [(locus[0], locus[1])],
+                chrom_batches.append({'chrom': chrom, 'start': locus.start, 'end': locus.end,
+                                      'loci': [PosRange(locus.start, locus.end)],
                                       'prev_end': chrom_batches[-1]['end'] if chrom_batches else None,
-                                      'gene_ids': list(locus[2]), 'weight': locus[3]})
+                                      'gene_ids': list(locus.gene_ids), 'weight': locus.weight})
         batches.extend(chrom_batches)
     return batches
 
+@dataclass(slots=True)
+class _Locus:
+    """A run of overlapping genes of one chromosome, which a batch never splits.  It is
+    widened and added to as each further gene is merged into it (_overlapping_loci)."""
+    start: int
+    end: int
+    gene_ids: list
+    weight: int
+
+
+def _overlapping_loci(genes):
+    "the genes of one chromosome, in position order, merged into runs that overlap"
+    loci = []
+    for gene_info in genes:
+        if loci and gene_info.left_bound < loci[-1].end:
+            loci[-1].end = max(loci[-1].end, gene_info.right_bound)
+            loci[-1].gene_ids.append(gene_info.gene_id)
+            loci[-1].weight += gene_weight(gene_info)
+        else:
+            loci.append(_Locus(gene_info.left_bound, gene_info.right_bound, [gene_info.gene_id],
+                               gene_weight(gene_info)))
+    return loci
+
+
 def _overlaps_loci(loci, start, end):
-    "does start-end overlap any of loci, sorted (start, end) not overlapping each other"
+    "does start-end overlap any of loci, sorted PosRanges not overlapping each other"
     i = bisect_right(loci, (end, -1)) - 1
-    return i >= 0 and loci[i][1] > start
+    return i >= 0 and loci[i].end > start
 
 def direct_assignment_chains(isoform_beds):
     """The isoforms reads can be assigned to without the realignment, by chromosome and
@@ -354,51 +404,77 @@ def is_realigned_to(bed):
     intron as a deletion"""
     return len(bed.blocks) > 1
 
+class SingleExonIsoform(NamedTuple):
+    """A single-exon isoform an unspliced read can be assigned to (single_exon_isoform).
+    The field order is also the tie-break order of that assignment, which sorts the
+    record whole after the distance from the read's ends."""
+    start: int
+    end: int
+    name: str
+    gene_id: str
+
+
 def single_exon_index(gene_data):
-    """The single-exon isoforms of every gene, by chromosome, as (start, end, name,
-    gene id), that unspliced reads are assigned to (single_exon_isoform)"""
+    """The single-exon isoforms of every gene, by chromosome, that unspliced reads are
+    assigned to (single_exon_isoform)"""
     index = {}
     for gene_info in gene_data.values():
         for bed in gene_info.isoform_beds:
             if not is_realigned_to(bed):
                 index.setdefault(bed.chrom, IntervalIndex()).add(
-                    bed.chromStart, bed.chromEnd, (bed.chromStart, bed.chromEnd, bed.name, gene_info.gene_id))
+                    bed.chromStart, bed.chromEnd,
+                    SingleExonIsoform(bed.chromStart, bed.chromEnd, bed.name, gene_info.gene_id))
     for chrom_index in index.values():
         chrom_index.build()
     return index
 
 def single_exon_isoform(read, se_index):
-    """The single-exon isoform an unspliced read is assigned to, as (start, end, name,
-    gene id), or None, without the realignment, as flair transcriptome assigns its
-    unspliced reads: of the single-exon isoforms the read covers more than half of,
-    the one whose ends are nearest the read's, then the leftmost.  Strand isn't
-    known.  The isoforms of every gene are candidates, whatever batch the read is in."""
+    """The SingleExonIsoform an unspliced read is assigned to, or None, without the
+    realignment, as flair transcriptome assigns its unspliced reads: of the single-exon
+    isoforms the read covers more than half of, the one whose ends are nearest the
+    read's, then the leftmost.  Strand isn't known.  The isoforms of every gene are
+    candidates, whatever batch the read is in."""
     chrom_index = se_index.get(read.reference_name)
     if chrom_index is None:
         return None
     start, end = read.reference_start, read.reference_end
     covered = [iso for iso in chrom_index.overlap(start, end)
-               if covers_single_exon(min(iso[1], end) - max(iso[0], start), iso[1] - iso[0])]
-    return min(covered, key=lambda iso: (abs(start - iso[0]) + abs(end - iso[1]),) + iso, default=None)
+               if covers_single_exon(min(iso.end, end) - max(iso.start, start), iso.end - iso.start)]
+    return min(covered, key=lambda iso: (abs(start - iso.start) + abs(end - iso.end),) + iso,
+               default=None)
 
-def _in_this_batch(read, loci, prev_end, fusion_reads):
-    """is the alignment one this batch counts: a primary alignment with a sequence,
-    over the batch's loci, past the previous batch's end so that a read in both is
-    counted once, and not one already counted for a fusion"""
-    return not ((prev_end is not None and read.reference_start < prev_end)
-                or not _overlaps_loci(loci, read.reference_start, read.reference_end)
-                or read.is_secondary or read.is_supplementary or read.query_sequence is None
-                or read.query_name in fusion_reads)
+def _batch_intake_reason(read, loci, prev_end, fusion_reads):
+    """Why this batch does not count the alignment, and None where it does: the batch
+    counts a primary alignment with a sequence, over the batch's loci, past the
+    previous batch's end so that a read in both is counted once, and not one already
+    counted for a fusion.  The first reason that applies is the one returned, the
+    tests after it never reached, so the reasons that are a real loss are tested
+    before the two that pass the alignment to another batch or to the fusions."""
+    if read.is_secondary:
+        return read_usage.SECONDARY_ALIGNMENT
+    if read.is_supplementary:
+        return read_usage.SUPPLEMENTARY_ALIGNMENT
+    if read.query_sequence is None:
+        return read_usage.NO_SEQUENCE
+    if not _overlaps_loci(loci, read.reference_start, read.reference_end):
+        return read_usage.OVER_NO_ISOFORM
+    # the handoffs last: an alignment another batch or the fusion counting takes is
+    # not counted here, and one that is no use to either is the real loss
+    if prev_end is not None and read.reference_start < prev_end:
+        return read_usage.IN_AN_EARLIER_BATCH
+    if read.query_name in fusion_reads:
+        return read_usage.COUNTED_FOR_A_FUSION
+    return None
 
 def _merged_spans(spans):
     "the spans, sorted, with the overlapping ones joined"
     spans = sorted(spans)
-    merged = [list(spans[0])]
+    merged = [PosRange(*spans[0])]
     for start, end in spans[1:]:
-        if start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
+        if start <= merged[-1].end:
+            merged[-1] = PosRange(merged[-1].start, max(merged[-1].end, end))
         else:
-            merged.append([start, end])
+            merged.append(PosRange(start, end))
     return merged
 
 def _batch_alignments(bam_file, batch):
@@ -411,110 +487,260 @@ def _batch_alignments(bam_file, batch):
         return ()
 
 
-def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, clipping, fusion_reads=frozenset()):
+def _write_for_realignment(read, fa_fh, clip_fh):
+    "a read the direct assignment did not place, for count_sam_transcripts to realign"
+    fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
+    clip_fh.write(read.query_name + '\t'
+                  + '\t'.join(str(c) for c in cigar_clipping(read.cigartuples)) + '\n')
+
+def _assign_unspliced_read(read, direct, se_index, usage):
+    "an unspliced read to a single-exon isoform, in this batch or not; these are never realigned"
+    iso = single_exon_isoform(read, se_index)
+    if iso is None:
+        usage.discard(read_usage.DIRECT_ASSIGNMENT, read_usage.NO_SINGLE_EXON_ISOFORM, read.query_name)
+    else:
+        direct.setdefault(iso.name, []).append(read.query_name)
+
+def _assign_spliced_read(read, direct, fa_fh, clip_fh, chains, genome, trust_ends):
+    """a spliced read to the isoform whose junction chain it matches, or written for the
+    realignment.  Returns the number written, 0 or 1."""
+    bed = direct_isoform(read, chains, genome, trust_ends)
+    if bed is None:
+        _write_for_realignment(read, fa_fh, clip_fh)
+        return 1
+    direct.setdefault(bed.name, []).append(read.query_name)
+    return 0
+
+def _assign_batch_read(read, direct, fa_fh, clip_fh, *, chains, genome, trust_ends, se_index, usage):
+    """one read the batch takes in, assigned to an isoform or written for the
+    realignment.  Returns the number written for the realignment, 0 or 1."""
+    if read_introns(read):
+        return _assign_spliced_read(read, direct, fa_fh, clip_fh, chains, genome, trust_ends)
+    _assign_unspliced_read(read, direct, se_index, usage)
+    return 0
+
+def batch_reads(bam_file, batch, chains, genome, trust_ends, se_index, fasta, clipping, usage,
+                fusion_reads=frozenset()):
     """Assign the batch's primary reads (make_batches), returning isoform name -> read
-    names for those assigned without the realignment, and the number of reads
-    written to fasta, with their genome alignment's clipping to clipping, to be
-    realigned.  Reads matching a spliced isoform's chain go to it (direct_isoform),
-    and unspliced reads, never realigned, to a single-exon isoform
+    names for those assigned without the realignment, the number of reads written to
+    fasta, with their genome alignment's clipping to clipping, to be realigned, and the
+    number the batch took in.  Reads matching a spliced isoform's chain go to it
+    (direct_isoform), and unspliced reads, never realigned, to a single-exon isoform
     (single_exon_isoform), in this batch or not.  Reads counted for a fusion
-    (count_fusions), fusion_reads, are skipped."""
-    direct, num_realign = {}, 0
-    loci, prev_end = batch['loci'], batch['prev_end']
+    (count_fusions), fusion_reads, are skipped.  The alignments read, those the batch
+    counts and what became of each are counted into usage, a ReadUsage."""
+    direct = {}
     with open(fasta, 'w') as fa_fh, open(clipping, 'w') as clip_fh:
-        for read in _batch_alignments(bam_file, batch):
-            if _in_this_batch(read, loci, prev_end, fusion_reads):
-                if not read_introns(read):
-                    iso = single_exon_isoform(read, se_index)
-                    if iso is not None:
-                        direct.setdefault(iso[2], []).append(read.query_name)
-                else:
-                    bed = direct_isoform(read, chains, genome, trust_ends)
-                    if bed is not None:
-                        direct.setdefault(bed.name, []).append(read.query_name)
-                    else:
-                        fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
-                        clip_fh.write(read.query_name + '\t'
-                                      + '\t'.join(str(c) for c in cigar_clipping(read.cigartuples)) + '\n')
-                        num_realign += 1
-    return direct, num_realign
+        intake = _take_batch_alignments(bam_file, batch, direct, fa_fh, clip_fh,
+                                        fusion_reads=fusion_reads, chains=chains, genome=genome,
+                                        trust_ends=trust_ends, se_index=se_index, usage=usage)
+    usage.entered(read_usage.BATCH_INTAKE, intake.fetched, unit=read_usage.ALIGNMENT)
+    usage.left(read_usage.BATCH_INTAKE, intake.taken, unit=read_usage.ALIGNMENT)
+    usage.entered(read_usage.DIRECT_ASSIGNMENT, intake.taken)
+    # a read passed to the realignment goes no further in this stage, and is what
+    # enters the next one
+    usage.count(read_usage.DIRECT_ASSIGNMENT, read_usage.REALIGNED, intake.realign)  # a handoff, not a discard
+    usage.left(read_usage.DIRECT_ASSIGNMENT, sum(len(reads) for reads in direct.values()))
+    return direct, intake.realign, intake.taken
+
+
+class BatchIntake(NamedTuple):
+    "a batch's alignments: those read, those taken in, and those written for realignment"
+    fetched: int
+    taken: int
+    realign: int
+
+
+def _take_batch_alignments(bam_file, batch, direct, fa_fh, clip_fh, *, fusion_reads,
+                           chains, genome, trust_ends, se_index, usage):
+    """each alignment of the batch, counted into usage: one the batch takes in is
+    assigned directly or written to fa_fh and clip_fh for realignment"""
+    fetched = taken = realign = 0
+    loci, prev_end = batch['loci'], batch['prev_end']
+    for read in _batch_alignments(bam_file, batch):
+        fetched += 1
+        reason = _batch_intake_reason(read, loci, prev_end, fusion_reads)
+        if reason is not None:
+            usage.discard(read_usage.BATCH_INTAKE, reason, read.query_name,
+                          unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
+        else:
+            taken += 1
+            realign += _assign_batch_read(read, direct, fa_fh, clip_fh, chains=chains,
+                                          genome=genome, trust_ends=trust_ends,
+                                          se_index=se_index, usage=usage)
+    return BatchIntake(fetched, taken, realign)
 
 def read_count_sam_results(counts_file, read_map_file, assigned):
     """Add count_sam_transcripts' assignments, from its read map, or its counts without
-    one, to assigned, isoform name -> read names (or counts)"""
+    one, to assigned, isoform name -> read names (or counts), returning how many reads
+    it assigned"""
+    added = 0
     if read_map_file is not None:
         for row in ReadMapReader(read_map_file):
             assigned.setdefault(row.isoform_id, []).extend(row.reads)
+            added += len(row.reads)
     else:
         for row in TranscriptCountsReader(counts_file):
             assigned[row.transcript] = assigned.get(row.transcript, 0) + row.count
+            added += row.count
+    return added
+
+def _write_reference_isoform(fh_bed, fh_fa, bed, genome):
+    "one isoform of the batch's reference, as a BED row and its sequence"
+    bed.write(fh_bed)
+    seq = ''.join(genome.fetch(bed.chrom, block.start, block.end) for block in bed.blocks)
+    if bed.strand == '-':
+        seq = get_reverse_complement(seq)
+    fh_fa.write('>' + bed.name + '\n' + seq + '\n')
+
+
+def _write_reference_isoforms(fh_bed, fh_fa, batch_beds, genome):
+    "the isoforms realigned to, returning whether there are any"
+    any_reference = False
+    for bed in batch_beds:
+        if is_realigned_to(bed):
+            any_reference = True
+            _write_reference_isoform(fh_bed, fh_fa, bed, genome)
+    return any_reference
+
 
 def write_batch_reference(batch_beds, genome, temp_prefix):
     "the isoforms realigned to (is_realigned_to), as bed and fasta, and whether there are any"
-    any_reference = False
     with open(temp_prefix + 'isoforms.bed', 'w') as fh_bed, open(temp_prefix + 'isoforms.fa', 'w') as fh_fa:
-        for bed in batch_beds:
-            if is_realigned_to(bed):
-                any_reference = True
-                bed.write(fh_bed)
-                seq = ''.join(genome.fetch(bed.chrom, block.start, block.end) for block in bed.blocks)
-                if bed.strand == '-':
-                    seq = get_reverse_complement(seq)
-                fh_fa.write('>' + bed.name + '\n' + seq + '\n')
-    return any_reference
+        return _write_reference_isoforms(fh_bed, fh_fa, batch_beds, genome)
 
-def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_ends, generate_map, keep_intermediate):
+def batch_discards_path(temp_dir, batch):
+    "and where it names the reads those counts are of, with --read_discards"
+    return temp_dir + f"{batch['chrom']}_{batch['start']}.read_discards.tsv"
+
+
+def batch_usage_path(temp_dir, batch):
+    """Where a batch writes why its reads were used or not, in the run's directory
+    rather than the batch's, which is removed when the batch is done.  Named from the
+    batch, so the parent combines the files without listing the directory."""
+    return temp_dir + f"{batch['chrom']}_{batch['start']}.read_usage.tsv"
+
+
+def _direct_assignments(bamfile, batch, genome, prefix, trust_ends, i, usage):
+    "the batch's reads of one sample assigned without the realignment, from its alignment file"
+    with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
+        return batch_reads(bam_file, batch, _chains, genome, trust_ends, _single_exon_index,
+                           prefix + '.reads.fasta', prefix + '.reads.genomicclipping.tsv', usage,
+                           _fusion_reads[i] if _fusion_reads else frozenset())
+
+
+def _realign_batch_reads(prefix, temp_prefix, assigned, usage, *, trust_ends, generate_map,
+                         read_discards):
+    """The reads the direct assignment passed on, counted for the batch's isoforms by
+    count_sam_transcripts, their assignments added to assigned.
+
+    A read counts for an isoform it is full-length for, covering all its junctions and
+    into its first and last exons.  Without unique sequence bounds, a read whose
+    junctions are a contiguous run of a longer isoform's is that shorter isoform's, not
+    given to neither: it is not full-length for the longer one.  The batch's isoforms of
+    all its genes are realigned to together, so a read fitting isoforms of two
+    overlapping genes is ranked against both, once."""
+    read_map_file = prefix + '.isoforms.read.map.tsv' if generate_map else None
+    realign_usage = prefix + '.realign.read_usage.tsv'
+    realign_discards = prefix + '.realign.read_discards.tsv' if read_discards else None
+    mm2_cmd = ['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD',
+               temp_prefix + 'isoforms.fa', prefix + '.reads.fasta']
+    # minimap2 borrows threads left idle in the thread budget while it runs
+    with thread_share.program_threads() as mm2_threads:
+        run_count_sam_transcripts(
+            mm2_cmd=mm2_cmd[:1] + ['-t', str(mm2_threads)] + mm2_cmd[1:],
+            output=prefix + '.isoforms.counts.tsv',
+            trimmedreads=prefix + '.reads.genomicclipping.tsv',
+            generate_map=read_map_file,
+            stringent=True,
+            allow_UTR_indels=True,
+            transcript_fasta=temp_prefix + 'isoforms.fa',
+            check_splice=True,
+            isoforms=temp_prefix + 'isoforms.bed',
+            trust_ends=trust_ends,
+            read_usage_tsv=realign_usage,
+            read_discards_tsv=realign_discards,
+        )
+    usage.add_usage_file(realign_usage)
+    if read_discards:
+        usage.add_discards(ReadDiscardsReader(realign_discards))
+    usage.left(read_usage.REALIGNMENT,
+               read_count_sam_results(prefix + '.isoforms.counts.tsv', read_map_file, assigned))
+
+
+def _count_one_sample(batch, sample, bamfile, i, genome, temp_prefix, has_reference, usage, *,
+                      trust_ends, generate_map, read_discards):
+    "one sample's reads of the batch, assigned directly and then by the realignment"
+    prefix = temp_prefix + sample
+    direct, num_realign, num_intake = _direct_assignments(bamfile, batch, genome, prefix,
+                                                          trust_ends, i, usage)
+    # the reads the batch took in, rather than those it went on to assign: a read
+    # dropped between the two is one of this run's reads as well
+    count_reads_read(num_intake)
+    assigned = {name: (reads if generate_map else len(reads)) for name, reads in direct.items()}
+    logging.debug(f"{batch['chrom']}:{batch['start']} {sample}: "
+                  f"{sum(len(r) for r in direct.values())} reads assigned without realignment, "
+                  f"{num_realign} realigned")
+    usage.entered(read_usage.REALIGNMENT, num_realign)
+    if num_realign > 0 and not has_reference:
+        # nothing to realign to: the reads passed on are counted for no isoform rather
+        # than leaving the table with no stage
+        usage.count(read_usage.REALIGNMENT, read_usage.NO_TRANSCRIPT_PASSED, num_realign)
+        usage.left(read_usage.REALIGNMENT, 0)
+    if num_realign > 0 and has_reference:
+        _realign_batch_reads(prefix, temp_prefix, assigned, usage, trust_ends=trust_ends,
+                             generate_map=generate_map, read_discards=read_discards)
+    return assigned
+
+
+def _count_batch_samples(batch, batch_beds, sample_data, region, discards, genome, temp_prefix,
+                         usages, *, trust_ends, generate_map, read_discards):
+    "each sample's assignments of the batch, in sample_data order, its usage kept in usages"
+    has_reference = write_batch_reference(batch_beds, genome, temp_prefix)
+    results = []
+    for i, (sample, group, sample_batch, bamfile) in enumerate(sample_data):
+        usage = ReadUsage(sample=sample, region=region, discards=discards)
+        usages.append(usage)
+        results.append(_count_one_sample(batch, sample, bamfile, i, genome, temp_prefix,
+                                         has_reference, usage, trust_ends=trust_ends,
+                                         generate_map=generate_map, read_discards=read_discards))
+    return results
+
+
+def count_batch(batch, batch_beds, sample_data, temp_dir, genome_file, trust_ends, generate_map,
+                keep_intermediate, read_discards=False):
     """Count the reads of one batch of genes in every sample.  Returns a list, per
     sample, of isoform name -> read names with generate_map, otherwise -> counts.
     Only minimap2's input and count_sam_transcripts' output are written, in the
-    batch's own directory, removed after unless keep_intermediate."""
+    batch's own directory, removed after unless keep_intermediate.  Why each sample's
+    reads were counted or not goes to batch_usage_path."""
     temp_prefix = temp_dir + f"{batch['chrom']}_{batch['start']}/"
     os.makedirs(temp_prefix)
-    results = []
+    region = f"{batch['chrom']}:{batch['start']}-{batch['end']}"
+    usages = []
     try:
-        with GenomeFasta(genome_file) as genome:
-            has_reference = write_batch_reference(batch_beds, genome, temp_prefix)
-            for i, (sample, group, sample_batch, bamfile) in enumerate(sample_data):
-                prefix = temp_prefix + sample
-                with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
-                    direct, num_realign = batch_reads(bam_file, batch, _chains, genome, trust_ends, _single_exon_index,
-                                                      prefix + '.reads.fasta', prefix + '.reads.genomicclipping.tsv',
-                                                      _fusion_reads[i] if _fusion_reads else frozenset())
-                count_reads_read(sum(len(reads) for reads in direct.values()) + num_realign)
-                assigned = {name: (reads if generate_map else len(reads)) for name, reads in direct.items()}
-                logging.debug(f"{batch['chrom']}:{batch['start']} {sample}: "
-                              f"{sum(len(r) for r in direct.values())} reads assigned without realignment, "
-                              f"{num_realign} realigned")
-                if num_realign > 0 and has_reference:
-                    # a read counts for an isoform it is full-length for, covering all its junctions
-                    # and into its first and last exons.  Without unique sequence bounds, a read
-                    # whose junctions are a contiguous run of a longer isoform's is that shorter
-                    # isoform's, not given to neither: it is not full-length for the longer one.
-                    # The batch's isoforms of all its genes are realigned to together, so a read
-                    # fitting isoforms of two overlapping genes is ranked against both, once.
-                    read_map_file = prefix + '.isoforms.read.map.tsv' if generate_map else None
-                    mm2_cmd = ['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', temp_prefix + 'isoforms.fa',
-                               prefix + '.reads.fasta']
-                    # minimap2 borrows threads left idle in the thread budget while it runs
-                    with thread_share.program_threads() as mm2_threads:
-                        run_count_sam_transcripts(
-                            mm2_cmd=mm2_cmd[:1] + ['-t', str(mm2_threads)] + mm2_cmd[1:],
-                            output=prefix + '.isoforms.counts.tsv',
-                            trimmedreads=prefix + '.reads.genomicclipping.tsv',
-                            generate_map=read_map_file,
-                            stringent=True,
-                            allow_UTR_indels=True,
-                            transcript_fasta=temp_prefix + 'isoforms.fa',
-                            check_splice=True,
-                            isoforms=temp_prefix + 'isoforms.bed',
-                            trust_ends=trust_ends,
-                        )
-                    read_count_sam_results(prefix + '.isoforms.counts.tsv', read_map_file, assigned)
-                results.append(assigned)
+        with ExitStack() as files:
+            # one file for the batch, written as the reads are read rather than kept
+            discards = (files.enter_context(ReadDiscardsWriter(batch_discards_path(temp_dir, batch)))
+                        if read_discards else None)
+            genome = files.enter_context(GenomeFasta(genome_file))
+            results = _count_batch_samples(batch, batch_beds, sample_data, region, discards, genome,
+                                           temp_prefix, usages, trust_ends=trust_ends,
+                                           generate_map=generate_map, read_discards=read_discards)
     finally:
+        _write_batch_usage(batch_usage_path(temp_dir, batch), usages)
         if not keep_intermediate:
             shutil.rmtree(temp_prefix, ignore_errors=True)
     return results
+
+
+def _write_batch_usage(path, usages):
+    "one file for the batch, a sample's counts after the one before it"
+    with ReadUsageWriter(path) as writer:
+        for usage in usages:
+            for row in usage.rows():
+                writer.writeRow(row)
+
 
 def fused_transcript(pieces, genome):
     """A fusion isoform's transcript, its pieces' exons in pos_in_fusion order, each
@@ -534,12 +760,41 @@ def write_fusion_reference(fusions, genome, temp_prefix):
     counts for a fusion only full-length across all of them, with each splice site,
     those of the fusion junctions too, checked as for any isoform."""
     with open(temp_prefix + 'fusions.bed', 'w') as fh_bed, open(temp_prefix + 'fusions.fa', 'w') as fh_fa:
-        for name, pieces in fusions.items():
-            seq, sizes = fused_transcript(pieces, genome)
-            fh_fa.write('>' + name + '\n' + seq + '\n')
-            starts = [sum(sizes[:i]) for i in range(len(sizes))]
-            fh_bed.write('\t'.join([name, '0', str(len(seq)), name, '0', '+', '0', '0', '0', str(len(sizes)),
-                                    ','.join(map(str, sizes)) + ',', ','.join(map(str, starts)) + ',']) + '\n')
+        _write_fusion_records(fusions, genome, fh_bed, fh_fa)
+
+
+def _write_fusion_records(fusions, genome, fh_bed, fh_fa):
+    "each fusion's fused transcript as a fasta record and a BED record of its exons"
+    for name, pieces in fusions.items():
+        seq, sizes = fused_transcript(pieces, genome)
+        fh_fa.write('>' + name + '\n' + seq + '\n')
+        starts = [sum(sizes[:i]) for i in range(len(sizes))]
+        fh_bed.write('\t'.join([name, '0', str(len(seq)), name, '0', '+', '0', '0', '0', str(len(sizes)),
+                                ','.join(map(str, sizes)) + ',', ','.join(map(str, starts)) + ',']) + '\n')
+
+def _fusion_piece_spans(fusions):
+    "chrom -> the spans of the fusions' pieces on it, overlapping ones merged"
+    regions = {}
+    for pieces in fusions.values():
+        for piece in pieces:
+            regions.setdefault(piece.chrom, []).append((piece.chromStart, piece.chromEnd))
+    return {chrom: _merged_spans(spans) for chrom, spans in regions.items()}
+
+def _is_fusion_candidate(read, seen):
+    """is this alignment one to realign: a primary alignment with its sequence, of a read
+    not already written and possibly chimeric (needs_transcriptome)"""
+    return (not read.is_secondary and not read.is_supplementary
+            and read.query_sequence is not None and read.query_name not in seen
+            and needs_transcriptome(read, FUSION_MIN_CLIP))
+
+def _write_fusion_candidates(bam_file, chrom, spans, seen, fa_fh, clip_fh):
+    "the candidate reads over one chromosome's spans, each written once, added to seen"
+    for start, end in spans:
+        for read in bam_file.fetch(chrom, start, end):
+            if _is_fusion_candidate(read, seen):
+                seen.add(read.query_name)
+                fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
+                clip_fh.write(read.query_name + '\t0\t0\n')
 
 def fusion_candidate_reads(bam_file, fusions, fasta, clipping):
     """Write the primary alignments overlapping a fusion's piece of the reads flair
@@ -548,63 +803,116 @@ def fusion_candidate_reads(bam_file, fusions, fasta, clipping):
     partner piece the genome aligner didn't place, once each, to fasta, and their
     clipping as none: a read of a fused transcript aligns to it end to end.  Returns
     the number written."""
-    regions = {}
-    for pieces in fusions.values():
-        for piece in pieces:
-            regions.setdefault(piece.chrom, []).append((piece.chromStart, piece.chromEnd))
     seen = set()
     with open(fasta, 'w') as fa_fh, open(clipping, 'w') as clip_fh:
-        for chrom, spans in regions.items():
+        for chrom, spans in _fusion_piece_spans(fusions).items():
             if chrom in bam_file.references:
-                for start, end in _merged_spans(spans):
-                    for read in bam_file.fetch(chrom, start, end):
-                        if not (read.is_secondary or read.is_supplementary or read.query_sequence is None
-                                or read.query_name in seen or not needs_transcriptome(read, FUSION_MIN_CLIP)):
-                            seen.add(read.query_name)
-                            fa_fh.write('>' + read.query_name + '\n' + read.get_forward_sequence() + '\n')
-                            clip_fh.write(read.query_name + '\t0\t0\n')
+                _write_fusion_candidates(bam_file, chrom, spans, seen, fa_fh, clip_fh)
     return len(seen)
 
-def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_ends, generate_map, keep_intermediate):
+def fusions_discards_path(temp_dir):
+    "and where it names the reads those counts are of, with --read_discards"
+    return temp_dir + 'fusions.read_discards.tsv'
+
+
+def fusions_usage_path(temp_dir):
+    "where count_fusions writes why the chimeric reads were counted or not"
+    return temp_dir + 'fusions.read_usage.tsv'
+
+
+def _realign_fusion_reads(prefix, temp_prefix, assigned, usage, *, threads, trust_ends,
+                          read_discards):
+    "the sample's chimeric reads counted for the fused transcripts, returning how many were"
+    realign_discards = prefix + '.realign.read_discards.tsv' if read_discards else None
+    run_count_sam_transcripts(
+        mm2_cmd=['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', '-t', str(threads),
+                 temp_prefix + 'fusions.fa', prefix + '.reads.fasta'],
+        output=prefix + '.isoforms.counts.tsv',
+        trimmedreads=prefix + '.reads.genomicclipping.tsv',
+        generate_map=prefix + '.isoforms.read.map.tsv',
+        stringent=True,
+        allow_UTR_indels=True,
+        transcript_fasta=temp_prefix + 'fusions.fa',
+        check_splice=True,
+        isoforms=temp_prefix + 'fusions.bed',
+        trust_ends=trust_ends,
+        read_usage_tsv=prefix + '.realign.read_usage.tsv',
+        read_discards_tsv=realign_discards,
+    )
+    usage.add_usage_file(prefix + '.realign.read_usage.tsv')
+    if realign_discards is not None:
+        usage.add_discards(ReadDiscardsReader(realign_discards))
+    return read_count_sam_results(prefix + '.isoforms.counts.tsv',
+                                  prefix + '.isoforms.read.map.tsv', assigned)
+
+
+def _fusion_candidates_of_sample(bamfile, fusions, prefix):
+    "the sample's possibly chimeric reads written for the realignment, and how many"
+    with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
+        return fusion_candidate_reads(bam_file, fusions, prefix + '.reads.fasta',
+                                      prefix + '.reads.genomicclipping.tsv')
+
+
+def _count_one_fusion_sample(sample, bamfile, fusions, temp_prefix, discards, usages, *, threads,
+                             trust_ends, read_discards):
+    "one sample's chimeric reads assigned to the fusion isoforms"
+    prefix = temp_prefix + sample
+    assigned = {}
+    num_reads = _fusion_candidates_of_sample(bamfile, fusions, prefix)
+    logging.info(f'{sample}: {num_reads} chimeric reads realigned to {len(fusions)} fusion isoforms')
+    # no region: these reads are counted for the fusion isoforms, which are of two loci.
+    # The rows are the sample's, beside its batches' own
+    usage = ReadUsage(sample=sample, discards=discards)
+    usages.append(usage)
+    # the chimeric reads are this run's reads too: without them the summary line divides
+    # by fewer reads than it counted
+    count_reads_read(num_reads)
+    usage.entered(read_usage.REALIGNMENT, num_reads)
+    counted_reads = 0
+    if num_reads > 0:
+        counted_reads = _realign_fusion_reads(prefix, temp_prefix, assigned, usage, threads=threads,
+                                              trust_ends=trust_ends, read_discards=read_discards)
+    # both ends whether or not the sample had a chimeric read, as every stage that ran
+    # states both
+    usage.left(read_usage.REALIGNMENT, counted_reads)
+    return assigned
+
+
+def _count_fusion_samples(fusions, sample_data, temp_prefix, genome_file, discards, results,
+                          counted, usages, *, threads, trust_ends, generate_map, read_discards):
+    "each sample's assignments to the fusion isoforms, and the reads they counted"
+    with GenomeFasta(genome_file) as genome:
+        write_fusion_reference(fusions, genome, temp_prefix)
+    for sample, group, sample_batch, bamfile in sample_data:
+        assigned = _count_one_fusion_sample(sample, bamfile, fusions, temp_prefix, discards, usages,
+                                            threads=threads, trust_ends=trust_ends,
+                                            read_discards=read_discards)
+        counted.append(frozenset(read for reads in assigned.values() for read in reads))
+        results.append(assigned if generate_map else {name: len(reads) for name, reads in assigned.items()})
+
+
+def count_fusions(fusions, sample_data, temp_dir, genome_file, threads, trust_ends, generate_map,
+                  keep_intermediate, read_discards=False):
     """Count the fusion isoforms' reads in every sample, before the genes' (count_batch),
     by realigning the chimeric reads (fusion_candidate_reads) to the fused transcripts
     (write_fusion_reference) with count_sam_transcripts, as the genes' reads are.
     Returns a list, per sample, of isoform name -> read names with generate_map,
     otherwise -> counts, and of the sets of the reads counted, which the genes' batches
     skip, so a fusion's read isn't counted for its partners' isoforms too."""
-    results, counted = [], []
+    results, counted, usages = [], [], []
     if not fusions:
         return [{} for _ in sample_data], [frozenset() for _ in sample_data]
     temp_prefix = temp_dir + 'fusions/'
     os.makedirs(temp_prefix)
     try:
-        with GenomeFasta(genome_file) as genome:
-            write_fusion_reference(fusions, genome, temp_prefix)
-        for sample, group, sample_batch, bamfile in sample_data:
-            prefix = temp_prefix + sample
-            assigned = {}
-            with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
-                num_reads = fusion_candidate_reads(bam_file, fusions, prefix + '.reads.fasta',
-                                                   prefix + '.reads.genomicclipping.tsv')
-            logging.info(f'{sample}: {num_reads} chimeric reads realigned to {len(fusions)} fusion isoforms')
-            if num_reads > 0:
-                run_count_sam_transcripts(
-                    mm2_cmd=['minimap2', '-a', '-N', str(MINIMAP2_SECONDARY_ALIGNMENTS), '--MD', '-t', str(threads),
-                             temp_prefix + 'fusions.fa', prefix + '.reads.fasta'],
-                    output=prefix + '.isoforms.counts.tsv',
-                    trimmedreads=prefix + '.reads.genomicclipping.tsv',
-                    generate_map=prefix + '.isoforms.read.map.tsv',
-                    stringent=True,
-                    allow_UTR_indels=True,
-                    transcript_fasta=temp_prefix + 'fusions.fa',
-                    check_splice=True,
-                    isoforms=temp_prefix + 'fusions.bed',
-                    trust_ends=trust_ends,
-                )
-                read_count_sam_results(prefix + '.isoforms.counts.tsv', prefix + '.isoforms.read.map.tsv', assigned)
-            counted.append(frozenset(read for reads in assigned.values() for read in reads))
-            results.append(assigned if generate_map else {name: len(reads) for name, reads in assigned.items()})
+        with ExitStack() as files:
+            discards = (files.enter_context(ReadDiscardsWriter(fusions_discards_path(temp_dir)))
+                        if read_discards else None)
+            _count_fusion_samples(fusions, sample_data, temp_prefix, genome_file, discards, results,
+                                  counted, usages, threads=threads, trust_ends=trust_ends,
+                                  generate_map=generate_map, read_discards=read_discards)
     finally:
+        _write_batch_usage(fusions_usage_path(temp_dir), usages)
         if not keep_intermediate:
             shutil.rmtree(temp_prefix, ignore_errors=True)
     return results, counted
@@ -628,10 +936,41 @@ def write_cpm_matrix(cpm_tsv, samples, rows, totals):
     fragmented, so the counts are not normalized by isoform length."""
     scales = [total / 1e6 for total in totals]
     with cpm_writer(cpm_tsv, samples) as writer:
-        for row in rows:
-            cpm = [round(count / scale, 5) if scale > 0 else 0
-                   for count, scale in zip(row.counts, scales)]
-            writer.writeCountsRow(CountsRow(row.gene_id, row.isoform_id, cpm))
+        _write_cpm_rows(writer, rows, scales)
+
+
+def _write_cpm_rows(writer, rows, scales):
+    "each counts row scaled to counts per million, a sample with no reads counted zero"
+    for row in rows:
+        cpm = [round(count / scale, 5) if scale > 0 else 0
+               for count, scale in zip(row.counts, scales)]
+        writer.writeCountsRow(CountsRow(row.gene_id, row.isoform_id, cpm))
+
+def _count_batch_sample(assigned, counts, waiting_sample, num_samples, i, generate_map):
+    "one sample's assignments of one batch added to its counts, and its reads retained for its map"
+    for name, reads in assigned.items():
+        counts.setdefault(name, [0] * num_samples)[i] += len(reads) if generate_map else reads
+        if generate_map:
+            waiting_sample.setdefault(name, []).extend(reads)
+
+def _write_finished_isoforms(writer, waiting_sample, own):
+    "the reads of each isoform the batch owns, which no later batch adds to"
+    for name in [name for name in waiting_sample if name in own]:
+        writer.writeReads(name, sorted(waiting_sample.pop(name)))
+
+def _collect_batch_results(batch_isoforms, results_iter, counts, waiting, map_writers,
+                           num_samples, generate_map):
+    """Each batch's counts per sample, and its reads written to each sample's map as the
+    batch that owns an isoform finishes, so no map contains every read at once.  What is
+    left over at the end is the isoforms no batch owned."""
+    for own, results in zip(batch_isoforms, results_iter):
+        for i, assigned in enumerate(results):
+            _count_batch_sample(assigned, counts, waiting[i], num_samples, i, generate_map)
+            if generate_map:  # without it there are no writers and nothing is waiting
+                _write_finished_isoforms(map_writers[i], waiting[i], own)
+    for writer, left in zip(map_writers, waiting):
+        for name, reads in left.items():
+            writer.writeReads(name, sorted(reads))
 
 def write_outputs(results_iter, batch_isoforms, sample_data, gene_data, fusions, output, generate_map):
     """Write the counts matrix and the CPM matrix, and with generate_map each sample's
@@ -652,17 +991,8 @@ def write_outputs(results_iter, batch_isoforms, sample_data, gene_data, fusions,
     with ExitStack() as stack:
         map_fhs = [stack.enter_context(open_seekable_output(path)) for path in map_paths]
         map_writers = [ReadMapWriter(compressed_path(path), outFh=fh) for path, fh in zip(map_paths, map_fhs)]
-        for own, results in zip(batch_isoforms, results_iter):
-            for i, assigned in enumerate(results):
-                for name, reads in assigned.items():
-                    counts.setdefault(name, [0] * len(sample_data))[i] += len(reads) if generate_map else reads
-                    if generate_map:
-                        waiting[i].setdefault(name, []).extend(reads)
-                for name in [name for name in waiting[i] if name in own]:
-                    map_writers[i].writeReads(name, sorted(waiting[i].pop(name)))
-        for writer, left in zip(map_writers, waiting):
-            for name, reads in left.items():
-                writer.writeReads(name, sorted(reads))
+        _collect_batch_results(batch_isoforms, results_iter, counts, waiting, map_writers,
+                               len(sample_data), generate_map)
     # every id of a sample passes through its map, so this is the one check that covers
     # the whole sample rather than a batch of loci
     for path in map_paths:
@@ -678,7 +1008,8 @@ def write_outputs(results_iter, batch_isoforms, sample_data, gene_data, fusions,
     return totals
 
 def quantify(*, manifest, genome, isoform_bed, output, threads,
-             trust_ends, generate_map, normalize_ends, temp_dir=None, keep_intermediate=False):
+             trust_ends, generate_map, normalize_ends, read_discards=False,
+             temp_dir=None, keep_intermediate=False):
     logging.info('loading isoforms')
     sample_data = load_manifest(manifest)
     gene_data, fusions = load_isoform_data(isoform_bed)
@@ -697,10 +1028,11 @@ def quantify(*, manifest, genome, isoform_bed, output, threads,
                  f"{plural(len(batches), 'batch', 'batches')} of genes{more}")
     try:
         fusion_results, fusion_reads = count_fusions(fusions, sample_data, run_temp_dir, genome, threads, trust_ends,
-                                                     generate_map, keep_intermediate)
+                                                     generate_map, keep_intermediate, read_discards)
         lookups = (chains, se_index, fusion_reads)
         packed = [(batch, [bed for gene_id in batch['gene_ids'] for bed in gene_data[gene_id].isoform_beds],
-                   sample_data, run_temp_dir, genome, trust_ends, generate_map, keep_intermediate)
+                   sample_data, run_temp_dir, genome, trust_ends, generate_map, keep_intermediate,
+                   read_discards)
                   for batch in batches]
         # the isoforms of the fusions' results, then of each batch's
         batch_isoforms = [set(fusions)] + [{bed.name for bed in batch_beds} for _, batch_beds, *_ in packed]
@@ -719,9 +1051,18 @@ def quantify(*, manifest, genome, isoform_bed, output, threads,
             if total == 0:
                 logging.warning(f'sample {sample} has no reads counted for any isoform; its CPM are 0')
         report_result_count('read counted', sum(totals), plural_what='reads counted',
-                            remedy='check that the reads are aligned to the genome given and that the isoforms '
-                            'are of the same assembly, or raise --quality')
-        report_reads_used(sum(totals), 'counted for an isoform')
+                            remedy='check that the reads are aligned to the genome given and that the '
+                            'isoforms are of the same assembly, and read <output>.read_usage.tsv for '
+                            'what became of the reads')
+        report_reads_used(sum(totals), 'counted for an isoform',
+                          'read over the isoforms', 'reads over the isoforms')
+        write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
+                         combine_usage_files([batch_usage_path(run_temp_dir, batch) for batch in batches]
+                                             + [fusions_usage_path(run_temp_dir)], missing_ok=True))
+        if read_discards:
+            combine_discard_files(compressed_path(output + READ_DISCARDS_SUFFIX),
+                                  [batch_discards_path(run_temp_dir, batch) for batch in batches]
+                                  + [fusions_discards_path(run_temp_dir)], missing_ok=True)
         counts_tsv = compressed_path(output + '.isoforms.counts.tsv')
         write_sample_info(sample_info_path(counts_tsv),
                           [SampleInfo(sample, condition, batch)

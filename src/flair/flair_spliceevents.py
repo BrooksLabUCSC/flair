@@ -1,25 +1,30 @@
 import os
-from flair import FlairInputDataError, resolve_deprecated_option
+from contextlib import ExitStack
+from flair import resolve_deprecated_option
 import shutil
 import logging
 from flair.partition_runner import PartitionRunner, run_flair_partition
 from flair import SeqRange
 from flair.junction_correct import junction_corrector_factory
 from collections import namedtuple
-from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir, read_manifest_rows
+from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir
+from flair.manifest_tsv import read_manifest
 from flair.output_compress import compressed_path, output_paths
+from flair.read_discards_tsv import ReadDiscardsWriter
+from flair.read_usage import (ALIGNMENT, READ, READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
+                              combine_discard_files, combine_usage_files, write_usage_rows)
 from flair.reuse import provenance, record_provenance, reuse_file
-from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
+from flair.sample_info_tsv import sample_info_path, write_sample_info
 from flair.run_logging import plural
 from flair.run_checks import (check_annotation, check_bam_indexes, check_option_ranges,
-                              check_sample_name, check_seq_names, precheck,
-                              report_result_count, count_records)
+                              check_seq_names, precheck, report_result_count, count_records)
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.annotation_data import annot_data_from_gtf
 from flair.spliceevents_events import Thresholds
 from flair.spliceevents_genes import AnnotatedSplicing, gene_junctions, novel_genes_of_chains, process_region_events
 from flair.spliceevents_reads import (annotated_terminal_exons, annotated_terminal_splice_sites,
-                                      read_chains_path, read_read_chains, sample_read_chains, write_read_chains)
+                                      read_chains_path, read_discards_path, read_read_chains,
+                                      read_usage_path, sample_read_chains, write_read_chains)
 from flair.spliceevents_regions import read_windows, region_key
 from flair.region_spec import REGION_FORMAT_HELP, parse_regions, write_regions_bed
 from flair.spliceevents_tables import EventTables, combine_region_tables
@@ -56,10 +61,10 @@ def add_subparser(subparsers):
                                    description=desc)
     required = parser.add_argument_group('required named arguments')
     required.add_argument('--manifest', required=True,
-                          help='tab-separated manifest, a line per sample: its name and the path to its '
-                               'sorted and indexed bam file aligned to the genome, or the four fields of a '
-                               "flair quantify manifest, the name, its condition, its batch and that file.  "
-                               'With the conditions, the sample info file flair diffexp reads is written '
+                          help='TSV of the samples, with the header sample_id, bam: the sample\'s id and '
+                               'the path to its sorted and indexed bam file aligned to the genome.  A flair '
+                               'quantify manifest is also taken, its header sample_id, condition, batch, bam; '
+                               'with those conditions, the sample info file flair diffexp reads is written '
                                'beside the counts')
     required.add_argument('-g', '--genome', required=True, type=str,
                           help='FASTA of reference genome, can be minimap2 indexed')
@@ -140,6 +145,13 @@ def add_subparser(subparsers):
                         help='keep intermediate and temporary files for debugging, in <output>.intermediate.  '
                              'A rerun with --keep_intermediate reads the corrected reads that directory contains '
                              'rather than correcting those samples again')
+    parser.add_argument('--read_discards', action='store_true',
+                        help='write the reads this run does not use, <output>.read_discards.tsv: a row '
+                             'of a read, the stage that went no further with it and why.  The counts '
+                             'of <output>.read_usage.tsv are written whatever this is; this names the '
+                             'reads those counts are of.  It is a row per discarded read, which for a large '
+                             'library is a large file: run a region while investigating '
+                             '(docs/source/understanding-results.rst)')
     parser.set_defaults(entry=spliceevents_cmd)
 
 
@@ -147,7 +159,7 @@ def add_subparser(subparsers):
 # starts (precheck)
 OUTPUT_TEXT_SUFFIXES = ('.spliceevents.bed', '.spliceevents.counts.tsv', '.spliceevents.psi_junc.tsv',
                         '.spliceevents.psi_tot.tsv', '.spliceevents.totals.tsv',
-                        '.spliceevents.regions.bed')
+                        '.spliceevents.regions.bed', READ_USAGE_SUFFIX, READ_DISCARDS_SUFFIX)
 
 
 def spliceevents_cmd(args):
@@ -169,7 +181,7 @@ def spliceevents_cmd(args):
 
 
 def _correct_cluster_sample(args, cluster, work_dir, bamfile, genome, junction_corrector, gtf_data,
-                            terminal_exons, reports):
+                            terminal_exons, reports, usage):
     """One sample's read chains in a cluster of overlapping reads and annotated
     transcripts.  Reads are aligned to the cluster's annotated transcripts, not the
     partition's, so a chain is the same however the clusters are grouped into
@@ -191,19 +203,46 @@ def _correct_cluster_sample(args, cluster, work_dir, bamfile, genome, junction_c
     return sample_read_chains(cluster, work_dir, bamfile, genome, cluster_juncs, annots, cluster_terminal,
                               no_align_to_annot=args.no_align_to_annot, trust_strand=args.trust_strand,
                               trust_junctions=args.trust_junctions, quality=args.quality,
-                              keep_supplementary=args.keep_supplementary, windows=windows)
+                              keep_supplementary=args.keep_supplementary, usage=usage,
+                              windows=windows)
 
 
 def _correction_provenance(args, bamfile):
     """What a sample's corrected reads in a partition are produced from, so that a
     rerun with --keep_intermediate reuses them only where they are what it would
-    correct.  The partition's region is part of the file's name, so it is not here."""
+    correct.  The partition's region is part of the file's name, but --region and
+    --region_bed are here: they set the windows a partition corrects within that
+    region, and two region sets can give one partition.  --read_discards is here
+    because a rerun with it needs the names, which a run without it did not write."""
     return provenance(files=(bamfile, args.genome, args.annot_gtf, args.annot_basic,
                              args.junction_bed, args.junction_star),
                       options={opt: getattr(args, opt)
                                for opt in ('ss_window', 'junction_support', 'quality',
                                            'keep_supplementary', 'trust_strand', 'trust_junctions',
-                                           'no_align_to_annot')})
+                                           'no_align_to_annot', 'read_discards')}
+                      | {'regions': sorted(str(region) for region in args.regions),
+                         'region_bed': args.region_bed})
+
+
+def _sample_usage(files, partition, sample, region, args):
+    """The sample's ReadUsage, with its discards writer on files when they are kept: they
+    are written as the reads are read, so a sample of a large region keeps none.  With
+    --keep_supplementary each alignment of a split read is corrected on its own, so the
+    stages after the intake count alignments."""
+    discards = (files.enter_context(ReadDiscardsWriter(read_discards_path(partition, sample)))
+                if args.read_discards else None)
+    return ReadUsage(sample=sample, region=region, discards=discards,
+                     item_unit=ALIGNMENT if args.keep_supplementary else READ)
+
+
+def _correct_region_clusters(args, region, region_clusters, path, bamfile, genome,
+                             junction_corrector, gtf_data, terminal_exons, reports, usage):
+    "the read chains of each of the region's clusters, in order"
+    chains = []
+    for num, cluster in enumerate(region_clusters[region_key(region)]):
+        chains += _correct_cluster_sample(args, cluster, f'{path}.{num}.correction', bamfile, genome,
+                                          junction_corrector, gtf_data, terminal_exons, reports, usage)
+    return chains
 
 
 def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, item, terminal_exons,
@@ -218,11 +257,15 @@ def _correct_region_sample(*, partition, gtf_data, junction_corrector, args, ite
         return
     reports = region_reports[region_key(region)]
     chains = []
-    with GenomeFasta(args.genome) as genome:
-        for num, cluster in enumerate(region_clusters[region_key(region)]):
-            chains += _correct_cluster_sample(args, cluster, f'{path}.{num}.correction', bamfile, genome,
-                                              junction_corrector, gtf_data, terminal_exons, reports)
+    with ExitStack() as files:
+        usage = _sample_usage(files, partition, sample, region, args)
+        genome = files.enter_context(GenomeFasta(args.genome))
+        chains += _correct_region_clusters(args, region, region_clusters, path, bamfile, genome,
+                                           junction_corrector, gtf_data, terminal_exons, reports, usage)
     write_read_chains(path, region.name, chains)
+    # beside the corrected reads, so a rerun that reuses those keeps the counts of
+    # the run that produced them
+    usage.write(read_usage_path(partition, sample))
     record_provenance(path, prov)
 
 
@@ -251,31 +294,23 @@ def _run_region(*, partition, gtf_data, junction_corrector, args, allsamples, re
 
 def write_counts_sample_info(output, sample_infos):
     """The conditions of the counts table's columns, beside it, as flair quantify
-    writes them, so that flair diffexp reads the events without a file written by
-    hand.  A manifest that names no conditions gets none."""
+    writes them, so that flair diffexp reads the events without a file the user
+    writes.  A manifest that names no conditions gets none."""
     if sample_infos is None:
         return
     counts_tsv = compressed_path(output + '.spliceevents.counts.tsv')
     write_sample_info(sample_info_path(counts_tsv), sample_infos)
 
 
-def read_manifest(path):
+def load_manifest(path):
     """A manifest's samples, (name, bam file) each, and their SampleInfo when the
-    manifest is the four column form of flair quantify, None when it is the two
-    column form, which names no conditions (io_utils.read_manifest_rows)."""
-    rows = [tuple(row) for row in read_manifest_rows(
-        path, (2, 4), 'a sample name and its sorted, indexed bam file, or that file preceded by the sample '
-        "id, its condition and its batch, as a flair quantify manifest is", {-1: 'bam file'})]
-    counts = {len(row) for row in rows}
-    if len(counts) > 1:
-        raise FlairInputDataError(f'{path}: every line of a manifest has the same number of fields, and '
-                                  'these have 2 and 4; give the condition and the batch of every sample '
-                                  'or of none')
-    for row in rows:
-        check_sample_name(row[0], where=f'{path}: sample')
-    samples = [(row[0], row[-1]) for row in rows]
-    sample_infos = ([SampleInfo(row[0], row[1], row[2]) for row in rows]
-                    if counts == {4} else None)
+    manifest names conditions, None when it is the two column form, which names none
+    (manifest_tsv)."""
+    manifest = read_manifest(path)
+    samples = [(sample.sample_id, sample.bam) for sample in manifest]
+    # every row has the columns the header names, so the first states which form it is
+    sample_infos = ([sample.sample_info() for sample in manifest]
+                    if manifest[0].has_conditions else None)
     return samples, sample_infos
 
 
@@ -385,7 +420,7 @@ def spliceevents(args):
 
 def run_spliceevents(args, temp_dir):
     "correct each partition's reads, find its events, and combine the partitions' tables"
-    allsamples, sample_infos = read_manifest(args.manifest)
+    allsamples, sample_infos = load_manifest(args.manifest)
     bamfiles = [bamfile for _, bamfile in allsamples]
     # the manifest names the BAMs, so they are checked once it is read
     check_bam_indexes(bamfiles)
@@ -416,6 +451,19 @@ def run_spliceevents(args, temp_dir):
     runner.release()
 
     combine_region_tables(args.output, [p.file_prefix for p in runner])
+    # a partition whose corrected reads were reused may have no table, from a run
+    # before flair recorded why its reads were used (BrooksLabUCSC/flair#739)
+    write_usage_rows(compressed_path(args.output + READ_USAGE_SUFFIX),
+                     combine_usage_files([read_usage_path(partition, sample)
+                                          for partition in runner for sample, _ in allsamples],
+                                         missing_ok=True))
+    if args.read_discards:
+        # joined rather than summed: a row is one read, and the workers' rows are of
+        # different reads
+        combine_discard_files(compressed_path(args.output + READ_DISCARDS_SUFFIX),
+                              [read_discards_path(partition, sample)
+                               for partition in runner for sample, _ in allsamples],
+                              missing_ok=True)
     write_counts_sample_info(args.output, sample_infos)
     # written with the other outputs rather than before the run, so a stopped run
     # leaves no part of the set

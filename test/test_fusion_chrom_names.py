@@ -12,7 +12,8 @@ def test_nuclear_chromosomes_in_each_naming():
 
 def test_mitochondria_and_scaffolds_are_not():
     for chrom in ('chrM', 'chrMT', 'MT', 'M', 'NC_012920.1', 'GL000009.2', 'KI270706.1',
-                  'NT_187361.1', 'NW_025791756.1'):
+                  'NT_187361.1', 'NW_025791756.1', 'chrUn_GL000195v1',
+                  'chr1_KI270706v1_random', 'chr6_GL000251v2_alt', 'chr19_KI270938v1_alt'):
         assert not is_reference_chromosome(chrom), chrom
 
 

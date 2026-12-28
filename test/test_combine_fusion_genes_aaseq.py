@@ -1,5 +1,7 @@
 """flair combine of fusion isoforms with an annotation: their genes and proteins"""
 import pysam
+import pytest
+from flair import FlairInputDataError
 from flair.pycbio.hgdata.bed import BedBlock
 from flair.flair_bed import FlairBed
 from flair.flair_combine import fusion_aaseq, load_isos_by_id, set_genes_from_annotation
@@ -51,13 +53,17 @@ def test_fusion_genes_from_the_annotation_whatever_the_samples_gave(tmp_path):
     assert {tuple(bed.ref_gene_mappings) for bed_list in group for bed in bed_list} == {('A', None)}
 
 
-def test_isoforms_of_one_name_on_two_chromosomes_are_not_a_fusion(tmp_path):
-    # chrX and chrY pseudoautosomal copies given one name by an older flair transcriptome
+def test_isoforms_of_one_name_on_two_chromosomes_are_an_error(tmp_path):
+    """flair transcriptome before 10fe17f named an isoform without its chromosome, so
+    chrX and chrY pseudoautosomal copies of one isoform took one name.  Combine read
+    the two rows as the pieces of a fusion; it keyed them apart on (name, chromosome)
+    instead, which accepted the same two rows on one chromosome.  Either is an isoform
+    named twice, which no sample's BED has."""
     bed = tmp_path / 's.isoforms.bed'
     with open(bed, 'w') as fh:
         for chrom, gene in (('chrX', 'GX'), ('chrY', 'GY')):
             FlairBed(chrom, 100, 400, 'FLT1', score=3, strand='-', blocks=[BedBlock(100, 200), BedBlock(300, 400)],
                      gene_id='FLG1', ref_gene_mappings=(gene,), read_support=3, frac_support=1.0,
                      transcript_class='basic', samples=('s',)).write(fh)
-    isotoinfo, _ = load_isos_by_id(str(bed))
-    assert sorted(len(records) for records in isotoinfo.values()) == [1, 1]
+    with pytest.raises(FlairInputDataError, match='isoform FLT1 has 2 rows'):
+        load_isos_by_id(str(bed))

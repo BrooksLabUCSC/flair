@@ -23,7 +23,7 @@ from flair.run_checks import check_input_files, check_option_ranges
 from flair import splicing_outliers_tsv
 from flair.spliceevents_events import has_psi
 from flair.splicing_events_tsv import SplicingEventsReader
-from flair.splicing_outliers_tsv import SplicingOutliersWriter
+from flair.splicing_outliers_tsv import splicing_outliers_writer
 from flair.splicing_totals_tsv import SplicingTotalsReader
 from flair.tsv_column_types import read_header_columns
 from flair.run_logging import configure_logging
@@ -81,6 +81,12 @@ def input_paths(input_prefix):
             'splicing events totals TSV': input_prefix + '.spliceevents.totals.tsv'}
 
 
+def _event_rows(reader):
+    "an open counts table's samples and its rows, each a dict of its columns"
+    return (reader.sample_columns,
+            [{col: getattr(row, col) for col in reader.columns} for row in reader])
+
+
 def read_events(input_prefix, psi):
     """the event rows of the counts table (splicing_events_tsv), in table order, each a
     dict of its columns with its per-sample counts and the per-sample totals of its PSI
@@ -90,8 +96,7 @@ def read_events(input_prefix, psi):
         raise FlairInputDataError(f'{counts_tsv} has no novel_junctions column: '
                                   'it is from an earlier flair spliceevents, rerun it')
     with SplicingEventsReader(counts_tsv) as reader:
-        samples = reader.sample_columns
-        rows = [{col: getattr(row, col) for col in reader.columns} for row in reader]
+        samples, rows = _event_rows(reader)
     with SplicingTotalsReader(input_prefix + '.spliceevents.totals.tsv') as reader:
         totals = {row.event: {s: getattr(row, s) for s in samples} for row in reader if row.total == PSI_TOTALS[psi]}
     event_rows = []
@@ -105,6 +110,7 @@ def read_events(input_prefix, psi):
             row['counts'] = {s: int(row[s]) for s in samples}
             row['totals'] = totals[row['event']]
             event_rows.append(row)
+    check_event_types({row['event_type'] for row in event_rows}, counts_tsv)
     return event_rows, samples
 
 
@@ -184,6 +190,21 @@ COMPLEX_EVENTS = ('ces', 'alt5', 'alt3')
 # to SIMPLE_EVENTS when they are better (see the module docstring)
 LEFT_OUT_EVENTS = ('tss', 'tts')
 
+KNOWN_EVENT_TYPES = SIMPLE_EVENTS + COMPLEX_EVENTS + LEFT_OUT_EVENTS
+
+
+def check_event_types(event_types, where):
+    """every event is of a type this program classifies.  Checked over the whole input
+    before anything is written: checked per group of events instead, a type a newer
+    flair spliceevents adds stopped the run part way through both output files, with
+    the groups before it already in them under their final names"""
+    unknown = sorted(set(event_types) - set(KNOWN_EVENT_TYPES))
+    if unknown:
+        raise FlairInputDataError(
+            f"{where}: event types {', '.join(unknown)} are not ones spliceevents_outliers "
+            f"classifies, which are {', '.join(KNOWN_EVENT_TYPES)}; it is older than the flair "
+            f"spliceevents that wrote these events, so rerun it from this release")
+
 
 def _explaining_site(inc, exc, site_juncs, end_juncs):
     """The outliers of the events that may explain an alternative splice site: those of
@@ -210,6 +231,47 @@ def _explaining(eventtype, juncs, es_juncs, site_juncs, end_juncs):
     return inc | exc, _explaining_site(inc, exc, site_juncs, end_juncs)
 
 
+def _index_simple_event(eventtype, juncs, outliers, es_juncs, site_juncs, end_juncs):
+    "one simple event indexed by the junctions of the complex events it can explain"
+    inc, _, outer = juncs
+    if eventtype == 'es' and inc:
+        es_juncs[inc | outer] = outliers
+        for flanking, skipping in product(inc, outer):
+            site_juncs.setdefault(frozenset((flanking, skipping)), {})[juncs] = outliers
+    elif eventtype in ('afe', 'ale') and inc:
+        end_juncs.setdefault(inc, {})[juncs] = outliers
+
+
+def _index_simple_events(etype_to_sig, es_juncs, site_juncs, end_juncs):
+    "the simple events indexed, and every one of their outliers kept"
+    kept = []
+    for eventtype in SIMPLE_EVENTS:
+        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
+            _index_simple_event(eventtype, juncs, outliers, es_juncs, site_juncs, end_juncs)
+            kept.extend(outliers.values())
+    return kept
+
+
+def _kept_complex_outliers(eventtype, juncs, outliers, es_juncs, site_juncs, end_juncs):
+    "the outliers of one complex event that no simpler event of its junctions explains"
+    own, explaining = _explaining(eventtype, juncs, es_juncs, site_juncs, end_juncs)
+    if not explaining:
+        site_juncs.setdefault(own, {})[juncs] = outliers
+        return list(outliers.values())
+    return [line for s, line in outliers.items()
+            if all(s not in other or _better_than(line, other[s]) for other in explaining)]
+
+
+def _index_complex_events(etype_to_sig, es_juncs, site_juncs, end_juncs):
+    "the complex events' outliers that no simpler event explains as well"
+    kept = []
+    for eventtype in COMPLEX_EVENTS:
+        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
+            kept.extend(_kept_complex_outliers(eventtype, juncs, outliers,
+                                               es_juncs, site_juncs, end_juncs))
+    return kept
+
+
 def filter_outliers(etype_to_sig):
     """The outliers, more than FILTERED_MIN_DEVIATIONS out, of events sharing
     junctions, given by event type, then junctions (included, excluded, outer), then
@@ -220,60 +282,58 @@ def filter_outliers(etype_to_sig):
     (_better_than).  Starts
     and ends (LEFT_OUT_EVENTS) are left out, and an event type of none of the lists
     is an error"""
-    unknown = set(etype_to_sig) - set(SIMPLE_EVENTS + COMPLEX_EVENTS + LEFT_OUT_EVENTS)
-    if unknown:
-        raise ValueError(f'event types {sorted(unknown)} not in SIMPLE_EVENTS, COMPLEX_EVENTS or LEFT_OUT_EVENTS')
+    check_event_types(etype_to_sig, 'the events given')
     # the exon skips' inclusion rows by their junctions, the events by the junctions an
     # alternative splice site they explain splices, an exon skip's flanking junction and
     # its skipping one, and the first and last exon alternatives by their junctions.  The
     # inclusion row, of the exon's junctions, is the one a complex exon skip's row of the
     # exon alone is
-    es_juncs, site_juncs, end_juncs, kept = {}, {}, {}, []
-    for eventtype in SIMPLE_EVENTS:
-        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
-            inc, _, outer = juncs
-            if eventtype == 'es' and inc:
-                es_juncs[inc | outer] = outliers
-                for flanking, skipping in product(inc, outer):
-                    site_juncs.setdefault(frozenset((flanking, skipping)), {})[juncs] = outliers
-            elif eventtype in ('afe', 'ale') and inc:
-                end_juncs.setdefault(inc, {})[juncs] = outliers
-            kept.extend(outliers.values())
-    for eventtype in COMPLEX_EVENTS:
-        for juncs, outliers in etype_to_sig.get(eventtype, {}).items():
-            own, explaining = _explaining(eventtype, juncs, es_juncs, site_juncs, end_juncs)
-            if explaining:
-                kept.extend(line for s, line in outliers.items()
-                            if all(s not in other or _better_than(line, other[s]) for other in explaining))
-            else:
-                site_juncs.setdefault(own, {})[juncs] = outliers
-                kept.extend(outliers.values())
+    es_juncs, site_juncs, end_juncs = {}, {}, {}
+    kept = _index_simple_events(etype_to_sig, es_juncs, site_juncs, end_juncs)
+    kept += _index_complex_events(etype_to_sig, es_juncs, site_juncs, end_juncs)
     return [line for line in _by_deviation(kept) if line[-1] > FILTERED_MIN_DEVIATIONS]
+
+
+def _group_outlier_lines(rows, samples, event_support):
+    "one group's outlier lines, and the same lines by event type, junctions and sample"
+    lines, etype_to_sig = [], {}
+    for row in rows:
+        for s, line in row_outliers(row, samples, event_support).items():
+            lines.append(line)
+            etype_to_sig.setdefault(row['event_type'], {}).setdefault(_row_junctions(row), {})[s] = line
+    return lines, etype_to_sig
+
+
+def _write_outlier_groups(out, out_filtered, event_rows, samples, event_support):
+    "each group of events sharing junctions: its outliers, and those filter_outliers keeps"
+    for rows in group_by_shared_junctions(event_rows):
+        lines, etype_to_sig = _group_outlier_lines(rows, samples, event_support)
+        _write_lines(out, _by_deviation(lines))
+        _write_lines(out_filtered, filter_outliers(etype_to_sig))
 
 
 def spliceevents_outliers(input_prefix, output, psi, event_support):
     """Write every outlier of the events of input_prefix, and those filtered by
     filter_outliers, by group of events sharing junctions"""
     event_rows, samples = read_events(input_prefix, psi)
-    with SplicingOutliersWriter(output + '.spliceevents.outliers.tsv') as out, \
-            SplicingOutliersWriter(output + '.spliceevents.outliers.filtered.tsv') as out_filtered:
-        for rows in group_by_shared_junctions(event_rows):
-            lines, etype_to_sig = [], {}
-            for row in rows:
-                for s, line in row_outliers(row, samples, event_support).items():
-                    lines.append(line)
-                    etype_to_sig.setdefault(row['event_type'], {}).setdefault(_row_junctions(row), {})[s] = line
-            _write_lines(out, _by_deviation(lines))
-            _write_lines(out_filtered, filter_outliers(etype_to_sig))
+    # written atomically, so neither path appears until it is complete
+    with splicing_outliers_writer(output + '.spliceevents.outliers.tsv') as out, \
+            splicing_outliers_writer(output + '.spliceevents.outliers.filtered.tsv') as out_filtered:
+        _write_outlier_groups(out, out_filtered, event_rows, samples, event_support)
+
+
+def _run(args):
+    "the outlier calling, inside the error handler so a failure is reported as one line"
+    check_option_ranges(args, count=('event_support',))
+    check_input_files(input_paths(args.input))
+    spliceevents_outliers(args.input, args.output, args.psi, args.event_support)
 
 
 def main():
     args = cli.parseArgsWithLogging(build_parser())
     configure_logging()
     with cli.ErrorHandler():
-        check_option_ranges(args, count=('event_support',))
-        check_input_files(input_paths(args.input))
-        spliceevents_outliers(args.input, args.output, args.psi, args.event_support)
+        _run(args)
 
 
 if __name__ == '__main__':

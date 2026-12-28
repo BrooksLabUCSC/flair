@@ -6,10 +6,30 @@ quantify writes a line of an isoform and its reads, comma-separated, as each bat
 of genes and minimap2 give them, so their order depends on threading rather than
 on which reads were assigned.  Merged and sorted, two runs compare by what they
 assigned.
+
+A row written twice is still caught, as its reads then appear twice in the merged
+line.  What the merge cannot distinguish is an isoform's reads split across rows,
+which is what batching does, so the split itself is not compared.  A read named for
+two isoforms remains in two lines after the merge, and is reported here instead.
 """
 import sys
 
 HEADER = 'name\treads'
+
+
+def check_each_read_is_named_once(reads):
+    "a read is assigned to one isoform, so naming it for two is an error in the map"
+    isoforms_of = {}
+    for name, names in reads.items():
+        for read in names:
+            isoforms_of.setdefault(read, []).append(name)
+    repeated = {read: names for read, names in isoforms_of.items() if len(names) > 1}
+    if repeated:
+        read, names = sorted(repeated.items())[0]
+        count = f"{len(repeated)} read is" if len(repeated) == 1 else f"{len(repeated)} reads are"
+        raise SystemExit(f"read map: {count} named for more than one isoform, such as {read} "
+                         f"for {', '.join(sorted(names))}.  A read is assigned to one isoform, "
+                         f"so the map was written twice or two batches assigned the same read")
 
 
 def main():
@@ -20,6 +40,7 @@ def main():
     for line in lines:
         name, names = line.split('\t')
         reads.setdefault(name, []).extend(names.split(',') if names else [])
+    check_each_read_is_named_once(reads)
     for name in sorted(reads):
         print(name + '\t' + ','.join(sorted(reads[name])))
 

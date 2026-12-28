@@ -1,8 +1,9 @@
 """Shared read-processing logic for FLAIR modules."""
 
-import logging
 import os
 from collections import namedtuple
+from flair import read_usage
+from flair.read_discards_tsv import alignment_kind
 from flair.io_utils import run_program
 from flair.isoform_data import Isoform, cigar_clipping
 from flair.pycbio.sys import fileOps
@@ -37,24 +38,46 @@ def fetch_reads(bam_file, chrom, start, end, windows=None):
                 yield read
 
 
-def should_process_read(read, region, min_quality, keep_sup, allow_outside_range=False):
-    """Check if read passes filtering criteria for processing"""
+def should_process_read(read, region, min_quality, keep_sup, usage, allow_outside_range=False):
+    """Whether an alignment is one the region's reads are corrected from, counting the
+    reason into usage, a ReadUsage, where it is not.  A read is counted for the first
+    reason that applies, the tests after it never reached."""
     if read.mapping_quality < min_quality:
-        logging.debug(f"read dropped: low quality ({read.mapping_quality} < {min_quality}): {read.query_name}")
+        _not_taken_in(usage, read, read_usage.LOW_QUALITY, f'MAPQ {read.mapping_quality} below {min_quality}')
         return False
     if read.is_secondary:
-        logging.debug(f"read dropped: secondary alignment: {read.query_name}")
+        _not_taken_in(usage, read, read_usage.SECONDARY_ALIGNMENT)
         return False
     if read.is_supplementary and not keep_sup:
-        logging.debug(f"read dropped: supplementary alignment: {read.query_name}")
+        _not_taken_in(usage, read, read_usage.SUPPLEMENTARY_ALIGNMENT)
         return False
     if read.reference_name != region.name:
-        logging.debug(f"read dropped: wrong reference ({read.reference_name} != {region.name}): {read.query_name}")
+        _not_taken_in(usage, read, read_usage.WRONG_REFERENCE, f'aligned to {read.reference_name}')
         return False
     if not (region.start <= read.reference_start and read.reference_end <= region.end) and not allow_outside_range:
-        logging.debug(f"read dropped: outside region range ({read.reference_start}-{read.reference_end} not in {region.start}-{region.end}): {read.query_name}")
+        _not_taken_in(usage, read, read_usage.OUTSIDE_REGION,
+                      f'aligned at {read.reference_name}:{read.reference_start}-{read.reference_end}')
         return False
     return True
+
+
+def _not_taken_in(usage, read, reason, detail=''):
+    """an alignment the region's reads are not corrected from, counted and named.  The
+    row states which alignment of the read it is: its read may be used through another"""
+    usage.discard(read_usage.INTAKE, reason, read.query_name, detail,
+                  unit=read_usage.ALIGNMENT, aln=alignment_kind(read))
+
+
+def _bedtools_getfasta(genome, input_bed, out_fa):
+    "the BED's sequence written to out_fa, through a raw file bedtools writes first"
+    raw_fa = out_fa + '.raw'
+    bed_cmd = ('bedtools', 'getfasta', '-nameOnly', '-s', '-split',
+               '-fi', genome,
+               '-bed', input_bed,
+               '-fo', raw_fa)
+    run_program([bed_cmd])
+    _strip_strand_suffix(raw_fa, out_fa)
+    os.remove(raw_fa)
 
 
 def get_sequence_from_bed(genome, input_bed, output_fa):
@@ -63,14 +86,7 @@ def get_sequence_from_bed(genome, input_bed, output_fa):
     complete, so a run that stops partway leaves no file a later run would read as a
     finished one."""
     with fileOps.AtomicFileCreate(output_fa) as tmp_fa:
-        raw_fa = tmp_fa + '.raw'
-        bed_cmd = ('bedtools', 'getfasta', '-nameOnly', '-s', '-split',
-                   '-fi', genome,
-                   '-bed', input_bed,
-                   '-fo', raw_fa)
-        run_program([bed_cmd])
-        _strip_strand_suffix(raw_fa, tmp_fa)
-        os.remove(raw_fa)
+        _bedtools_getfasta(genome, input_bed, tmp_fa)
 
 
 def _strip_strand_suffix(in_fa, out_fa):

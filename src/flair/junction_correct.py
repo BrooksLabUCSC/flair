@@ -216,20 +216,30 @@ def _correct_junctions(corrector, readrec, trust_strand=False, genome=None):
 
     def is_strong(intron):
         return corrector.has_strong_strand(intron, genome)
-    strong_strands = {i.strand for i in intron_supports if i.strand != '.' and is_strong(i)}
-    if len(strong_strands) == 1:
-        strong_strand = strong_strands.pop()
-        if any(i.strand not in (strong_strand, '.') for i in intron_supports):
-            logging.debug(f"Read: '{readrec.name}': weak junction support on the strand opposite "
-                          f"strong support, correcting with only {strong_strand} strand introns")
-            new_junctions, intron_supports = _correct_junction_chain(corrector, readrec, strong_strand)
-            if new_junctions is None:
-                return None, None
+    new_junctions, intron_supports = _recorrect_on_strong_strand(corrector, readrec, new_junctions,
+                                                                 intron_supports, is_strong)
+    if new_junctions is None:
+        return None, None
 
     strand = _determine_strand(readrec, intron_supports, is_strong)
     if strand is None:
         return None, None
     return new_junctions, strand
+
+def _recorrect_on_strong_strand(corrector, readrec, new_junctions, intron_supports, is_strong):
+    """The chain corrected again from one strand's introns alone, where exactly one
+    strand has strong support and some support is on the other: that support is weak
+    and on the opposite strand.  Otherwise the chain and its support as they stand."""
+    strong_strands = {i.strand for i in intron_supports if i.strand != '.' and is_strong(i)}
+    if len(strong_strands) != 1:
+        return new_junctions, intron_supports
+    strong_strand = strong_strands.pop()
+    if not any(i.strand not in (strong_strand, '.') for i in intron_supports):
+        return new_junctions, intron_supports
+    logging.debug(f"Read: '{readrec.name}': weak junction support on the strand opposite "
+                  f"strong support, correcting with only {strong_strand} strand introns")
+    return _correct_junction_chain(corrector, readrec, strong_strand)
+
 
 def _intron_file_spec_normalize(file_spec):
     "make single file, multiple files, or None into a list/tuple"

@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""
+Copy a BAM, setting the mapping quality of the named reads to a lower value.  The
+aligner gives every read of the simulated test data the same quality, so a run that
+filters on it drops all of them or none; this makes a BAM where --quality has a
+threshold between the reads to test with.
+
+The list is a read name and the quality to give it, tab separated, with '#' comments
+and blank lines.  A name that no alignment has is an error: a list that no longer
+matches the reads would otherwise make the BAM silently the same as its input.
+"""
+import argparse
+import pysam
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('in_bam', help='alignments to copy')
+    parser.add_argument('quality_list', help='read name and quality, tab separated')
+    parser.add_argument('out_bam', help='BAM to write')
+    return parser.parse_args()
+
+
+def parse_row(quality_list, line_num, line):
+    "the read name and quality of one line"
+    row = line.split('\t')
+    if len(row) != 2:
+        raise Exception(f'{quality_list}:{line_num}: expected a read name and a quality, '
+                        f'tab separated, got {len(row)} fields: {line!r}')
+    return (row[0], int(row[1]))
+
+
+def read_qualities(quality_list):
+    "map of read name to the quality to give its alignments"
+    with open(quality_list) as fh:
+        lines = fh.read().splitlines()
+    rows = [parse_row(quality_list, num, line) for num, line in enumerate(lines, start=1)
+            if (line.strip() != '') and not line.startswith('#')]
+    if len(rows) == 0:
+        raise Exception(f'{quality_list}: no read is named; a line is a read name and a quality')
+    return dict(rows)
+
+
+def lower_alignment(aln, qualities, lowered):
+    quality = qualities.get(aln.query_name)
+    if quality is not None:
+        aln.mapping_quality = quality
+        lowered.add(aln.query_name)
+
+
+def check_every_read_found(qualities, lowered, in_bam, quality_list):
+    missing = sorted(set(qualities) - lowered)
+    if len(missing) > 0:
+        raise Exception(f'{quality_list}: {len(missing)} of its reads are not aligned in {in_bam}: '
+                        f"{', '.join(missing[:5])}; name the reads of that BAM")
+
+
+def copy_alignments(in_fh, out_fh, qualities, lowered):
+    for aln in in_fh.fetch(until_eof=True):
+        lower_alignment(aln, qualities, lowered)
+        out_fh.write(aln)
+
+
+def write_bam(in_fh, out_bam, qualities, lowered):
+    with pysam.AlignmentFile(out_bam, 'wb', template=in_fh) as out_fh:
+        copy_alignments(in_fh, out_fh, qualities, lowered)
+
+
+def lower_bam(in_bam, qualities, out_bam, quality_list):
+    lowered = set()
+    with pysam.AlignmentFile(in_bam) as in_fh:
+        write_bam(in_fh, out_bam, qualities, lowered)
+    check_every_read_found(qualities, lowered, in_bam, quality_list)
+
+
+def main():
+    args = parse_args()
+    lower_bam(args.in_bam, read_qualities(args.quality_list), args.out_bam, args.quality_list)
+
+
+main()

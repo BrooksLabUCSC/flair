@@ -1,0 +1,5 @@
+sample	region	stage	reason	unit	count	gene
+		expression_filtering	entered	gene	1341	
+		expression_filtering	entered	isoform	1500	
+		expression_filtering	left	gene	1341	
+		expression_filtering	left	isoform	1500	

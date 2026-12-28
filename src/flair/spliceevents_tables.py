@@ -14,7 +14,7 @@ from flair.splicing_totals_tsv import SplicingTotalsWriter
 def junc_list(chrom, strand, features):
     """junctions or exons, in BED coordinates, or end positions, each with its
     chromosome, written and ordered 5' to 3'"""
-    return [f'{chrom}:{range_id(f[0], f[1], strand)}' if isinstance(f, tuple) else f'{chrom}:{f}'
+    return [f'{chrom}:{range_id(*f, strand)}' if isinstance(f, tuple) else f'{chrom}:{f}'
             for f in sorted(features, reverse=(strand == '-'))]
 
 
@@ -63,7 +63,7 @@ class EventTables:
         genome browser shades: it was PSI * 100, which left every event in the
         bottom tenth of that range"""
         for blocks in blocks_list:
-            start, end = blocks[0][0], blocks[-1][1]
+            start, end = blocks[0].start, blocks[-1].end
             Bed(event.chrom, start, end, row_name(event.name, alternative), score=round(median(psis) * 1000),
                 strand=event.strand, thickStart=start, thickEnd=end, itemRgb=EVENT_COLORS[event.eventtype],
                 blocks=[BedBlock(s, e) for s, e in blocks]).write(self.bed)

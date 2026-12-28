@@ -1,3 +1,4 @@
+sample_id	bam
 s1	output/spliceevents.s1.bam
 s2	output/spliceevents.s2.bam
 s3	output/spliceevents.s3.bam

@@ -26,7 +26,8 @@ def _default_conditions(present, counts_matrix_tsv):
         raise FlairInputDataError(
             f"{counts_matrix_tsv} has {len(present)} conditions ({', '.join(present)}); "
             "name the two to compare with --condition_a and --condition_b")
-    return present[0], present[1]
+    first, second = present
+    return first, second
 
 def select_condition_pair(conditions, condition_a, condition_b, counts_matrix_tsv):
     """The two conditions to compare, with condition_a the reference that fold

@@ -101,7 +101,30 @@ test-base:
 		combine-tests diff-iso-usage-tests \
 		plot-usage-tests transcriptome-tests fusion-tests variants-tests \
 		spliceevents-tests partition-tests lib-tests test-help \
-		test-protocol-unit scripts-tests
+		test-protocol-unit protocol-tests scripts-tests
+	${MAKE} test-big-beds
+
+##
+# every bigBed the targets above wrote, read back with bigBedToBed and compared
+# against the BED it was built from, which flair writes it from, so the two are
+# identical.  One target rather than a call in each: no .bb is committed as an
+# expected file, and checking only that one exists left wrong coordinates, a wrong
+# field set and missing rows caught nowhere.  A target added later is covered without
+# being listed here.  The rows are what is compared, so a file whose index is
+# truncated still reads its rows back and passes.
+##
+test-big-beds:
+	@count=0 ; \
+	for bb in $O/*.bb ; do \
+	    test -e "$$bb" || { echo "no bigBed was written into $O" ; exit 1 ; } ; \
+	    bed="$${bb%.bb}.bed" ; \
+	    test -e "$$bed" || bed="$${bb%.bb}.bed.gz" ; \
+	    test -e "$$bed" || { echo "Error: no BED beside $$bb" ; exit 1 ; } ; \
+	    diff <(zcat -f "$$bed") <(bigBedToBed "$$bb" stdout) \
+	        || { echo "Error: $$bb differs from $$bed" ; exit 1 ; } ; \
+	    count=$$((count + 1)) ; \
+	done ; \
+	echo "$$count bigBed files match the BED they were built from"
 
 test-no-align:
 	${MAKE} test-alignments quantify-tests bed-to-gtf-tests \
@@ -174,10 +197,9 @@ export TERM=dumb
 ###
 # pytest config
 ###
-# override number of process with nproc=0 to run
-# in main process.
-# stdout not echo with mulitple processes
-# keep small for now due to startup time with only a few tests
+# processes pytest runs the tests in: nproc=0 runs them in this process, which is
+# what echoes their stdout.  It was defined and never referenced, so setting it
+# changed nothing; it is now in PYTEST_CMD below.
 nproc = 0
 
 # logging level
@@ -190,8 +212,10 @@ pytest_extra =
 # but lots pytest internal
 # traceback = --tb=native
 
-# --numprocesses is provided by pytest-xdist
-PYTEST_CMD = ${PYTEST} --capture=no ${traceback} --log-cli-level=${loglevel} ${pytest_extra}
+# --numprocesses is provided by pytest-xdist, and is left off at nproc=0 so that the
+# tests run in this process and their stdout is echoed
+numprocesses = $(if $(filter-out 0,${nproc}),--numprocesses=${nproc},)
+PYTEST_CMD = ${PYTEST} --capture=no ${traceback} --log-cli-level=${loglevel} ${numprocesses} ${pytest_extra}
 
 ##
 # Note: expected and output are sorted in cases where the order is not stable
@@ -233,6 +257,8 @@ REFSEQ_GENOME_FA = ${TI}/genome.refseq.fa
 BASIC_READS_FA = $I/basic.reads.fa
 BASIC_ANNOTATION = $I/basic.annotation.gtf
 BASIC_SHORTREAD_JUNCTIONS = $I/basic.shortread_junctions.tab
+# the same junctions as a BED, which --junction_bed takes
+BASIC_SHORTREAD_JUNCTIONS_BED = $I/basic.shortread_junctions.bed
 
 # FIXME: test are based on old test data, however flair quantify
 # does not produce sufficient pvalues to work diffexpr
@@ -312,8 +338,63 @@ FUSION_TEST_BAM = $O/ERGIC3_KRAS_sim_fusion.badread_20x.stranded.bam
 # a 3-gene fusion, ERGIC3 (chr20 +) -- DDX5 (chr17 -) -- KRAS (chr12 -), joined at
 # annotated exon boundaries and simulated with badread at 30x, reads oriented 5' to 3'
 FUSION3_TEST_BAM = $O/ERGIC3_DDX5_KRAS_sim_fusion.badread_30x.stranded.bam
+
+##
+# the 2-gene and 3-gene fusion reads together, so ERGIC3 is the 5' gene of both
+# ERGIC3--KRAS and ERGIC3--DDX5--KRAS and has two partners.  --max_partners counts a
+# gene's partners in one role, and either BAM alone reports a single fusion, where
+# every gene has one partner, so no value of the option changed the result
+##
+FUSION_PARTNERS_BAM = $O/ERGIC3_KRAS_and_DDX5_sim_fusion.bam
+
+##
+# reads of an in-frame ERGIC3--KRAS transcript, whose fusion isoform is productive.
+# Every isoform of the simulated reads is PTC or NGO, so both expected
+# fusions.aaseq.tsv were header lines and no target checked a predicted protein
+##
+FUSION_INFRAME_FQ = $O/ERGIC3_KRAS_inframe_fusion.fastq
+FUSION_INFRAME_BAM = $O/ERGIC3_KRAS_inframe_fusion.bam
+FUSION_INFRAME_SPEC = $I/ERGIC3_KRAS_inframe_fusion.spec
 # the fusion test reads aligned to the test genome with RefSeq's sequence names
 REFSEQ_FUSION_TEST_BAM = $O/ERGIC3_KRAS_sim_fusion.badread_20x.stranded.refseq.bam
+##
+# the fusion reads with a 5' truncated copy of six of them, which give an isoform
+# whose junction chain is a subset of the full one's.  Every simulated read is full
+# length, so --filter and --frac_support gave the same isoforms at every value and
+# neither was tested; on these reads nosubset drops that isoform and comprehensive
+# keeps it, and --frac_support 0.2 drops it by its fraction of the fusion's reads
+##
+FUSION_SUBSET_FQ = $O/ERGIC3_KRAS_sim_fusion.badread_20x.stranded.subset.fastq
+FUSION_SUBSET_BAM = $O/ERGIC3_KRAS_sim_fusion.badread_20x.stranded.subset.bam
+FUSION_TRUNCATE_READS = $I/ERGIC3_KRAS_sim_fusion.truncate_reads.txt
+
+##
+# the basic reads with four added whose 3' end is at genomic A, which flair reads as
+# oligo-dT mispriming and removes.  None of the basic reads is internally primed, so
+# --keep_internally_primed changed nothing and the targets passing it compared files
+# byte-identical to the default run's
+##
+INTPRIM_READS_FA = $O/basic.internally_primed.reads.fa
+INTPRIM_ALIGN_BAM = $O/basic.internally_primed.bam
+INTPRIM_SITES = $I/basic.internal_priming_sites.txt
+
+##
+# the basic reads with five added over a GC-AG intron, which is semi-canonical and so
+# only weak evidence of their strand, and the junction BED with that intron added, so
+# the run has support for it.  Every junction of the basic reads is GT-AG, so no read
+# was stranded weakly and --trust_junctions changed nothing
+##
+SEMICANON_READS_FA = $O/basic.semicanonical.reads.fa
+SEMICANON_ALIGN_BAM = $O/basic.semicanonical.bam
+SEMICANON_INTRONS = $I/basic.semicanonical_introns.txt
+
+##
+# the basic alignments with eight reads over KRAS's skipped exon given a mapping
+# quality of 10, where minimap2 gives every read of this data 60, so that --quality
+# has a threshold between the reads rather than above or below all of them
+##
+LOWQUAL_READS = $I/basic.low_quality_reads.txt
+LOWQUAL_ALIGN_BAM = $O/basic.lowquality.bam
 
 COMBINE_MANIFEST = $I/combine.bed_only.manifest.txt
 ##
@@ -322,7 +403,9 @@ COMBINE_MANIFEST = $I/combine.bed_only.manifest.txt
 # that, with the compressed copies following from it.
 ##
 MANIFEST_NAMES = basic.bam_manifest.txt spliceevents.manifest.tsv \
-	spliceevents.multi.manifest.tsv spliceevents.conditions.manifest.tsv
+	spliceevents.multi.manifest.tsv spliceevents.conditions.manifest.tsv \
+	spliceevents.semicanonical.manifest.tsv spliceevents.lowquality.manifest.tsv \
+	spliceevents.fusion.manifest.tsv
 OUT_MANIFESTS = ${MANIFEST_NAMES:%=$O/%}
 OUT_MANIFEST_GZS = $O/basic.bam_manifest.txt.gz $O/spliceevents.manifest.tsv.gz
 
@@ -339,6 +422,14 @@ SPLICEEVENTS_MANIFEST = $O/spliceevents.manifest.tsv
 # rest, one with every read retaining a chr17 intron (64500326-64500548) and a third
 # of the rest
 SPLICEEVENTS_MULTI_MANIFEST = $O/spliceevents.multi.manifest.tsv
+# the one sample of ${SEMICANON_ALIGN_BAM}, for the junction options
+SPLICEEVENTS_SEMICANON_MANIFEST = $O/spliceevents.semicanonical.manifest.tsv
+# the one sample of ${LOWQUAL_ALIGN_BAM}, named as the one of ${SPLICEEVENTS_MANIFEST}
+# is, so that the two runs' results differ by the reads alone
+SPLICEEVENTS_LOWQUAL_MANIFEST = $O/spliceevents.lowquality.manifest.tsv
+# the basic reads and the three gene fusion reads as two samples: the events are
+# called from the first, and the second is where supplementary alignments are
+SPLICEEVENTS_FUSION_MANIFEST = $O/spliceevents.fusion.manifest.tsv
 SPLICEEVENTS_MULTI_BAMS = $O/spliceevents.s1.bam $O/spliceevents.s2.bam $O/spliceevents.s3.bam $O/spliceevents.s4.bam \
 	$O/spliceevents.exon_inclusion.bam $O/spliceevents.intron_retention.bam
 
@@ -397,6 +488,14 @@ endef
 HELP_FORMAT_313 := $(shell python3 -c 'import sys; sys.stdout.write("yes" if sys.version_info >= (3, 13) else "")')
 PYTHON_VERSION := $(shell python3 -c 'import platform; print(platform.python_version())')
 
+##
+# whatshap is not in misc/flair_dev_conda_env.yaml, which says why, and the protocol's
+# --haplotype run is the one test that runs it: where it is not installed that target
+# reports why it was not run rather than failing, as the isoalleles tests read a
+# committed haplotag list for the same reason.
+##
+HAVE_WHATSHAP := $(shell command -v whatshap > /dev/null 2>&1 && echo yes)
+
 define skip_help_cmp
 	@echo "Warning: $@ not compared: python ${PYTHON_VERSION} writes argparse help in the pre-3.13 format, the expected output is in the 3.13 format" >&2
 endef
@@ -433,6 +532,24 @@ define check_gz
 endef
 
 ##
+# a bigBed read back with bigBedToBed and compared against the BED it was built
+# from, which is what flair writes it from, so the two are identical.  A .bb is not
+# committed as an expected file; checking only that one exists left wrong
+# coordinates, a wrong field set and a truncated file caught nowhere.  Takes the
+# output name without its .bb, and the BED's name.
+##
+define cmp_big_bed
+	@test -e $O/${1}.bb || (echo Error: output file missing: $O/${1}.bb; exit 1)
+	diff $O/${2} <(bigBedToBed $O/${1}.bb stdout)
+endef
+
+# as above for a run under -z, whose BED is gzipped
+define cmp_big_bed_gz
+	@test -e $O/${1}.bb || (echo Error: output file missing: $O/${1}.bb; exit 1)
+	diff <(zcat $O/${2}.gz) <(bigBedToBed $O/${1}.bb stdout)
+endef
+
+##
 # a compressed FASTA is bgzip rather than plain gzip so that it can be indexed,
 # which is what this checks; samtools faidx refuses a plain gzip file
 ##
@@ -457,20 +574,43 @@ define cmp_expect_read_map_named
 	diff <(bin/read-map-sort < $E/${2}) <(bin/read-map-sort < $O/${1})
 endef
 
+# sorted, and compared exactly: rounding is for the one comparison below where R's
+# arithmetic changes with the input's column order
 define cmp_expect_sort_as
+	@test -e $O/${1} || (echo Error: output file missing: $O/${1}; exit 1)
+	diff <(sort $O/${2}) <(sort $O/${1})
+endef
+
+##
+# a compressed output compared against the plain test's output of the same name,
+# through zcat.  No rounding: both come from the same flair code on the same input,
+# so they are identical, where the rounding above is for R's floats
+##
+define cmp_expect_gz_as
+	@test -e $O/${1}.gz || (echo Error: output file missing: $O/${1}.gz; exit 1)
+	diff $O/${2} <(zcat $O/${1}.gz)
+endef
+
+##
+# as cmp_expect_sort_as, with the fractional fields rounded (bin/tsv-round-numeric).
+# R's results are not bit-identical when the same samples arrive in a different
+# column order, differing in the last of the three significant digits it prints.
+##
+define cmp_expect_sort_rounded_as
 	@test -e $O/${1} || (echo Error: output file missing: $O/${1}; exit 1)
 	diff <(sort $O/${2} | bin/tsv-round-numeric) <(sort $O/${1} | bin/tsv-round-numeric)
 endef
 
 ##
-# as above, but comparing only the leading ids and the trailing statistics.  The
-# DRIMSeq result also carries one column per sample, which a test that reorders the
-# input columns permutes by construction.
+# as cmp_expect_sort_as, with the columns put in the alphabetical order of their
+# names (bin/tsv-sort-columns), for a result whose per-sample columns a test permutes
+# by construction.  Each sample's values are then compared against its own, where
+# comparing the ids and the trailing statistics alone left what such a test is for
+# unchecked.
 ##
-define cmp_expect_sort_stats_as
+define cmp_expect_sort_cols_as
 	@test -e $O/${1} || (echo Error: output file missing: $O/${1}; exit 1)
-	diff <(sort $O/${2} | awk -F'\t' -v OFS='\t' '{print $$1, $$2, $$(NF-1), $$NF}' | bin/tsv-round-numeric) \
-	     <(sort $O/${1} | awk -F'\t' -v OFS='\t' '{print $$1, $$2, $$(NF-1), $$NF}' | bin/tsv-round-numeric)
+	diff <(bin/tsv-sort-columns < $O/${2} | sort) <(bin/tsv-sort-columns < $O/${1} | sort)
 endef
 
 ###
@@ -546,7 +686,7 @@ ${POLYT_ALIGN_BAM}: ${BASIC_READS_POLYT_FA} ${GENOME_FA}
 	$(call minimap2_genome_align,${BASIC_READS_POLYT_FA},${GENOME_FA},-s 80 -G 200k)
 
 ${ONECHR20_ALIGN_BAM}: ${BASIC_ALIGN_BAM}
-	(samtools view -h ${BASIC_ALIGN_BAM} chr12 chr17 && samtools view -F 0x900 ${BASIC_ALIGN_BAM} chr20 | head -n 1) | samtools view -b -o $@.tmp.bam -
+	(samtools view -h ${BASIC_ALIGN_BAM} chr12 chr17 && samtools view -F 0x900 ${BASIC_ALIGN_BAM} chr20 | awk 'NR == 1') | samtools view -b -o $@.tmp.bam -
 	mv -f $@.tmp.bam $@
 	samtools index $@
 
@@ -583,6 +723,7 @@ endef
 
 
 combine-tests: test-combine test-combine-files test-combine-prefixes test-combine-nose test-combine-10pct test-combine-multends test-combine-multends-10pct \
+	test-combine-minreads test-combine-endwindow \
 	test-combine-conflict test-combine-conflict-gtf test-combine-isoalleles test-combine-compress \
 	test-combine-combined test-combine-help
 
@@ -598,6 +739,7 @@ test-combine: mkdirs ${GENOME_FA}
 	$(combine_diff)
 	$(call cmp_expect,$@.combined.isoforms.fa)
 	$(call cmp_expect,$@.combined.isoforms.gtf)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 # the same eight BEDs test-combine-files uses, gzipped
 COMBINE_BEDS_GZ = ${TI}/test-transcriptome.isoforms.bed.gz ${TI}/test-transcriptome-mult-ends.isoforms.bed.gz \
@@ -641,12 +783,33 @@ test-combine-nose: mkdirs ${GENOME_FA}
 	$(combine_diff)
 	$(call cmp_expect,$@.combined.isoforms.fa)
 	$(call cmp_expect,$@.combined.isoforms.gtf)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 test-combine-10pct: mkdirs ${GENOME_FA}
 	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --frac_support 0.1
 	$(combine_diff)
 	$(call cmp_expect,$@.combined.isoforms.fa)
 	$(call cmp_expect,$@.combined.isoforms.gtf)
+
+# --min_reads above the reads of the least supported junction chains, which are
+# dropped; the diff against test-combine, which runs the default of 3, fails if the
+# option stops changing which isoforms are combined
+test-combine-minreads: mkdirs ${GENOME_FA}
+	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --min_reads 12
+	! diff -q $E/test-combine.combined.isoforms.bed $O/$@.combined.isoforms.bed > /dev/null
+	$(combine_diff)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+# ends grouped only where they are within one base, with --max_ends above 1 so that
+# each group is an isoform of its own: two chains of these samples are then split in
+# two, where the default window of 100 gives one isoform each.  A window of 10 gives
+# the same isoforms as the default here, so 1 is the value these samples distinguish.
+# The diff against test-combine-multends, which runs the same but for the window,
+# fails if the option stops changing the grouping
+test-combine-endwindow: mkdirs ${GENOME_FA}
+	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --max_ends 10 --end_window 1
+	! diff -q $E/test-combine-multends.combined.isoforms.bed $O/$@.combined.isoforms.bed > /dev/null
+	$(combine_diff)
 
 test-combine-multends: mkdirs ${GENOME_FA}
 	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --max_ends 10
@@ -696,7 +859,7 @@ quantify-tests: test-quantify test-quantify-normends test-quantify-onethread-kee
 	test-quantify-bgzip-genome test-quantify-fusion test-quantify-fusion-3gene test-quantify-help
 
 test-quantify: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUANTIFY_MANIFEST}
-	flair quantify --manifest $(QUANTIFY_MANIFEST) --genome ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) --generate_map -o $O/$@
+	flair quantify --manifest $(QUANTIFY_MANIFEST) --genome ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) --generate_map --read_discards -o $O/$@
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 	$(call cmp_expect,$@.isoforms.sample_info.tsv)
 	$(call cmp_expect,$@.isoforms.cpm.tsv)
@@ -706,6 +869,8 @@ test-quantify: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUAN
 	$(call cmp_expect_read_map,$@.isoforms.A3.read.map.tsv)
 	$(call cmp_expect_read_map,$@.isoforms.B1.read.map.tsv)
 	$(call cmp_expect_read_map,$@.isoforms.B2.read.map.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect,$@.read_discards.tsv)
 
 test-quantify-normends: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA} ${QUANTIFY_MANIFEST}
 	flair quantify --manifest $(QUANTIFY_MANIFEST) --genome ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) --generate_map -o $O/$@ --normalize_ends
@@ -726,7 +891,9 @@ test-quantify-onethread-keep: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GE
 	   -t 1 --temp_dir $O/$@.tmp --keep_intermediate
 	diff $E/test-quantify.isoforms.counts.tsv $O/$@.isoforms.counts.tsv
 	diff <(bin/read-map-sort < $E/test-quantify.isoforms.A1.read.map.tsv) <(bin/read-map-sort < $O/$@.isoforms.A1.read.map.tsv)
-	ls $O/$@.tmp/*.intermediate/*/isoforms.fa > /dev/null
+	# the kept per-region isoform FASTAs together name every isoform of the input BED,
+	# where the assertion was that a path matching the glob exists
+	diff <(cat $O/$@.tmp/*.intermediate/*/isoforms.fa | sed -n 's/^>//p' | sort) <(cut -f4 $(TOME_ISOFORM_BED) | sort)
 	$(call cmp_expect_read_map_named,$@.isoforms.A2.read.map.tsv,test-quantify.isoforms.A2.read.map.tsv)
 	$(call cmp_expect_read_map_named,$@.isoforms.A3.read.map.tsv,test-quantify.isoforms.A3.read.map.tsv)
 	$(call cmp_expect_read_map_named,$@.isoforms.B1.read.map.tsv,test-quantify.isoforms.B1.read.map.tsv)
@@ -751,10 +918,11 @@ test-quantify-fusion: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA}
 	$(call cmp_expect_read_map,$@.isoforms.B2.read.map.tsv)
 	$(call cmp_expect_read_map,$@.isoforms.B3.read.map.tsv)
 	$(call cmp_expect,$@.isoforms.sample_info.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 # a three-piece fusion: flair fusion's counts (test-fusion-3gene)
 test-quantify-fusion-3gene: mkdirs ${GENOME_FA} ${FUSION3_TEST_BAM}
-	printf 'fusion3\tF\tb0\t%s\n' ${FUSION3_TEST_BAM} > $O/$@.manifest.tsv
+	printf 'sample_id\tcondition\tbatch\tbam\nfusion3\tF\tb0\t%s\n' ${FUSION3_TEST_BAM} > $O/$@.manifest.tsv
 	flair quantify --manifest $O/$@.manifest.tsv --genome ${GENOME_FA} --isoform_bed $E/test-fusion-3gene.fusions.isoforms.bed \
 	   -o $O/$@
 	$(call cmp_expect,$@.isoforms.counts.tsv)
@@ -770,7 +938,7 @@ test-quantify-compress: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_F
 	$(call cmp_expect_gz,$@.isoforms.sample_info.tsv,test-quantify.isoforms.sample_info.tsv)
 	$(call cmp_expect_gz,$@.isoforms.cpm.tsv,test-quantify.isoforms.cpm.tsv)
 	@# read maps are bgzip, which flair isoalleles reads by offset, holding the same reads
-	htsfile $O/$@.isoforms.A1.read.map.tsv.gz | grep -q BGZF
+	htsfile $O/$@.isoforms.A1.read.map.tsv.gz | grep BGZF > /dev/null
 	diff <(bin/read-map-sort < $E/test-quantify.isoforms.A1.read.map.tsv) <(gunzip -c $O/$@.isoforms.A1.read.map.tsv.gz | bin/read-map-sort)
 
 # the genome bgzipped and indexed, every other input plain
@@ -794,7 +962,8 @@ test-quantify-help: mkdirs
 ###
 # FLAIR DIFFEXP
 ###
-diffexp-tests: test-diffexp test-diffexp-compress test-diffexp-colorder test-diffexp-spliceevents test-diffexp-help
+diffexp-tests: test-diffexp test-diffexp-compress test-diffexp-colorder test-diffexp-spliceevents test-diffexp-names test-diffexp-help \
+	test-diffexp-keep-intermediate
 
 # the conditions are named, so which one is the reference does not depend on where
 # their columns fall in the counts matrix
@@ -805,6 +974,7 @@ test-diffexp : mkdirs
 	$(call cmp_expect,$@.isoforms_deseq2_MCF7_v_A549.tsv)
 	$(call cmp_expect,$@.isoforms_drimseq_MCF7_v_A549.tsv)
 	$(call cmp_expect,$@.isoforms_sig_exp_change_norm_by_gene.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
 
 # same counts, columns interleaved rather than grouped by condition, compared against
 # the same expected results.  Taking the conditions from the first and last column
@@ -819,9 +989,9 @@ test-diffexp-colorder : mkdirs test-diffexp
 	${PYTHON} bin/tsv-condition-interleave $(BASIC_COUNTS_MATRIX) $O/$@.counts_matrix.tsv
 	flair diffexp --counts_matrix $O/$@.counts_matrix.tsv -o $O/$@ --min_expression 1 \
 	   --condition_a MCF7 --condition_b A549
-	$(call cmp_expect_sort_as,$@.genes_deseq2_MCF7_v_A549.tsv,test-diffexp.genes_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_sort_rounded_as,$@.genes_deseq2_MCF7_v_A549.tsv,test-diffexp.genes_deseq2_MCF7_v_A549.tsv)
 	$(call cmp_expect_sort_as,$@.isoforms_deseq2_MCF7_v_A549.tsv,test-diffexp.isoforms_deseq2_MCF7_v_A549.tsv)
-	$(call cmp_expect_sort_stats_as,$@.isoforms_drimseq_MCF7_v_A549.tsv,test-diffexp.isoforms_drimseq_MCF7_v_A549.tsv)
+	$(call cmp_expect_sort_cols_as,$@.isoforms_drimseq_MCF7_v_A549.tsv,test-diffexp.isoforms_drimseq_MCF7_v_A549.tsv)
 	$(call cmp_expect_named,$@.isoforms_sig_exp_change_norm_by_gene.tsv,test-diffexp.isoforms_sig_exp_change_norm_by_gene.tsv)
 
 # the basic counts as a flair spliceevents table, each gene an event, the last isoform of
@@ -836,6 +1006,43 @@ test-diffexp-spliceevents: mkdirs
 	$(call cmp_expect,$@.isoforms_drimseq_MCF7_v_A549.tsv)
 	$(call cmp_expect,$@.isoforms_sig_exp_change_norm_by_gene.tsv)
 
+# the basic counts with the conditions and samples named as cell lines are, with a
+# hyphen.  The recipe writes the sample info beside the matrix as well, since the
+# column names no longer carry the condition and the batch
+${TI}/hyphen.counts.tsv: $(BASIC_COUNTS_MATRIX)
+	@mkdir -p ${TI}
+	awk -F'\t' -v OFS='\t' 'NR==1{$$3="MCF-7-r1"; $$4="MCF-7-r2"; $$5="MCF-7-r3"; $$6="A-549-r1"; $$7="A-549-r2"; $$8="A-549-r3"} {print}' $< > $@.$$$$.tmp && mv -f $@.$$$$.tmp $@
+	printf 'sample_id\tcondition\tbatch\nMCF-7-r1\tMCF-7\tbatch1\nMCF-7-r2\tMCF-7\tbatch1\nMCF-7-r3\tMCF-7\tbatch1\nA-549-r1\tA-549\tbatch1\nA-549-r2\tA-549\tbatch1\nA-549-r3\tA-549\tbatch1\n' > ${TI}/hyphen.sample_info.tsv
+
+# condition and sample names containing a hyphen, which R's make.names rewrites:
+# DESeq2 names its coefficient with it and the DRIMSeq proportion columns must not be
+# rewritten with it.  The results are those of test-diffexp, which differs only in the
+# names
+test-diffexp-names: mkdirs ${TI}/hyphen.counts.tsv
+	flair diffexp --counts_matrix ${TI}/hyphen.counts.tsv -o $O/$@ --min_expression 1 \
+	   --condition_a MCF-7 --condition_b A-549
+	$(call cmp_expect_named,$@.genes_deseq2_MCF-7_v_A-549.tsv,test-diffexp.genes_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_deseq2_MCF-7_v_A-549.tsv,test-diffexp.isoforms_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_sig_exp_change_norm_by_gene.tsv,test-diffexp.isoforms_sig_exp_change_norm_by_gene.tsv)
+	head -1 $O/$@.isoforms_drimseq_MCF-7_v_A-549.tsv | grep 'MCF-7-r1	MCF-7-r2	MCF-7-r3	A-549-r1	A-549-r2	A-549-r3' > /dev/null
+	diff <(sed 1d $E/test-diffexp.isoforms_drimseq_MCF7_v_A549.tsv) <(sed 1d $O/$@.isoforms_drimseq_MCF-7_v_A-549.tsv)
+
+# --temp_dir and --keep_intermediate: the counts R is given and the results it wrote
+# are kept in the named directory, and what is reported is what test-diffexp reports
+test-diffexp-keep-intermediate: mkdirs
+	rm -rf $O/$@.tmp
+	mkdir -p $O/$@.tmp
+	flair diffexp --counts_matrix $(BASIC_COUNTS_MATRIX) -o $O/$@ --min_expression 1 \
+	   --condition_a MCF7 --condition_b A549 --temp_dir $O/$@.tmp --keep_intermediate
+	test -f $O/$@.tmp/*.intermediate/formula_matrix.tsv
+	test -f $O/$@.tmp/*.intermediate/filtered_gene_counts_ds2.tsv
+	test -f $O/$@.tmp/*.intermediate/genes_deseq2_MCF7_v_A549_results.tsv
+	$(call cmp_expect_named,$@.genes_deseq2_MCF7_v_A549.tsv,test-diffexp.genes_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_deseq2_MCF7_v_A549.tsv,test-diffexp.isoforms_deseq2_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_drimseq_MCF7_v_A549.tsv,test-diffexp.isoforms_drimseq_MCF7_v_A549.tsv)
+	$(call cmp_expect_named,$@.isoforms_sig_exp_change_norm_by_gene.tsv,test-diffexp.isoforms_sig_exp_change_norm_by_gene.tsv)
+	$(call cmp_expect_named,$@.read_usage.tsv,test-diffexp.read_usage.tsv)
+
 test-diffexp-help: mkdirs
 	flair diffexp --help > $O/$@.out
 	$(call cmp_expect_help,$@.out)
@@ -843,7 +1050,8 @@ test-diffexp-help: mkdirs
 ###
 # FLAIR DIFFSPLICE
 ###
-diffsplice-tests: test-diffsplice test-diffsplice-cond test-diffsplice-strands test-diffsplice-help test-diffsplice-compress
+diffsplice-tests: test-diffsplice test-diffsplice-cond test-diffsplice-strands test-diffsplice-help test-diffsplice-compress \
+	test-diffsplice-keep-intermediate
 
 test-diffsplice: mkdirs
 	flair diffsplice --isoform_bed $(BASIC_DIFFSPLICE_BED) --counts_matrix $(BASIC_DIFFSPLICE_MATRIX) --test -o $O/$@
@@ -855,6 +1063,24 @@ test-diffsplice: mkdirs
 	$(call cmp_expect,$@.drimseq_alt5_A_v_B.tsv)
 	$(call cmp_expect,$@.drimseq_es_A_v_B.tsv)
 	$(call cmp_expect,$@.drimseq_ir_A_v_B.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+# --temp_dir and --keep_intermediate: the events R is given, the sample formula and
+# the raw DRIMSeq results are kept in the named directory, and what is reported is
+# what test-diffsplice reports
+test-diffsplice-keep-intermediate: mkdirs
+	rm -rf $O/$@.tmp
+	mkdir -p $O/$@.tmp
+	flair diffsplice --isoform_bed $(BASIC_DIFFSPLICE_BED) --counts_matrix $(BASIC_DIFFSPLICE_MATRIX) --test -o $O/$@ \
+	   --temp_dir $O/$@.tmp --keep_intermediate
+	test -f $O/$@.tmp/*.intermediate/formula_matrix.tsv
+	test -f $O/$@.tmp/*.intermediate/es.events.tsv
+	test -f $O/$@.tmp/*.intermediate/alt3_A_v_B_drimseq_results.tsv
+	$(call cmp_expect_named,$@.alt3.events.quant.tsv,test-diffsplice.alt3.events.quant.tsv)
+	$(call cmp_expect_named,$@.es.events.quant.tsv,test-diffsplice.es.events.quant.tsv)
+	$(call cmp_expect_named,$@.drimseq_alt3_A_v_B.tsv,test-diffsplice.drimseq_alt3_A_v_B.tsv)
+	$(call cmp_expect_named,$@.drimseq_es_A_v_B.tsv,test-diffsplice.drimseq_es_A_v_B.tsv)
+	$(call cmp_expect_named,$@.read_usage.tsv,test-diffsplice.read_usage.tsv)
 
 test-diffsplice-compress: mkdirs ${TI}/basic.isoforms.diffsplice.bed.gz ${TI}/basic.counts_matrix.diffsplice.tsv.gz
 	flair -z diffsplice --isoform_bed ${TI}/basic.isoforms.diffsplice.bed.gz \
@@ -893,7 +1119,8 @@ test-diffsplice-help: mkdirs
 	$(call cmp_expect_help,$@.out)
 
 
-bed-to-gtf-tests: test-bed-to-gtf test-bed-to-gtf-compress test-bed-to-gtf-extracols test-bed-to-gtf-no-genes
+bed-to-gtf-tests: test-bed-to-gtf test-bed-to-gtf-compress test-bed-to-gtf-extracols test-bed-to-gtf-no-genes \
+	test-bed-to-gtf-no-cds
 
 # a bed not from flair, of names transcript_gene, which are not split: each name is
 # its gene id too.  Its thick range covers each transcript, which is a coding region
@@ -906,6 +1133,15 @@ test-bed-to-gtf : mkdirs
 test-bed-to-gtf-compress : mkdirs ${TI}/test-collapse-annot.isoforms.bed.gz
 	bed_to_gtf --force ${TI}/test-collapse-annot.isoforms.bed.gz > $O/$@.gtf
 	$(call cmp_expect_named,$@.gtf,test-bed-to-gtf.gtf)
+
+# the same BED converted with --no_cds, as a bed from a FLAIR before 3.1 is: its
+# thick range covers every exon, so without the option each transcript is given a
+# coding region over all of them, the 88 CDS features and 9 start codons that this
+# run leaves out
+test-bed-to-gtf-no-cds : mkdirs
+	bed_to_gtf --force --no_cds $(COLLAPSE_ANNOT_ISOFORMS_BED) > $O/$@.gtf
+	! diff -q $E/test-bed-to-gtf.gtf $O/$@.gtf > /dev/null
+	$(call cmp_expect,$@.gtf)
 
 test-bed-to-gtf-extracols : mkdirs
 	bed_to_gtf --is_flair_bed $(TOME_ISOFORM_BED) > $O/$@.gtf
@@ -985,12 +1221,13 @@ test-plot-usage-help: mkdirs
 # flair transcriptome
 ###
 
-transcriptome-tests: test-transcriptome test-transcriptome-directrna test-transcriptome-region test-transcriptome-readthrough-region test-transcriptome-lowannot test-transcriptome-noannot test-transcriptome-noannot-trust-junctions test-transcriptome-normends test-transcriptome-comprehensive test-transcriptome-comprehensive-basic \
-                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-trust-strand test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-no-trust-strand test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
-					test-transcriptome-seg1-badannot test-transcriptome-seg1-badannot-multends test-transcriptome-seg1-badannot-comprehensive test-transcriptome-help \
+transcriptome-tests: test-transcriptome test-transcriptome-directrna test-transcriptome-region test-transcriptome-readthrough-region test-transcriptome-lowannot test-transcriptome-noannot test-transcriptome-noannot-trust-junctions test-transcriptome-normends test-transcriptome-comprehensive test-transcriptome-comprehensive-basic test-transcriptome-ginormous-basic test-transcriptome-comprehensive-subsets \
+                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-trust-strand test-transcriptome-read-discards test-transcriptome-semicanonical test-transcriptome-intprimed-removed test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-no-trust-strand test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
+					test-transcriptome-seg1-badannot test-transcriptome-seg1-badannot-multends test-transcriptome-help \
 					test-transcriptome-keep-intermediate-no-temp-dir test-transcriptome-trust-ends-removed \
 					test-transcriptome-no-stringent-removed test-transcriptome-no-check-splice-removed \
-					test-transcriptome-frac-support-0 test-transcriptome-frac-support-0-basic test-transcriptome-compress
+					test-transcriptome-frac-support-0 test-transcriptome-frac-support-0-basic test-transcriptome-compress \
+					test-transcriptome-fusionreads test-transcriptome-keep-supplementary
 
 update-transcriptome-tests:
 	$(call update_expected,test-transcriptome)
@@ -998,7 +1235,7 @@ update-transcriptome-tests:
 
 test-transcriptome: mkdirs ${BASIC_ALIGN_BAM}
 	rm -rf $O/$@.tmp
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_intermediate --temp_dir $O/$@.tmp --generate_map
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_intermediate --temp_dir $O/$@.tmp --generate_map --read_discards
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.fa)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
@@ -1008,6 +1245,8 @@ test-transcriptome: mkdirs ${BASIC_ALIGN_BAM}
 	$(call cmp_expect,$@.firstpass.bed)
 	$(call cmp_expect,$@.firstpass.reallyunfiltered.bed)
 	$(call cmp_expect,$@.firstpass.unfiltered.bed)
+	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect,$@.read_discards.tsv)
 
 # --directRNA: trusts read strand and does not tolerate large indels in terminal exons
 test-transcriptome-directrna: mkdirs ${BASIC_ALIGN_BAM}
@@ -1043,13 +1282,40 @@ test-transcriptome-comprehensive: mkdirs ${KRAS_MUT_SPLICE_BAM}
 
 # --filter comprehensive on the basic data, which has single-exon isoforms
 # contained in spliced exons
+##
+# comprehensive against ginormous: the two differ only on single-exon isoforms, which
+# ginormous keeps all of and comprehensive compares against each other and against the
+# 3' fragments of the spliced isoforms.  --single_exon_support 2 is what reaches the
+# difference: the basic reads give two single-exon isoforms that ginormous keeps and
+# comprehensive drops, 9 isoforms against 7.  This target's own 7 are still those of
+# test-transcriptome, as nosubset and comprehensive agree on single-exon isoforms
+# here; the pair is what fails if a build treats comprehensive as ginormous, and
+# test-transcriptome-comprehensive-subsets is what separates it from nosubset.  Before
+# --single_exon_support the target differed from test-transcriptome only in the fourth
+# decimal of frac_support, and the seg1 reads give the same four isoforms either way,
+# which is why the seg1 comprehensive target is gone as a duplicate of its ginormous
+# one.
+##
 test-transcriptome-comprehensive-basic: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --filter comprehensive
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --single_exon_support 2 --filter comprehensive
 	$(diff_bed_gtf)
-	$(call cmp_expect_named,$@.aaseq.tsv,test-transcriptome.aaseq.tsv)
-	$(call cmp_expect_named,$@.isoforms.counts.tsv,test-transcriptome.isoforms.counts.tsv)
-	$(call cmp_expect_named,$@.isoforms.fa,test-transcriptome.isoforms.fa)
-	$(call cmp_expect_named,$@.regions.bed,test-transcriptome.regions.bed)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+
+test-transcriptome-ginormous-basic: mkdirs ${BASIC_ALIGN_BAM}
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --single_exon_support 2 --filter ginormous
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+
+##
+# comprehensive against nosubset, which differ on spliced subset isoforms: the same
+# run as test-transcriptome-nosubset, whose 2 isoforms become 16.  --filter 1.2X on
+# the same data keeps 5, so the three values are compared on one dataset.
+##
+test-transcriptome-comprehensive-subsets: mkdirs ${DDX5_BYSUPPORT_BAM}
+	flair transcriptome -b ${DDX5_BYSUPPORT_BAM} -g ${GENOME_FA} -f ${DDX5_READTHROUGH_ANNOT} -o $O/$@ --sample_name $@ --junction_bed=${DDX5_READTHROUGH_SJ} --sjc_support 2 \
+	   --filter comprehensive
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 test-transcriptome-mult-ends: mkdirs ${BASIC_ALIGN_BAM}
 	rm -rf $O/$@.tmp
@@ -1070,7 +1336,11 @@ test-transcriptome-mult-ends: mkdirs ${BASIC_ALIGN_BAM}
 # --region repeats the first region of the BED, in one-based coordinates, so the
 # regions of the two options merge back to the regions of the BED
 test-transcriptome-region: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name test-transcriptome --region_bed $I/transcriptome.region.bed --region=chr12:25205001-25210000
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name test-transcriptome --region_bed $I/transcriptome.region.bed --region=chr12:25205001-25210000 2> $O/$@.err
+	cat $O/$@.err
+	# the second region of the BED has no reads, which the comment above says is a
+	# warning; nothing looked at it, so it could be dropped silently
+	grep -F 'WARNING: no input items in region chr12:60000000-60010000' $O/$@.err > /dev/null
 	diff <(awk '$$1 == "chr12"' $E/test-transcriptome.isoforms.bed) $O/$@.isoforms.bed
 	diff <(awk '$$1 == "chr12"' $E/test-transcriptome.isoforms.gtf) $O/$@.isoforms.gtf
 	$(call cmp_expect,$@.regions.bed)
@@ -1109,15 +1379,50 @@ test-transcriptome-noannot: mkdirs ${BASIC_ALIGN_BAM}
 
 # no annotation, so junction strands come only from intron-prospector; --trust_junctions
 # takes every junction's strand as given, without checking for a GT-AG motif
-test-transcriptome-noannot-trust-junctions: mkdirs ${BASIC_ALIGN_BAM}
-	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${BASIC_ALIGN_BAM}
-	flair transcriptome  -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} -t 4 -o $O/$@ --sample_name $@ --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --sjc_support 3 \
+##
+# --trust_junctions, on the basic reads with five added over the GC-AG intron
+# chr12:25205332-25209332 (${SEMICANON_READS_FA}).  intron-prospector calls that
+# intron from them and names it GC/AG; it is semi-canonical, so without
+# --trust_junctions the reads are dropped as weakly stranded and with it their
+# isoform is kept on the + strand, which is the one isoform by which the two targets
+# differ.  On ${BASIC_ALIGN_BAM}, every junction of which is GT-AG, no read was
+# stranded this way and the option changed nothing.
+##
+##
+# --keep_supplementary, over the three gene fusion reads, the only alignments of this
+# data that one read has more than one of.  The isoforms are the same either way,
+# which the second target checks against the first's expected files; what the option
+# changes is the accounting, and read_usage.tsv is where that shows.  Without it the
+# supplementary alignments are dropped at intake; with it every stage after intake
+# counts alignments where it counted reads.  Both runs take the same --sample_name,
+# so the counts column is named the same in each.
+##
+test-transcriptome-fusionreads: mkdirs ${FUSION3_TEST_BAM}
+	flair transcriptome -b ${FUSION3_TEST_BAM} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name fusionreads
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+test-transcriptome-keep-supplementary: mkdirs ${FUSION3_TEST_BAM}
+	flair transcriptome -b ${FUSION3_TEST_BAM} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name fusionreads --keep_supplementary
+	! diff -q $E/test-transcriptome-fusionreads.read_usage.tsv $O/$@.read_usage.tsv > /dev/null
+	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect_named,$@.isoforms.bed,test-transcriptome-fusionreads.isoforms.bed)
+	$(call cmp_expect_named,$@.isoforms.gtf,test-transcriptome-fusionreads.isoforms.gtf)
+	$(call cmp_expect_named,$@.isoforms.counts.tsv,test-transcriptome-fusionreads.isoforms.counts.tsv)
+
+test-transcriptome-semicanonical: mkdirs ${SEMICANON_ALIGN_BAM}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair transcriptome  -b ${SEMICANON_ALIGN_BAM} -g ${GENOME_FA} -t 4 -o $O/$@ --sample_name $@ --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --sjc_support 3
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+
+test-transcriptome-noannot-trust-junctions: mkdirs ${SEMICANON_ALIGN_BAM}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair transcriptome  -b ${SEMICANON_ALIGN_BAM} -g ${GENOME_FA} -t 4 -o $O/$@ --sample_name $@ --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --sjc_support 3 \
 	   --trust_junctions
 	$(diff_bed_gtf)
-	$(call cmp_expect,$@.aaseq.tsv)
-	$(call cmp_expect_named,$@.isoforms.counts.tsv,test-transcriptome.isoforms.counts.tsv)
-	$(call cmp_expect_named,$@.isoforms.fa,test-transcriptome.isoforms.fa)
-	$(call cmp_expect,$@.regions.bed)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 test-transcriptome-seg1: mkdirs  ${SEG1_ALIGN_BAM}
 	flair transcriptome -b ${SEG1_ALIGN_BAM} -g ${GENOME_FA} -t 4 -f $(SEG1_ANNOTATION) -o $O/$@ --sample_name $@
@@ -1145,14 +1450,6 @@ test-transcriptome-seg1-badannot-multends: mkdirs  ${SEG1_ALIGN_BAM}
 
 # as seg1-badannot-multends, but comprehensive compares the overlapping single-exon
 # isoforms by expression instead of keeping them all
-test-transcriptome-seg1-badannot-comprehensive: mkdirs  ${SEG1_ALIGN_BAM}
-	flair transcriptome -b ${SEG1_ALIGN_BAM} -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --max_ends 4 --single_exon_support 2 --filter comprehensive
-	$(diff_bed_gtf)
-	$(call cmp_expect,$@.aaseq.tsv)
-	$(call cmp_expect,$@.isoforms.counts.tsv)
-	$(call cmp_expect,$@.isoforms.fa)
-	$(call cmp_expect,$@.regions.bed)
-
 # test of an artifical mutated splice site.
 test-transcriptome-mutant-splice: mkdirs ${KRAS_MUT_SPLICE_BAM}
 	flair transcriptome -b ${KRAS_MUT_SPLICE_BAM} -g ${GENOME_FA} \
@@ -1190,7 +1487,11 @@ ${DDX5_READTHROUGH_GENE_ANNOT}: ${DDX5_READTHROUGH_ANNOT} ${DDX5_READTHROUGH_GEN
 	mv -f $@.tmp $@
 
 # test of --filter nosubset (the default), which removes all subset isoforms, on
-# reads chosen so subset isoforms have more reads than their supersets
+# reads chosen so subset isoforms have more reads than their supersets.  nosubset is
+# the documented default, so this target runs the default configuration under its own
+# name: it is the control for test-transcriptome-filter-1.2X below, which keeps 5
+# isoforms of these reads where this keeps 2.  A build that ignored --filter would
+# pass here and fail there.
 test-transcriptome-nosubset: mkdirs ${DDX5_BYSUPPORT_BAM}
 	flair transcriptome -b ${DDX5_BYSUPPORT_BAM} -g ${GENOME_FA} -f ${DDX5_READTHROUGH_ANNOT} -o $O/$@ --sample_name $@ --junction_bed=${DDX5_READTHROUGH_SJ} --sjc_support 2 \
 	   --filter nosubset
@@ -1298,7 +1599,10 @@ test-transcriptome-keep-intermediate-no-temp-dir: mkdirs ${BASIC_ALIGN_BAM}
 	TMPDIR=$O/$@.tmpdir; export TMPDIR; mkdir -p $$TMPDIR; \
 	  flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_intermediate > $O/$@.out 2>&1
 	grep -q -- 'intermediate files kept in' $O/$@.out
-	test -n "$$(ls $O/$@.tmpdir)" 
+	# an intermediate directory under TMPDIR holds a region directory of this run's own
+	# regions, where the assertion was that TMPDIR is not empty
+	diff <(ls -d $O/$@.tmpdir/*.intermediate/*/ | sed 's|.*/\([^/]*\)/$$|\1|' | tr - '\t' | sort -u) \
+	     <(cut -f1-3 $O/$@.regions.bed | sort -u)
 	$(call cmp_expect_named,$@.aaseq.tsv,test-transcriptome.aaseq.tsv)
 	$(call cmp_expect_named,$@.firstpass.bed,test-transcriptome.firstpass.bed)
 	$(call cmp_expect_named,$@.firstpass.reallyunfiltered.bed,test-transcriptome.firstpass.reallyunfiltered.bed)
@@ -1311,23 +1615,52 @@ test-transcriptome-keep-intermediate-no-temp-dir: mkdirs ${BASIC_ALIGN_BAM}
 
 # --keep_internally_primed: single-exon reads ending in or before genomic A runs are
 # kept rather than removed as oligo-dT mispriming, for reads not primed on poly(A)
-test-transcriptome-keep-intprimed: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --keep_internally_primed
-	$(diff_bed_gtf)
-	$(call cmp_expect_named,$@.aaseq.tsv,test-transcriptome.aaseq.tsv)
-	$(call cmp_expect_named,$@.isoforms.counts.tsv,test-transcriptome.isoforms.counts.tsv)
-	$(call cmp_expect_named,$@.isoforms.fa,test-transcriptome.isoforms.fa)
-	$(call cmp_expect_named,$@.regions.bed,test-transcriptome.regions.bed)
+##
+# flair transcriptome --read_discards, which named no target: the option crashed with
+# a KeyError on every run that reached the final support filter, as a spliced isoform
+# that filter drops has no row in the realignment's read map.  Only flair quantify
+# --read_discards was tested.
+##
+test-transcriptome-read-discards: mkdirs ${BASIC_ALIGN_BAM}
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --read_discards
+	$(call cmp_expect,$@.read_discards.tsv)
+	$(call cmp_expect,$@.read_usage.tsv)
 
-# --keep_internally_primed without --trust_strand: single-exon groups are still
-# stranded by their poly(A) tails
-test-transcriptome-keep-intprimed-no-trust-strand: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_internally_primed
+##
+# --keep_internally_primed, on the basic reads with four added whose 3' end is at
+# genomic A (${INTPRIM_READS_FA}).  Those reads form a single-exon isoform at
+# chr12:25210508-25210958 that the default removes and --keep_internally_primed
+# keeps, so the two targets below differ by that isoform.  --filter ginormous and
+# --single_exon_support keep a single-exon isoform at all, as nosubset drops them.
+# On ${BASIC_ALIGN_BAM}, where no read is internally primed, the option changed
+# nothing and these targets compared files byte-identical to test-transcriptome's.
+##
+test-transcriptome-intprimed-removed: mkdirs ${INTPRIM_ALIGN_BAM}
+	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand \
+	   --filter ginormous --single_exon_support 2
 	$(diff_bed_gtf)
-	$(call cmp_expect_named,$@.aaseq.tsv,test-transcriptome.aaseq.tsv)
-	$(call cmp_expect_named,$@.isoforms.counts.tsv,test-transcriptome.isoforms.counts.tsv)
-	$(call cmp_expect_named,$@.isoforms.fa,test-transcriptome.isoforms.fa)
-	$(call cmp_expect_named,$@.regions.bed,test-transcriptome.regions.bed)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+
+test-transcriptome-keep-intprimed: mkdirs ${INTPRIM_ALIGN_BAM}
+	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --keep_internally_primed \
+	   --filter ginormous --single_exon_support 2
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+
+##
+# --keep_internally_primed without --trust_strand: single-exon groups are stranded by
+# their poly(A) tails, and the added reads have none, so the isoform the target above
+# keeps is dropped here for being unstranded and this run gives the 9 isoforms of
+# test-transcriptome-intprimed-removed.  The added reads carry no tail because flair
+# reads an end as internally primed when the genome after it is A-rich and nothing
+# was clipped there; a read given a tail has minimap2 align it into that same genomic
+# A run, which moves the end.
+##
+test-transcriptome-keep-intprimed-no-trust-strand: mkdirs ${INTPRIM_ALIGN_BAM}
+	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_internally_primed \
+	   --filter ginormous --single_exon_support 2
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 # test of --frac_support 0: isoforms need only sjc_support and single_exon_support
 # reads, though single-exon end variants still need SINGLE_EXON_END_MIN_FRAC of
@@ -1381,9 +1714,9 @@ ${BASIC_LONGSHOT}: ${GENOME_FA} ${BASIC_ALIGN_BAM}
 	@mkdir -p $O
 	longshot --force_overwrite --bam ${BASIC_ALIGN_BAM} --ref ${GENOME_FA} --out ${BASIC_LONGSHOT} --min_cov 3 --min_alt_count 3 --strand_bias_pvalue_cutoff 0.000001
 
-isoalleles_tests = test-isoalleles test-isoalleles-pair test-isoalleles-compress test-isoalleles-help
-variants-tests: test-identifyvars-snvs test-identifyvars-indels test-identifyvars-snvsindels \
-	test-identifyvars-thresholds ${isoalleles_tests}
+isoalleles_tests = test-isoalleles test-isoalleles-pair test-isoalleles-tumor-vcf-excluded test-isoalleles-tumor-vcf-somatic test-isoalleles-compress test-isoalleles-help \
+	test-isoalleles-temp-dir
+variants-tests: ${isoalleles_tests}
 
 ##
 # flair isoalleles: the test reads' longshot variants phased by whatshap, which
@@ -1405,6 +1738,19 @@ BASIC_PHASED_VCF = $O/basic.reads.phased.vcf.gz
 BASIC_HAPLOTAGGED_BAM = $O/basic.reads.haplotagged.bam
 ISOALLELES_QUANTIFY = $O/basic.reads.isoalleles_quantify
 ISOALLELES_READ_MAP = ${ISOALLELES_QUANTIFY}.isoforms.basic.read.map.tsv
+
+##
+# a tumor's own calls, for --tumor_vcf: neither call is in the normal's --phased_vcf,
+# so each is somatic where the normal has --min_normal_depth reads informing the site
+# and is left out, in excluded.tsv, where it has fewer.  No target used --tumor_vcf,
+# --somatic_vcf or --min_normal_depth, and both expected excluded.tsv were header lines
+##
+BASIC_TUMOR_VCF_IN = $I/basic.tumor_calls.vcf
+BASIC_TUMOR_VCF = $O/basic.tumor_calls.vcf.gz
+
+${BASIC_TUMOR_VCF}: ${BASIC_TUMOR_VCF_IN} | mkdirs
+	bgzip -c $< > $@.$$$$.tmp && mv -f $@.$$$$.tmp $@
+	python3 -c 'import pysam, sys; pysam.tabix_index(sys.argv[1], preset="vcf", force=True)' $@
 
 # flair isoalleles wants it bgzipped, indexed with pysam, as no tabix is in the
 # docker image
@@ -1429,11 +1775,33 @@ regen-isoalleles-inputs: ${GENOME_FA} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT}
 	rm -f $O/regen.phased.vcf.gz $O/regen.phased.vcf.gz.tbi $O/regen.haplotagged.bam
 
 ${ISOALLELES_READ_MAP}: ${BASIC_HAPLOTAGGED_BAM}
-	printf 'basic\tA\tb1\t%s\n' ${BASIC_HAPLOTAGGED_BAM} > ${ISOALLELES_QUANTIFY}.manifest.tsv
+	printf 'sample_id\tcondition\tbatch\tbam\nbasic\tA\tb1\t%s\n' ${BASIC_HAPLOTAGGED_BAM} > ${ISOALLELES_QUANTIFY}.manifest.tsv
 	flair quantify --manifest ${ISOALLELES_QUANTIFY}.manifest.tsv -g ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) \
 	   --generate_map -o ${ISOALLELES_QUANTIFY}
 
 ISOALLELES_INPUTS = --isoform_bed $(TOME_ISOFORM_BED) -g ${GENOME_FA} --phased_vcf ${BASIC_PHASED_VCF}
+
+##
+# --temp_dir names where the run puts its own directory, which it removes at the end,
+# there being no --keep_intermediate here.  The first run gives test-isoalleles'
+# results and leaves the named directory empty; the second is given a path under a
+# file, which cannot be made, and the error names that path.  Without the option
+# reaching the run both would use $TMPDIR and the second would not fail.
+##
+test-isoalleles-temp-dir: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
+	rm -rf $O/$@.tmp
+	mkdir -p $O/$@.tmp
+	flair isoalleles ${ISOALLELES_INPUTS} --bam ${BASIC_HAPLOTAGGED_BAM} --read_map ${ISOALLELES_READ_MAP} \
+	   --sample_name basic -o $O/$@ --temp_dir $O/$@.tmp
+	test -z "$$(ls $O/$@.tmp)"
+	touch $O/$@.notadir
+	! flair isoalleles ${ISOALLELES_INPUTS} --bam ${BASIC_HAPLOTAGGED_BAM} --read_map ${ISOALLELES_READ_MAP} \
+	   --sample_name basic -o $O/$@.under --temp_dir $O/$@.notadir/under 2> $O/$@.err
+	grep -q "creation of a temporary directory in '$O/$@.notadir/under' failed" $O/$@.err
+	$(call cmp_expect_named,$@.isoalleles.counts.tsv,test-isoalleles.isoalleles.counts.tsv)
+	$(call cmp_expect_named,$@.isoalleles.bed,test-isoalleles.isoalleles.bed)
+	$(call cmp_expect_named,$@.isoalleles.variants.tsv,test-isoalleles.isoalleles.variants.tsv)
+	$(call cmp_expect_named,$@.read_usage.tsv,test-isoalleles.read_usage.tsv)
 
 # one sample: each isoform's reads by haplotype, with each haplotype's sequence and protein
 test-isoalleles: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
@@ -1449,6 +1817,7 @@ test-isoalleles: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
 	$(call cmp_expect,$@.isoalleles.warnings.tsv)
 	$(call cmp_expect,$@.isoalleles.aaseq.tsv)
 	$(call cmp_expect,$@.isoalleles.fa)
+	$(call cmp_expect,$@.read_usage.tsv)
 	$(call cmp_expect,$@.isoalleles.somatic_sets.tsv)
 
 # a pair, of the reads as tumor and normal both, the chr17 het given as a somatic
@@ -1470,13 +1839,34 @@ test-isoalleles-pair: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
 	$(call cmp_expect,$@.isoalleles.fa)
 
 # compressed, in two threads, with read maps and labelled bams: the same tables
+##
+# --tumor_vcf with --min_normal_depth above the normal's coverage, so every tumor-only
+# call is left out and excluded.tsv has the reason for each.  The pair target names
+# its variant with --variant, which is not checked against the normal's depth at all
+##
+test-isoalleles-tumor-vcf-excluded: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF} ${BASIC_TUMOR_VCF}
+	flair isoalleles ${ISOALLELES_INPUTS} --bam ${BASIC_HAPLOTAGGED_BAM} --read_map ${ISOALLELES_READ_MAP} \
+	   --sample_name tumor --normal_bam ${BASIC_HAPLOTAGGED_BAM} --normal_read_map ${ISOALLELES_READ_MAP} \
+	   --normal_name normal --tumor_vcf ${BASIC_TUMOR_VCF} --min_normal_depth 100000 -o $O/$@
+	$(call cmp_expect,$@.isoalleles.excluded.tsv)
+	$(call cmp_expect,$@.isoalleles.variants.tsv)
+
+# the same calls with a depth every site reaches, so none is excluded and both are somatic
+test-isoalleles-tumor-vcf-somatic: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF} ${BASIC_TUMOR_VCF}
+	flair isoalleles ${ISOALLELES_INPUTS} --bam ${BASIC_HAPLOTAGGED_BAM} --read_map ${ISOALLELES_READ_MAP} \
+	   --sample_name tumor --normal_bam ${BASIC_HAPLOTAGGED_BAM} --normal_read_map ${ISOALLELES_READ_MAP} \
+	   --normal_name normal --tumor_vcf ${BASIC_TUMOR_VCF} --min_normal_depth 1 -o $O/$@
+	$(call cmp_expect,$@.isoalleles.excluded.tsv)
+	$(call cmp_expect,$@.isoalleles.somatic_sets.tsv)
+	$(call cmp_expect,$@.isoalleles.variants.tsv)
+
 test-isoalleles-compress: mkdirs ${ISOALLELES_READ_MAP} ${BASIC_PHASED_VCF}
 	flair -z isoalleles ${ISOALLELES_INPUTS} --bam ${BASIC_HAPLOTAGGED_BAM} --read_map ${ISOALLELES_READ_MAP} \
 	   --sample_name basic -t 2 --generate_map --label_bams -o $O/$@
 	$(call cmp_expect_gz,$@.isoalleles.counts.tsv,test-isoalleles.isoalleles.counts.tsv)
 	$(call cmp_expect_gz,$@.isoalleles.sequences.tsv,test-isoalleles.isoalleles.sequences.tsv)
 	$(call check_fasta_indexable,$@.isoalleles.fa)
-	samtools view $O/$@.isoalleles.basic.bam | grep -q 'IA:Z:FLT00000003|H2'
+	samtools view $O/$@.isoalleles.basic.bam | grep 'IA:Z:FLT00000003|H2' > /dev/null
 
 ##
 # misc/flair_protocol.py, the protocol from one manifest: a prototype, so the runs
@@ -1500,61 +1890,61 @@ test-protocol-patients: mkdirs ${GENOME_FA} ${QUANTIFY_INPUT_BAMS}
 	   > $O/$@.manifest.tsv
 	python3 ${PROTOCOL} -m $O/$@.manifest.tsv -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -o $O/$@ -t 2 \
 	   --spliceevents --stat_test patients --force > $O/$@.out
-	test -s $O/$@.quantify/flair.isoforms.counts.tsv
-	test -s $O/$@.spliceevents/flair.spliceevents.counts.tsv
-	test -s $O/$@.stats/P1.P1T.isoforms.usage.tsv
-	test -s $O/$@.stats/P1.P1T.spliceevents.usage.tsv
-	test ! -e $O/$@.stats/P2.P2T.isoforms.usage.tsv
-	grep -q 'tumor-only patients, reported but not tested: P2' $O/$@.out
+	# the protocol writes under $O/$@/, not $O/$@., so these paths never existed and
+	# every test -s on them failed; the target is not a prerequisite of make test, so
+	# that went unnoticed, as did flair_protocol.py passing -m to flair spliceevents,
+	# which takes --manifest
+	$(call cmp_expect_named,$@/quantify/flair.isoforms.counts.tsv,$@.quantify.isoforms.counts.tsv)
+	$(call cmp_expect_named,$@/spliceevents/flair.spliceevents.counts.tsv,$@.spliceevents.counts.tsv)
+	$(call cmp_expect_named,$@/stats/P1.P1T.isoforms.usage.tsv,$@.P1.P1T.isoforms.usage.tsv)
+	$(call cmp_expect_named,$@/stats/P1.P1T.spliceevents.usage.tsv,$@.P1.P1T.spliceevents.usage.tsv)
+	test ! -e $O/$@/stats/P2.P2T.isoforms.usage.tsv
+	grep -F 'tumor-only patients, reported but not tested: P2' $O/$@.out > /dev/null
 	python3 ${PROTOCOL} -m $O/$@.manifest.tsv -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -o $O/$@ -t 2 \
 	   --spliceevents --stat_test patients > $O/$@.rerun.out
-	! grep -q '^\[run\]' $O/$@.rerun.out
+	! grep -F '[run]' $O/$@.rerun.out > /dev/null
 
 # --haplotype: the test reads, called by longshot, as a pair and as a tumor-only
-# patient: phasing, haplotagging, and isoalleles of each
+# patient: phasing, haplotagging, and isoalleles of each.  Only with whatshap
+# installed (HAVE_WHATSHAP), which the FLAIR environment leaves out
+ifeq (${HAVE_WHATSHAP},)
+test-protocol-haplotype:
+	@echo "Warning: $@ not run: whatshap is not in PATH; install it as docs/source/installing.rst describes" >&2
+else
 test-protocol-haplotype: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT}
 	printf 'sample\tbam\tpatient\ttissue\tvcf\nP1N\t%s\tP1\tnormal\t%s\nP1T\t%s\tP1\ttumor\t%s\nP2T\t%s\tP2\ttumor\t%s\n' \
 	   ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT} \
 	   > $O/$@.manifest.tsv
 	python3 ${PROTOCOL} -m $O/$@.manifest.tsv -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -o $O/$@ -t 2 \
 	   --stat_test patients --haplotype --force > $O/$@.out
-	test -s $O/$@.isoalleles/P1T.isoalleles.counts.tsv
-	test -s $O/$@.isoalleles/P2T.isoalleles.counts.tsv
-	test -s $O/$@.stats/P1.P1T.isoalleles.usage.tsv
-	head -1 $O/$@.isoalleles/P1T.isoalleles.counts.tsv | grep -q 'P1T	P1N'
+	# under $O/$@/, not $O/$@.: the paths these were written against never existed
+	$(call cmp_expect_named,$@/isoalleles/P1T.isoalleles.counts.tsv,$@.P1T.isoalleles.counts.tsv)
+	$(call cmp_expect_named,$@/isoalleles/P2T.isoalleles.counts.tsv,$@.P2T.isoalleles.counts.tsv)
+	$(call cmp_expect_named,$@/stats/P1.P1T.isoalleles.usage.tsv,$@.P1.P1T.isoalleles.usage.tsv)
+	head -1 $O/$@/isoalleles/P1T.isoalleles.counts.tsv | grep -F 'P1T	P1N' > /dev/null
+endif
 
-test-identifyvars-snvs: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs yes --identify_indels no --output $O/$@
-	$(call cmp_expect,$@.vcf)
-
-test-identifyvars-indels: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs no --identify_indels yes --output $O/$@
-	$(call cmp_expect,$@.vcf)
-
-test-identifyvars-snvsindels: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs yes --identify_indels yes --output $O/$@
-	$(call cmp_expect,$@.vcf)
-
-# every call filter at a value of its own, which keeps 23 of the 51 calls of
-# test-identifyvars-snvsindels
-test-identifyvars-thresholds: mkdirs ${GENOME_FA} ${BASIC_ALIGN_BAM}
-	python3 ../src/flair/identify_vars.py --genome ${GENOME_FA} --bam ${BASIC_ALIGN_BAM} --identify_snvs yes --identify_indels yes --output $O/$@ \
-	   --min_var_reads 6 --min_vaf_pct 25 --min_sj_dist 15 --min_read_end_dist 20 --density_dist 50 --density_count 2 --num_repeats_for_filtering 4
-	$(call cmp_expect,$@.vcf)
+##
+# the protocol's own runs.  They were opt-in, so two defects went unnoticed: every
+# assertion named $O/<target>.<step>/, a path the protocol never writes, and
+# flair_protocol.py passed -m to flair spliceevents, which takes --manifest
+##
+protocol-tests: test-protocol-patients test-protocol-haplotype
 
 ###
 # flair fusion
 ###
 
 fusion-tests: test-fusion test-fusion-pary test-fusion-nongenic test-fusion-no-tome test-fusion-3gene test-fusion-sorted-gtf \
-	test-fusion-refseq test-fusion-recall test-fusion-help test-fusion-compress test-fusion-max-partners \
-	test-fusion-reuse test-fusion-reuse-other-reads test-fusion-keep-intermediate
+	test-fusion-refseq test-fusion-recall test-fusion-help test-fusion-compress test-fusion-max-partners test-fusion-max-partners-promiscuous test-fusion-inframe-protein \
+	test-fusion-reuse test-fusion-reuse-other-reads test-fusion-keep-intermediate \
+	test-fusion-subset-nosubset test-fusion-subset-frac
 
 update-fusion-tests:
 	$(call update_expected,test-fusion)
 
 test-fusion: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM}
-	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_TEST_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2
+	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_TEST_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 --read_discards
 	$(call cmp_expect,$@.fusions.isoforms.bed)
 	$(call cmp_expect,$@.fusions.isoforms.fa)
 	$(call cmp_expect,$@.fusions.tsv)
@@ -1564,22 +1954,49 @@ test-fusion: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM}
 	$(call cmp_expect,$@.fusions.isoforms.gtf)
 	$(call cmp_expect_read_map,$@.fusions.isoforms.read.map.tsv)
 	$(call cmp_expect,$@.fusions.prelim.bed)
+	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect,$@.read_discards.tsv)
 # 	diff <(sort <(cut -f 1,2,3,5,6,7,8,9,10,11,12 $E/$@.fusions.isoforms.bed)) <(sort <(cut -f 1,2,3,5,6,7,8,9,10,11,12 $O/$@.fusions.isoforms.bed))
 # 	diff <(sort <(grep -v ">" $E/$@.fusions.isoforms.fa)) <(sort <(grep -v ">" $O/$@.fusions.isoforms.fa))
 
-# test-fusion for the most recall: every spliced subset fusion isoform kept, and every
-# isoform whatever its part of the fusion's reads
-test-fusion-recall: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM}
-	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_TEST_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 \
+##
+# --filter and --frac_support, on reads that include a 5' truncated copy of six
+# reads of the full-length isoform (${FUSION_SUBSET_FQ}).  Those copies give a third
+# isoform whose junction chain is a subset of the full one's, with 6 of the fusion's
+# 34 reads, so each option keeps or drops it:
+#
+#   test-fusion-subset-nosubset  nosubset,      frac 0     2 isoforms, the filter drops it
+#   test-fusion-recall           comprehensive, frac 0     3 isoforms, both keep it
+#   test-fusion-subset-frac      comprehensive, frac 0.2   2 isoforms, the fraction drops it
+#
+# On ${FUSION_TEST_BAM}, whose reads are all full length, every value of either
+# option gave the same isoforms, so a build that ignored them passed.
+##
+test-fusion-subset-nosubset: mkdirs ${GENOME_FA} ${FUSION_SUBSET_BAM}
+	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_SUBSET_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 \
+	    --filter nosubset --frac_support 0
+	$(call cmp_expect,$@.fusions.isoforms.bed)
+	$(call cmp_expect,$@.fusions.isoforms.counts.tsv)
+
+test-fusion-subset-frac: mkdirs ${GENOME_FA} ${FUSION_SUBSET_BAM}
+	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_SUBSET_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 \
+	    --filter comprehensive --frac_support 0.2
+	$(call cmp_expect,$@.fusions.isoforms.bed)
+	$(call cmp_expect,$@.fusions.isoforms.counts.tsv)
+
+# the most recall: every spliced subset fusion isoform kept, and every isoform
+# whatever its part of the fusion's reads
+test-fusion-recall: mkdirs ${GENOME_FA} ${FUSION_SUBSET_BAM}
+	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_SUBSET_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 \
 	    --filter comprehensive --frac_support 0
 	$(call cmp_expect,$@.fusions.isoforms.bed)
 	$(call cmp_expect,$@.fusions.isoforms.fa)
 	$(call cmp_expect,$@.fusions.tsv)
 	$(call cmp_expect,$@.fusions.isoforms.counts.tsv)
-	$(call cmp_expect_named,$@.fusions.aaseq.tsv,test-fusion.fusions.aaseq.tsv)
+	$(call cmp_expect,$@.fusions.aaseq.tsv)
 	$(call cmp_expect,$@.fusions.isoforms.gtf)
-	$(call cmp_expect_read_map_named,$@.fusions.isoforms.read.map.tsv,test-fusion.fusions.isoforms.read.map.tsv)
-	$(call cmp_expect_named,$@.fusions.prelim.bed,test-fusion.fusions.prelim.bed)
+	$(call cmp_expect_read_map,$@.fusions.isoforms.read.map.tsv)
+	$(call cmp_expect,$@.fusions.prelim.bed)
 
 # the sample name is the one test-fusion used, since it is written into the BED
 test-fusion-compress: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM} ${TI}/basic.annotation.gtf.gz
@@ -1599,8 +2016,13 @@ test-fusion-keep-intermediate: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FU
 	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_TEST_BAM} --max_loci 4 -o $O/$@ --sample_name test-fusion --min_support 2 \
 	  --temp_dir $O/$@.tmp --keep_intermediate > $O/$@.out 2>&1
 	grep -q -- 'intermediate files kept in' $O/$@.out
-	ls $O/$@.tmp/*.intermediate/$@.synthetic_fusion_genome.fa > /dev/null
-	ls $O/$@.tmp/*.intermediate/$@.synthetic_aligned.flair.isoforms.bed > /dev/null
+	# the kept synthetic genome is the fusion's two genes, and every isoform aligned to
+	# it is on that sequence, where the assertion was that both paths exist
+	diff <(sed -n 's/^>//p' $O/$@.tmp/*.intermediate/$@.synthetic_fusion_genome.fa) \
+	     <(cut -f2 $O/$@.fusions.tsv | sed 1d | tr -d '\r')
+	test $$(cut -f1 $O/$@.tmp/*.intermediate/$@.synthetic_aligned.flair.isoforms.bed | sort -u | wc -l) -eq 1
+	diff <(cut -f1 $O/$@.tmp/*.intermediate/$@.synthetic_aligned.flair.isoforms.bed | sort -u) \
+	     <(cut -f2 $O/$@.fusions.tsv | sed 1d | tr -d '\r')
 	test ! -e $O/$@.synthetic_fusion_genome.fa -a ! -e $O/$@.annotated_transcripts.bed
 	test -s $O/$@.genome_aligned.chim.bam
 	$(call cmp_expect_named,$@.fusions.isoforms.bed,test-fusion.fusions.isoforms.bed)
@@ -1610,15 +2032,50 @@ test-fusion-keep-intermediate: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FU
 
 # --max_partners 0 makes every gene promiscuous, so the fusion test-fusion reports
 # is dropped: the option reaches the partner count
-test-fusion-max-partners: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM}
-	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_TEST_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 --max_partners 0
+##
+# --max_partners, on the 2-gene and 3-gene fusion reads together
+# (${FUSION_PARTNERS_BAM}), where ERGIC3 is the 5' gene of two fusions and KRAS the
+# 3' gene of two.  At 2 both fusions are reported and at 1 both are rejected as
+# promiscuous, so the pair of targets fails if the option is ignored at either value.
+# The target formerly ran --max_partners 0 on a BAM of one fusion and asserted that
+# nothing was produced, which any defect reporting no fusion passes.
+##
+${FUSION_INFRAME_FQ}: ${FUSION_INFRAME_SPEC} ${GENOME_FA}
+	@mkdir -p $(dir $@)
+	bin/fastq-make-inframe-fusion ${GENOME_FA} ${FUSION_INFRAME_SPEC} > $@.tmp
+	mv -f $@.tmp $@
+
+${FUSION_INFRAME_BAM}: ${FUSION_INFRAME_FQ} ${GENOME_FA}
+	$(call minimap2_genome_align,${FUSION_INFRAME_FQ},${GENOME_FA},-s 40 -G 350k)
+
+${FUSION_PARTNERS_BAM}: ${FUSION_TEST_BAM} ${FUSION3_TEST_BAM}
+	@mkdir -p $(dir $@)
+	samtools merge -f -o $@.tmp ${FUSION_TEST_BAM} ${FUSION3_TEST_BAM}
+	mv -f $@.tmp $@
+	samtools index $@
+
+test-fusion-max-partners: mkdirs ${GENOME_FA} ${FUSION_PARTNERS_BAM}
+	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_PARTNERS_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 --max_partners 2
 	$(call cmp_expect,$@.fusions.tsv)
-	test ! -s $O/$@.fusions.isoforms.bed
-	$(call cmp_expect_named,$@.fusions.aaseq.tsv,test-fusion.fusions.aaseq.tsv)
+	$(call cmp_expect,$@.fusions.isoforms.bed)
 	$(call cmp_expect,$@.fusions.isoforms.counts.tsv)
 	$(call cmp_expect,$@.fusions.isoforms.fa)
-	$(call cmp_expect_read_map,$@.fusions.isoforms.read.map.tsv)
-	$(call cmp_expect,$@.fusions.prelim.bed)
+
+##
+# the predicted protein of a fusion: the in-frame transcript's isoform is PRO and its
+# amino acid sequence runs from ERGIC3's start codon through the join into KRAS
+##
+test-fusion-inframe-protein: mkdirs ${GENOME_FA} ${FUSION_INFRAME_BAM}
+	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_INFRAME_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2
+	$(call cmp_expect,$@.fusions.aaseq.tsv)
+	$(call cmp_expect,$@.fusions.tsv)
+	$(call cmp_expect,$@.fusions.isoforms.bed)
+
+# one fewer partner than ERGIC3 and KRAS have, so both fusions are rejected
+test-fusion-max-partners-promiscuous: mkdirs ${GENOME_FA} ${FUSION_PARTNERS_BAM}
+	flair fusion -g ${GENOME_FA} -f $(BASIC_ANNOTATION) -b ${FUSION_PARTNERS_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2 --max_partners 1
+	$(call cmp_expect,$@.fusions.tsv)
+	test ! -s $O/$@.fusions.isoforms.bed
 
 test-fusion-pary: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM}
 	flair fusion -g ${GENOME_FA} -f $I/parY.annotation.gtf -b ${FUSION_TEST_BAM} --max_loci 4 -o $O/$@ --sample_name $@ --min_support 2
@@ -1695,8 +2152,11 @@ ${FUSION3_TEST_BAM}: $I/ERGIC3_DDX5_KRAS_sim_fusion.badread_30x.stranded.fastq $
 test-fusion-sorted-gtf: mkdirs ${GENOME_FA} ${ERGIC3_KRAS_SIM_FA_GZ} ${FUSION_TEST_BAM}
 	(grep '^#' $(BASIC_ANNOTATION); grep -v '^#' $(BASIC_ANNOTATION) | sort -k1,1 -k4,4n -k5,5nr) > $O/$@.annotation.gtf
 	flair fusion -g ${GENOME_FA} -f $O/$@.annotation.gtf -b ${FUSION_TEST_BAM} --max_loci 4 -o $O/$@ --sample_name test-fusion --min_support 2
-	diff <(sort $E/test-fusion.fusions.isoforms.bed) <(sort $O/$@.fusions.isoforms.bed)
-	diff <(sort $E/test-fusion.fusions.isoforms.fa) <(sort $O/$@.fusions.isoforms.fa)
+	# compared in order: the run's output does not depend on the annotation's row order.
+	# Sorted, a FASTA's headers separate from their sequences, so any permutation of
+	# sequences among the isoform names compared equal
+	$(call cmp_expect_named,$@.fusions.isoforms.bed,test-fusion.fusions.isoforms.bed)
+	$(call cmp_expect_named,$@.fusions.isoforms.fa,test-fusion.fusions.isoforms.fa)
 	diff $E/test-fusion.fusions.tsv $O/$@.fusions.tsv
 	$(call cmp_expect_named,$@.fusions.aaseq.tsv,test-fusion.fusions.aaseq.tsv)
 	$(call cmp_expect_named,$@.fusions.isoforms.counts.tsv,test-fusion.fusions.isoforms.counts.tsv)
@@ -1743,6 +2203,34 @@ ${ERGIC3_KRAS_SIM_FA_GZ}: $I/ERGIC3_KRAS_sim_fusion.badread_20x.stranded.fastq
 	@mkdir -p $(dir $@)
 	gzip -c $< >$@
 
+${FUSION_SUBSET_FQ}: $I/ERGIC3_KRAS_sim_fusion.badread_20x.stranded.fastq ${FUSION_TRUNCATE_READS}
+	@mkdir -p $(dir $@)
+	bin/fastq-add-truncated ${FUSION_TRUNCATE_READS} < $< > $@.tmp
+	mv -f $@.tmp $@
+
+${FUSION_SUBSET_BAM}: ${FUSION_SUBSET_FQ} ${GENOME_FA}
+	$(call minimap2_genome_align,${FUSION_SUBSET_FQ},${GENOME_FA},-s 40 -G 350k)
+
+${INTPRIM_READS_FA}: ${BASIC_READS_FA} ${INTPRIM_SITES} ${GENOME_FA}
+	@mkdir -p $(dir $@)
+	bin/fasta-add-internally-primed ${GENOME_FA} ${INTPRIM_SITES} < $< > $@.tmp
+	mv -f $@.tmp $@
+
+${INTPRIM_ALIGN_BAM}: ${INTPRIM_READS_FA} ${GENOME_FA}
+	$(call minimap2_genome_align,${INTPRIM_READS_FA},${GENOME_FA},-s 80 -G 200k)
+
+${SEMICANON_READS_FA}: ${BASIC_READS_FA} ${SEMICANON_INTRONS} ${GENOME_FA}
+	@mkdir -p $(dir $@)
+	bin/add-semicanonical-junction ${GENOME_FA} ${SEMICANON_INTRONS} < $< > $@.tmp
+	mv -f $@.tmp $@
+
+${LOWQUAL_ALIGN_BAM}: ${BASIC_ALIGN_BAM} ${LOWQUAL_READS} bin/bam-lower-quality | mkdirs
+	bin/bam-lower-quality ${BASIC_ALIGN_BAM} ${LOWQUAL_READS} $@.$$$$.tmp && mv -f $@.$$$$.tmp $@
+	samtools index $@
+
+${SEMICANON_ALIGN_BAM}: ${SEMICANON_READS_FA} ${GENOME_FA}
+	$(call minimap2_genome_align,${SEMICANON_READS_FA},${GENOME_FA},-s 80 -G 200k)
+
 
 ###
 # flair spliceevents
@@ -1750,7 +2238,11 @@ ${ERGIC3_KRAS_SIM_FA_GZ}: $I/ERGIC3_KRAS_sim_fusion.badread_20x.stranded.fastq
 spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceevents-outliers test-spliceevents-region test-spliceevents-region-extend \
 		test-spliceevents-region-partition test-spliceevents-smallparts test-spliceevents-nopartition test-spliceevents-restart test-spliceevents-compress \
 		test-spliceevents-temp-dir test-spliceevents-keep-intermediate-with-temp-dir test-spliceevents-reuse-other-options \
-		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help
+		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help \
+		test-spliceevents-semicanonical test-spliceevents-trust-junctions \
+		test-spliceevents-junction-support test-spliceevents-noalign \
+		test-spliceevents-lowquality test-spliceevents-quality \
+		test-spliceevents-fusionreads test-spliceevents-keep-supplementary
 
 # a rerun with --keep_intermediate and other correction options corrects the samples
 # again rather than reading the first run's corrected reads, which are not what this
@@ -1815,8 +2307,103 @@ define spliceevents_diff
 	$(call cmp_expect,$(1).spliceevents.regions.bed)
 endef
 
+# the same comparisons against another target's expected files
+define spliceevents_diff_named
+	$(call cmp_expect_named,$(1).spliceevents.bed,$(2).spliceevents.bed)
+	$(call cmp_expect_named,$(1).spliceevents.counts.tsv,$(2).spliceevents.counts.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.psi_junc.tsv,$(2).spliceevents.psi_junc.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.psi_tot.tsv,$(2).spliceevents.psi_tot.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.totals.tsv,$(2).spliceevents.totals.tsv)
+	$(call cmp_expect_named,$(1).spliceevents.regions.bed,$(2).spliceevents.regions.bed)
+endef
+
+##
+# junction evidence given to flair spliceevents, which no other target gives it.  The
+# reads are the basic ones with five added over the GC-AG intron
+# chr12:25205332-25209332 (${SEMICANON_READS_FA}), which intron-prospector calls from
+# them with a support of 5 and names GC/AG.  That intron is semi-canonical, so it is
+# weak evidence of the five reads' strand unless --trust_junctions is given, and the
+# three targets differ in KRAS's tts event, whose reads those five are counted in
+# where their strand is not taken from the intron.  test-transcriptome-semicanonical
+# and test-transcriptome-noannot-trust-junctions do the same for flair transcriptome.
+#
+# Each target after the first diffs against the one it differs from by a single
+# option and fails if the two results are identical, since a target whose results
+# match another's reports coverage that is not there.
+##
+test-spliceevents-semicanonical: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_bed $O/$@.ip_junctions.bed --junction_support 2 -o $O/$@
+	$(call spliceevents_diff,$@)
+
+# the GC-AG intron taken as given, so the five reads keep the + strand it gives them
+# and are no longer counted in KRAS's tts event, 180 reads rather than 185
+test-spliceevents-trust-junctions: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --trust_junctions -o $O/$@
+	! diff -q $E/test-spliceevents-semicanonical.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
+
+# a support threshold above the GC-AG intron's 5 reads, which drops the intron that
+# --trust_junctions would take the strand from, and the junctions supported by fewer
+# reads with it
+test-spliceevents-junction-support: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST}
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_bed $O/$@.ip_junctions.bed --junction_support 6 --trust_junctions -o $O/$@
+	! diff -q $E/test-spliceevents-trust-junctions.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
+
 test-spliceevents: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --read_discards
+	$(call spliceevents_diff,$@)
+	$(call cmp_expect,$@.read_usage.tsv)
+	$(call cmp_expect,$@.read_discards.tsv)
+
+##
+# --keep_supplementary, over two samples: the basic reads, which the events are
+# called from, and the fusion reads, which are the only alignments of this data that
+# a read has more than one of.  Without the option the fusion sample's 21
+# supplementary alignments are dropped at intake; with it they are counted, which
+# adds a tss event of DDX5 at chr17:64506289-64503571 and moves the end of one of its
+# tts events.  Those alignments are also counted as reads from then on, which
+# read_usage.tsv records as a change of unit.
+##
+test-spliceevents-fusionreads: mkdirs ${BASIC_ALIGN_BAM} ${FUSION3_TEST_BAM} ${SPLICEEVENTS_FUSION_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_FUSION_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	$(call spliceevents_diff,$@)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+test-spliceevents-keep-supplementary: mkdirs ${BASIC_ALIGN_BAM} ${FUSION3_TEST_BAM} ${SPLICEEVENTS_FUSION_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_FUSION_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --keep_supplementary -o $O/$@
+	! diff -q $E/test-spliceevents-fusionreads.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+##
+# --quality, on the alignments with eight reads lowered to 10.  At the default of 1
+# they give test-spliceevents' results byte for byte, which the first target checks,
+# so the second target's results differ from those by the option alone: the eight
+# reads are dropped at intake and KRAS's events lose them.
+##
+test-spliceevents-lowquality: mkdirs ${LOWQUAL_ALIGN_BAM} ${SPLICEEVENTS_LOWQUAL_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_LOWQUAL_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@
+	$(call spliceevents_diff_named,$@,test-spliceevents)
+
+test-spliceevents-quality: mkdirs ${LOWQUAL_ALIGN_BAM} ${SPLICEEVENTS_LOWQUAL_MANIFEST}
+	flair spliceevents --manifest ${SPLICEEVENTS_LOWQUAL_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --quality 30 -o $O/$@
+	! diff -q $E/test-spliceevents.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
+
+# the reads corrected without being aligned to the annotation first, where
+# test-spliceevents aligns them: three events are each supported by one read fewer,
+# two intron retentions of DDX5 and a tss of ERGIC3.  The diff against
+# test-spliceevents fails where the option stops changing the counts
+test-spliceevents-noalign: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --no_align_to_annot -o $O/$@
+	! diff -q $E/test-spliceevents.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
 	$(call spliceevents_diff,$@)
 
 test-spliceevents-extraannot: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
@@ -1848,8 +2435,16 @@ test-spliceevents-region: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 
 # a region at KRAS's 5' end: expanding it once over the reads that overlap it reaches
 # 25251072, and over the reads that overlap those, 25251120, the whole gene
+##
+# --region expanded over the reads and transcripts overlapping it: the 17 kb region
+# given reaches the 46 kb gene, which spliceevents.regions.bed records, and the exon
+# skipping at chr12:25215560-25215436 inside it is reported.  The region was
+# chr12:25205001-25205500, which contains no event, so spliceevents.bed was zero bytes
+# and the four tables were header lines: any defect reporting no event passed.  An
+# event is reported when the region contains its whole span, not merely part of it.
+##
 test-spliceevents-region-extend: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
-	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region=chr12:25205001-25205500 -o $O/$@
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --region=chr12:25209000-25226000 -o $O/$@
 	$(call cmp_expect,$@.spliceevents.regions.bed)
 	$(call cmp_expect,$@.spliceevents.bed)
 	$(call cmp_expect,$@.spliceevents.counts.tsv)
@@ -2021,7 +2616,7 @@ TEST_INPUT_FILES = ${GENOME_FA} ${REFSEQ_GENOME_FA} ${ONECHROM_GENOME_FA} ${BGZI
 	${TI}/basic.annotation.gtf.gz ${TI}/basic.counts_matrix.diffexp.tsv.gz \
 	${TI}/basic.counts_matrix.diffsplice.tsv.gz ${TI}/basic.isoforms.diffsplice.bed.gz \
 	${TI}/basic.shortread_junctions.tab.gz ${TI}/test-collapse-annot.isoforms.bed.gz \
-	${TI}/test-quantify.isoforms.counts.tsv.gz
+	${TI}/test-quantify.isoforms.counts.tsv.gz ${TI}/hyphen.counts.tsv
 
 test-inputs: ${TEST_INPUT_FILES}
 
@@ -2115,9 +2710,11 @@ test-transcriptome-compress: mkdirs ${BASIC_ALIGN_BAM} ${TI}/basic.annotation.gt
 
 test-spliceevents-compress: mkdirs ${BASIC_ALIGN_BAM} test-spliceevents \
 		$O/spliceevents.manifest.tsv.gz ${TI}/basic.annotation.gtf.gz
-	flair spliceevents --manifest $O/spliceevents.manifest.tsv.gz -g ${GENOME_FA} -t 4 \
+	flair -z spliceevents --manifest $O/spliceevents.manifest.tsv.gz -g ${GENOME_FA} -t 4 \
 	   -f ${TI}/basic.annotation.gtf.gz -o $O/$@
-	$(call cmp_expect_sort_as,$@.spliceevents.counts.tsv,test-spliceevents.spliceevents.counts.tsv)
-	$(call cmp_expect_sort_as,$@.spliceevents.totals.tsv,test-spliceevents.spliceevents.totals.tsv)
-	$(call cmp_expect_sort_as,$@.spliceevents.bed,test-spliceevents.spliceevents.bed)
+	$(call cmp_expect_gz_as,$@.spliceevents.counts.tsv,test-spliceevents.spliceevents.counts.tsv)
+	$(call cmp_expect_gz_as,$@.spliceevents.totals.tsv,test-spliceevents.spliceevents.totals.tsv)
+	$(call cmp_expect_gz_as,$@.spliceevents.bed,test-spliceevents.spliceevents.bed)
+	$(call cmp_expect_gz_as,$@.spliceevents.psi_junc.tsv,test-spliceevents.spliceevents.psi_junc.tsv)
+	$(call cmp_expect_gz_as,$@.spliceevents.psi_tot.tsv,test-spliceevents.spliceevents.psi_tot.tsv)
 

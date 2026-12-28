@@ -33,6 +33,8 @@ Written unfiltered as .spliceevents.outliers.tsv and, after the deviation cutoff
 leaving out outliers a simpler event explains, as
 .spliceevents.outliers.filtered.tsv.
 """
+from contextlib import contextmanager
+from flair.pycbio.sys import fileOps
 from flair.pycbio.tsv import TsvReader, TsvWriter
 from flair.tsv_column_types import commaListType
 from flair.splicing_events_tsv import GENE_COLUMNS
@@ -51,3 +53,11 @@ class SplicingOutliersWriter(TsvWriter):
     def __init__(self, splicing_outliers_tsv, *, outFh=None):
         super().__init__(splicing_outliers_tsv, columns=COLUMNS, defaultColType=str, typeMap=TYPE_MAP,
                          outFh=outFh)
+
+@contextmanager
+def splicing_outliers_writer(splicing_outliers_tsv):
+    "write atomically; the path appears only once complete"
+    fileOps.ensureFileDir(splicing_outliers_tsv)
+    with fileOps.AtomicFileCreate(splicing_outliers_tsv) as tmp_tsv:
+        with SplicingOutliersWriter(tmp_tsv) as writer:
+            yield writer

@@ -1,6 +1,7 @@
 import logging
 import re
-from flair import FlairInputDataError
+from typing import NamedTuple
+from flair import FlairInputDataError, PosRange, SeqRange
 from flair.io_utils import open_sorted_bed
 from flair.pycbio.hgdata.bed import BedBlock, BedReader
 from flair.pycbio.sys import fileOps
@@ -8,6 +9,44 @@ from flair.flair_bed import FlairBed
 from flair.isoform_data import Exon, Junc
 from flair.gene_identification import (get_genes_with_shared_juncs, genes_sharing_splice_sites,
                                        get_spliced_exon_overlaps, get_unspliced_exon_overlaps)
+
+class SynthLocus(NamedTuple):
+    """One locus of a synthetic fusion contig, as its name records it.  leftbound and
+    rightbound are in genome coordinates and are given in transcript direction, so
+    rightbound is the lower of the two on the minus strand."""
+    genename: str
+    chrom: str
+    leftbound: int
+    rightbound: int
+
+
+class ChromRange(SeqRange):
+    "a SeqRange whose sequence is a chromosome, read as chrom"
+    @property
+    def chrom(self):
+        return self.name
+
+
+class LocusSpan(ChromRange):
+    "a fusion contig locus's span in the genome, over its pieces that are in no gene"
+    pass
+
+
+class PieceBounds(ChromRange):
+    "where one piece of a converted fusion isoform lies in the genome"
+    pass
+
+
+class PieceBed(NamedTuple):
+    "one piece of a converted fusion isoform, as its BED row is written"
+    chrom: str
+    start: int
+    end: int
+    strand: str
+    thick_start: int
+    thick_end: int
+    blocks: list
+
 
 def get_synth_info(breakpointfile):
     synthchrtoinfo = {}
@@ -69,7 +108,11 @@ def is_reference_chromosome(chrom):
     (GL000009.2, KI270706.1, RefSeq's NT_ and NW_)"""
     if chrom in MITOCHONDRIA:
         return False
-    return chrom.startswith('chr') or chrom.startswith('NC_') or chrom.isdigit() or chrom in ('X', 'Y')
+    # a UCSC unplaced or unlocalized sequence has an underscore, chrUn_GL000195v1 and
+    # chr1_KI270706v1_random; a primary chromosome has none
+    if chrom.startswith('chr'):
+        return '_' not in chrom
+    return chrom.startswith('NC_') or chrom.isdigit() or chrom in ('X', 'Y')
 
 
 NONGENIC_LOCUS = re.compile(r'.+:\d+-\d+$')
@@ -123,13 +166,25 @@ def identify_fusion_problems(fgenes, locustopartners, maxpromiscuity, genetoname
     return overall
 
 def get_locus_bounds(synthinfo):
-    locuslen = [abs(x[3] - x[2]) for x in synthinfo]
+    locuslen = [abs(locus.rightbound - locus.leftbound) for locus in synthinfo]
     locusbounds = []
     laststart = 0
     for i in range(len(locuslen)):
-        locusbounds.append((laststart, locuslen[i] + laststart))
+        locusbounds.append(PosRange(laststart, locuslen[i] + laststart))
         laststart += locuslen[i]
     return locusbounds
+
+def _assign_exon_to_locus(i, thisstart, thisend, estarts, numloci, locusbounds, starts, exonindexes):
+    "exon i put in every locus that contains it, and its start kept as its locus's first"
+    for order in range(numloci):
+        # <= on both edges: with a strict test on the left an exon starting
+        # exactly on a boundary matched no locus, failing its own locus's left
+        # test and the previous locus's right test, and locus 0 starts at 0
+        if locusbounds[order].start <= thisstart and thisend <= locusbounds[order].end:
+            if starts[order] is None:
+                starts[order] = estarts[i]
+            exonindexes[order].append(i)
+
 
 def separate_exons_by_locus(esizes, estarts, numloci, locusbounds, start, thickStart, thickEnd):
     """The first exon start, relative to start, and the exon indexes of each locus, and
@@ -141,17 +196,10 @@ def separate_exons_by_locus(esizes, estarts, numloci, locusbounds, start, thickS
     thickEdges = [None for x in range(numloci)]
     for order, (locusstart, locusend) in enumerate(locusbounds):
         if thickStart < thickEnd and thickStart < locusend and locusstart < thickEnd:
-            thickEdges[order] = (max(thickStart, locusstart), min(thickEnd, locusend))
+            thickEdges[order] = PosRange(max(thickStart, locusstart), min(thickEnd, locusend))
     for i in range(len(esizes)):
         thisstart, thisend = start + estarts[i], start + estarts[i] + esizes[i]
-        for order in range(numloci):
-            # <= on both edges: with a strict test on the left an exon starting
-            # exactly on a boundary matched no locus, failing its own locus's left
-            # test and the previous locus's right test, and locus 0 starts at 0
-            if locusbounds[order][0] <= thisstart and thisend <= locusbounds[order][1]:
-                if starts[order] is None:
-                    starts[order] = estarts[i]  # thisstart #- locusbounds[order][0]
-                exonindexes[order].append(i)
+        _assign_exon_to_locus(i, thisstart, thisend, estarts, numloci, locusbounds, starts, exonindexes)
     return starts, exonindexes, thickEdges
 
 def convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts, locusbounds, esizes, estarts, start, iso, thickEdges):
@@ -175,37 +223,49 @@ def convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts, locusboun
                 temp.append(totlen - (locusestarts[i] + locusesizes[i]))
             locusestarts = temp
             locusesizes = locusesizes[::-1]
-            chromStart = leftbound - (((start + starts[order]) - locusbounds[order][0]) + totlen)
+            chromStart = leftbound - (((start + starts[order]) - locusbounds[order].start) + totlen)
             if thickEdges[order] is not None:
-                thickStart = leftbound - (thickEdges[order][1] - locusbounds[order][0])
-                thickEnd = leftbound - (thickEdges[order][0] - locusbounds[order][0])
+                thickStart = leftbound - (thickEdges[order].end - locusbounds[order].start)
+                thickEnd = leftbound - (thickEdges[order].start - locusbounds[order].start)
         else:
-            chromStart = leftbound + ((start + starts[order]) - locusbounds[order][0])
+            chromStart = leftbound + ((start + starts[order]) - locusbounds[order].start)
             if thickEdges[order] is not None:
-                thickStart = leftbound + (thickEdges[order][0] - locusbounds[order][0])
-                thickEnd = leftbound + (thickEdges[order][1] - locusbounds[order][0])
+                thickStart = leftbound + (thickEdges[order].start - locusbounds[order].start)
+                thickEnd = leftbound + (thickEdges[order].end - locusbounds[order].start)
         chromEnd = chromStart + totlen
         if thickStart is not None:
             thickStart, thickEnd = max(thickStart, chromStart), min(thickEnd, chromEnd)
             if thickStart >= thickEnd:
                 thickStart, thickEnd = None, None
 
-        genomicbounds.append((genomicchr, chromStart, chromEnd, locusdir))
+        genomicbounds.append(PieceBounds(genomicchr, chromStart, chromEnd, locusdir))
         blocks = [BedBlock(chromStart + locusestarts[i], chromStart + locusestarts[i] + locusesizes[i])
                   for i in range(len(locusesizes))]
-        bedinfo.append((genomicchr, chromStart, chromEnd, locusdir, thickStart, thickEnd, blocks))
+        bedinfo.append(PieceBed(genomicchr, chromStart, chromEnd, locusdir, thickStart, thickEnd, blocks))
     return genomicbounds, bedinfo
 
+def _pieces_too_close(first, second, min_dist):
+    """Are two pieces of a fusion, in fusion order, a readthrough: on one chromosome
+    and strand, the later one starting less than min_dist past the earlier one in
+    transcript direction.  A piece joined back into the earlier one, as MYO6--SENP6
+    in MCF7, gives a gap of 0 or less and is kept (test_fusion_readthrough)."""
+    if (first.chrom != second.chrom) or (first.strand != second.strand):
+        return False
+    if first.strand == '+':
+        gap = second.start - first.end
+    else:
+        # bounds are start < end on either strand: on -, the gap runs from the
+        # downstream piece's end up to the upstream piece's start
+        gap = first.start - second.end
+    return 0 < gap < min_dist
+
+
 def check_too_close(numloci, genomicbounds, min_dist):
-    for i in range(numloci - 1):
-        if genomicbounds[i][0] == genomicbounds[i + 1][0] and genomicbounds[i][3] == genomicbounds[i + 1][3]:  # chrom and strand are same
-            if genomicbounds[i][3] == '+' and 0 < genomicbounds[i + 1][1] - genomicbounds[i][2] < min_dist:
-                return True
-            # bounds are start < end on either strand: on -, the gap runs from the
-            # downstream piece's end up to the upstream piece's start
-            elif genomicbounds[i][3] == '-' and 0 < genomicbounds[i][1] - genomicbounds[i + 1][2] < min_dist:
-                return True
-    return False
+    """Is any pair of a fusion's pieces a readthrough (_pieces_too_close).  Every
+    pair, not consecutive ones alone: the first and last loci of a fusion of three
+    genes are the readthrough where its middle gene is on another chromosome."""
+    return any(_pieces_too_close(genomicbounds[i], genomicbounds[j], min_dist)
+               for i in range(numloci - 1) for j in range(i + 1, numloci))
 
 def get_gene_id(gene_og_to_new, gene_og, curr_gene_count):
     if gene_og not in gene_og_to_new:
@@ -251,27 +311,72 @@ def piece_gene(chrom, strand, blocks, order, numloci, annots_by_chrom):
     exons = [Exon(blk.start, blk.end) for blk in blocks]
     hits = get_spliced_exon_overlaps(strand, exons, annots) or get_unspliced_exon_overlaps(strand, exons, annots)
     if hits:
-        return min(hits, key=lambda hit: (-hit[0], -annots.gene_to_num_transcripts.get(hit[1], 0), hit[1]))[1]
+        return min(hits, key=lambda hit: (-hit.covered,
+                                          -annots.gene_to_num_transcripts.get(hit.gene_id, 0),
+                                          hit.gene_id)).gene_id
     return None
 
 
 def name_nongenic_loci(converted):
     """Name the pieces piece_gene left in no gene (None) by their synthetic contig's
-    locus: chrom:start-end spanning all such pieces of it, so isoforms of one fusion
-    with different ends there have one non-genic locus.  converted is a list of
-    (bed, bedinfos, genes), and genes are changed in place."""
+    locus: chrom:start-end spanning all such pieces of it, as a LocusSpan, so isoforms
+    of one fusion with different ends there have one non-genic locus.  converted is a
+    list of (bed, bedinfos, genes), and genes are changed in place."""
     spans = {}
     for bed, bedinfos, genes in converted:
         for order, gene in enumerate(genes):
             if gene is None:
-                chrom, start, end = bedinfos[order][:3]
+                piece = bedinfos[order]
                 key = (bed.chrom, order)
-                prev = spans.get(key, (chrom, start, end))
-                spans[key] = (chrom, min(start, prev[1]), max(end, prev[2]))
+                prev = spans.get(key, LocusSpan(piece.chrom, piece.start, piece.end))
+                spans[key] = LocusSpan(piece.chrom, min(piece.start, prev.start),
+                                       max(piece.end, prev.end))
     for bed, bedinfos, genes in converted:
         for order, gene in enumerate(genes):
             if gene is None:
-                genes[order] = '{}:{}-{}'.format(*spans[(bed.chrom, order)])
+                span = spans[(bed.chrom, order)]
+                genes[order] = f'{span.chrom}:{span.start}-{span.end}'
+
+
+def _synth_loci(synthchrtoinfo, chrom):
+    "the loci of a synthetic fusion contig, as its name records them"
+    return [SynthLocus(chrom_name, strand, int(start), int(end))
+            for chrom_name, strand, start, end
+            in (x.split('..') for x in synthchrtoinfo[chrom].split('--'))]
+
+
+def _isoform_pieces(bed, synthinfo, locusbounds, min_dist, annots_by_chrom):
+    """one synthetic isoform's pieces in genome coordinates and their genes, or None
+    when its exons do not fall one to a locus, a locus has no exon, or its pieces are
+    too close (check_too_close)"""
+    iso, start = bed.name, bed.chromStart
+    esizes = [len(blk) for blk in bed.blocks]
+    estarts = [blk.start - start for blk in bed.blocks]
+    numloci = len(synthinfo)
+    starts, exonindexes, thickEdges = separate_exons_by_locus(esizes, estarts, numloci, locusbounds,
+                                                              start, bed.thickStart, bed.thickEnd)
+    assigned_exons = sorted(i for indexes in exonindexes for i in indexes)
+    if assigned_exons != list(range(len(esizes))):
+        logging.warning(f'skipping {iso}: not all synthetic exons could be assigned to exactly one locus')
+        return None
+    if None in starts:
+        return None
+    genomicbounds, bedinfos = convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts,
+                                                        locusbounds, esizes, estarts, start, iso, thickEdges)
+    if check_too_close(numloci, genomicbounds, min_dist):
+        return None
+    genes = [piece_gene(piece.chrom, piece.strand, piece.blocks, order, numloci, annots_by_chrom)
+             for order, piece in enumerate(bedinfos)]
+    return bed, bedinfos, genes
+
+
+def _converted_isoform(bed, synthchrtoinfo, min_dist, annots_by_chrom):
+    "one synthetic isoform converted, or None when it does not cross a breakpoint"
+    synthinfo = _synth_loci(synthchrtoinfo, bed.chrom)
+    locusbounds = get_locus_bounds(synthinfo)
+    if not (bed.chromStart < locusbounds[0].end and locusbounds[-1].start < bed.chromEnd):
+        return None
+    return _isoform_pieces(bed, synthinfo, locusbounds, min_dist, annots_by_chrom)
 
 
 def convert_synthetic_isos(isoformsbed, breakpointfile, outname, min_dist, annots_by_chrom):
@@ -287,27 +392,9 @@ def convert_synthetic_isos(isoformsbed, breakpointfile, outname, min_dist, annot
 
     converted = []
     for bed in BedReader(isoformsbed, fixScores=True, bedClass=FlairBed):
-        iso, start = bed.name, bed.chromStart
-        esizes = [len(blk) for blk in bed.blocks]
-        estarts = [blk.start - start for blk in bed.blocks]
-        synthinfo = [x.split('..') for x in synthchrtoinfo[bed.chrom].split('--')]
-        synthinfo = [[y[0], y[1], int(y[2]), int(y[3])] for y in synthinfo]
-
-        locusbounds = get_locus_bounds(synthinfo)
-        if start < locusbounds[0][1] and locusbounds[-1][0] < bed.chromEnd:
-            numloci = len(synthinfo)
-
-            starts, exonindexes, thickEdges = separate_exons_by_locus(esizes, estarts, numloci, locusbounds, start, bed.thickStart, bed.thickEnd)
-
-            assigned_exons = sorted(i for indexes in exonindexes for i in indexes)
-            if assigned_exons != list(range(len(esizes))):
-                logging.warning(f'skipping {iso}: not all synthetic exons could be assigned to exactly one locus')
-            elif None not in starts:
-                genomicbounds, bedinfos = convert_to_genomic_coords(numloci, synthinfo, exonindexes, starts, locusbounds, esizes, estarts, start, iso, thickEdges)
-                if not check_too_close(numloci, genomicbounds, min_dist):
-                    genes = [piece_gene(genomicchr, locusdir, blocks, order, numloci, annots_by_chrom)
-                             for order, (genomicchr, _, _, locusdir, _, _, blocks) in enumerate(bedinfos)]
-                    converted.append((bed, bedinfos, genes))
+        entry = _converted_isoform(bed, synthchrtoinfo, min_dist, annots_by_chrom)
+        if entry is not None:
+            converted.append(entry)
 
     name_nongenic_loci(converted)
     gene_og_to_new = {}

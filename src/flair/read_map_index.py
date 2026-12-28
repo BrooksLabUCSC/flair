@@ -3,7 +3,7 @@
 
 A read map has a row per isoform and can name tens of millions of reads, too many
 to keep in memory at once.  ReadMapIndex reads the file through once, keeping only the offset
-of each isoform's row, and then reads the rows of the isoforms asked for.
+of each isoform's row, and then reads the rows of the isoforms requested.
 
 The file may be plain, bgzip compressed, which is read by its virtual offsets, or
 plain gzip, which cannot be read from an offset and is decompressed once into a
@@ -12,10 +12,13 @@ temporary directory first.  flair quantify writes bgzip under --compress.
 import os
 import gzip
 import shutil
+import tempfile
 from flair import FlairInputDataError
 from flair.read_map_tsv import COLUMNS, FORMER_ID_COLUMN, check_read_map_columns
 
 _GZIP_MAGIC = b'\x1f\x8b'
+_GZIP_FLAGS_OFFSET = 3  # the FLG byte of a gzip header
+_GZIP_FEXTRA = 0x04
 _HEADER = '\t'.join(COLUMNS)
 
 
@@ -24,7 +27,8 @@ def is_bgzip(path):
     subfield BC"""
     with open(path, 'rb') as fh:
         head = fh.read(18)
-    return len(head) == 18 and head[:2] == _GZIP_MAGIC and head[3] & 4 and head[12:14] == b'BC'
+    return (len(head) == 18 and head[:2] == _GZIP_MAGIC
+            and head[_GZIP_FLAGS_OFFSET] & _GZIP_FEXTRA and head[12:14] == b'BC')
 
 
 def is_gzip(path):
@@ -72,9 +76,14 @@ class _BgzipLines:
 
 
 def _decompressed(path, temp_dir):
-    "a plain copy of a plain-gzip file, in temp_dir"
-    plain = os.path.join(temp_dir, os.path.basename(path)[:-len('.gz')] if path.endswith('.gz')
-                         else os.path.basename(path) + '.plain')
+    """a plain copy of a plain-gzip file, in a directory of its own under temp_dir.
+    One run indexes several read maps into one temp_dir and they can have the same
+    basename, as each sample's <sample>/flair.isoforms.read.map.tsv.gz does; copied
+    into temp_dir itself, the second would overwrite the first and both indexes
+    would then read the second sample's rows at the first's offsets"""
+    name = os.path.basename(path)
+    plain = os.path.join(tempfile.mkdtemp(dir=temp_dir),
+                         name[:-len('.gz')] if path.endswith('.gz') else name + '.plain')
     with gzip.open(path, 'rb') as src, open(plain, 'wb') as dst:
         shutil.copyfileobj(src, dst)
     return plain
