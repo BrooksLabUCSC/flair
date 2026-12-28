@@ -169,7 +169,7 @@ def get_spliced_exon_overlaps(strand, exons, annots):
     gene_hits = []
     for annot_gene, annot_intervals in annots.spliced_exons[strand].items():
         # the two spans overlap at all; the sum below determines whether enough does
-        if (annot_intervals[0][0] < exons[-1].end) and (annot_intervals[-1][1] > exons[0].start):
+        if (annot_intervals[0].start < exons[-1].end) and (annot_intervals[-1].end > exons[0].start):
             covered = covered_bases(exons, annot_intervals)
             if covered > exon_len * 0.5:
                 gene_hits.append(GeneHit(covered, annot_gene, strand))
@@ -219,7 +219,7 @@ def _find_gene_id_by_splicing(iso_readrec, annots, *, trust_strand=False):
     else:
         gene_hits = get_single_exon_gene_overlaps(iso_readrec.strand, iso_readrec, annots)
         if gene_hits:
-            return (sorted(gene_hits.items(), key=lambda x: x[1], reverse=True)[0][0], )
+            return (max(gene_hits, key=gene_hits.get), )
     return None
 
 

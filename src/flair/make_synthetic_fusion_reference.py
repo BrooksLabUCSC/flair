@@ -1,5 +1,6 @@
 import argparse
 from dataclasses import dataclass
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.io_utils import GenomeFasta
 from flair.isoform_data import get_reverse_complement
@@ -103,11 +104,11 @@ def synthetic_exons(exons, order, leftbound, rightbound, startLoc):
     if leftbound < rightbound:  # positive strand transcript
         for start, end, feature in exons:
             if start >= leftbound and end <= rightbound and (order == 0 or feature == 'exon'):
-                chunk.append(((start - leftbound) + startLoc, (end - leftbound) + startLoc, feature))
+                chunk.append(ChunkFeature((start - leftbound) + startLoc, (end - leftbound) + startLoc, feature))
     else:  # negative strand transcript
         for start, end, feature in reversed(exons):
             if start >= rightbound and end <= leftbound and (order == 0 or feature == 'exon'):
-                chunk.append(((leftbound - end) + startLoc, (leftbound - start) + startLoc, feature))
+                chunk.append(ChunkFeature((leftbound - end) + startLoc, (leftbound - start) + startLoc, feature))
     return chunk
 
 
@@ -133,13 +134,20 @@ def build_fusion(loci, fgenes, transcripts, genome, chrom_sizes):
     return labels, sequence, allstartloc, allisochunks
 
 
+class ChunkFeature(NamedTuple):
+    "one GTF feature of a transcript, at its position in the synthetic contig"
+    start: int
+    end: int
+    feature: str
+
+
 def multi_exon_isoforms(allisochunks):
     "[transcript, exons] of each locus's distinct transcripts with more than one exon there"
     finalisochunks = []
     for isochunks in allisochunks:
         seen = []
         for iso, chunk in isochunks.items():
-            if chunk != [] and len([x for x in chunk if x[2] == 'exon']) > 1 and chunk not in seen:
+            if chunk != [] and len([x for x in chunk if x.feature == 'exon']) > 1 and chunk not in seen:
                 finalisochunks.append([iso, chunk])
                 seen.append(chunk)
     return finalisochunks
@@ -160,10 +168,10 @@ def write_fusion(outs, fusion, labels, sequence, allstartloc, finalisochunks, is
     for iso, isoexons in finalisochunks:
         transcriptid = str(isocount) + '-' + iso
         isocount += 1
-        gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', 'transcript', isoexons[0][0], isoexons[-1][1], None, '+', None,
+        gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', 'transcript', isoexons[0].start, isoexons[-1].end, None, '+', None,
                       gene_id=geneid, transcript_id=transcriptid)
         for exon in isoexons:
-            gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', exon[2], exon[0], exon[1], None, '+', None,
+            gtf_write_row(annoOut, fusionchrname, 'SYNTHFUSION', exon.feature, exon.start, exon.end, None, '+', None,
                           gene_id=geneid, transcript_id=transcriptid)
     return isocount
 

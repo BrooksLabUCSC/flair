@@ -14,7 +14,7 @@ import shutil
 import time
 from contextlib import ExitStack
 import pysam
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair.aaseq_tsv import write_aaseqs
 from flair.counts_matrix_tsv import CountsRow, counts_matrix_writer
 from flair.flair_quantify import load_isoform_data, make_batches
@@ -186,7 +186,7 @@ def _write_labelled_read(read, label, written, fh, bam_path):
     """Write a read with its allele label, once.  The genes of a batch overlap, so a
     read is fetched again for each gene it covers; the same id at another position is
     two reads sharing a name, which would both be given the first one's label."""
-    where = (read.reference_start, read.reference_end)
+    where = PosRange(read.reference_start, read.reference_end)
     seen = written.get(read.query_name)
     if seen is None:
         read.set_tag(LABEL_TAG, label)
@@ -195,7 +195,7 @@ def _write_labelled_read(read, label, written, fh, bam_path):
     elif seen != where:
         raise FlairInputDataError(
             f"read id {read.query_name} names more than one read of {bam_path}: aligned at "
-            f"{read.reference_name}:{seen[0]}-{seen[1]} and {where[0]}-{where[1]}. An id must "
+            f"{read.reference_name}:{seen.start}-{seen.end} and {where.start}-{where.end}. An id must "
             "name one read of a BAM: label each read with its sample or run before merging the "
             "runs, then align and quantify again")
 
@@ -317,7 +317,7 @@ def isoalleles(*, isoform_bed, genome, bam, read_map, phased_vcf, germline_vcf=N
         logging.info(f'{len(fusions)} fusion isoforms left out: isoalleles takes the isoforms of genes')
     run_temp_dir = make_run_temp_dir(output, temp_dir)
     try:
-        tumor, normal = names[0], (names[1] if len(names) > 1 else None)
+        tumor, normal = names[0], (names[1] if len(names) > 1 else None)  # the sample names, in order
         bam_paths = {tumor: bam, **({normal: normal_bam} if normal else {})}
         map_paths = {tumor: read_map, **({normal: normal_read_map} if normal else {})}
         logging.info('indexing the read maps')
@@ -348,10 +348,14 @@ def isoalleles(*, isoform_bed, genome, bam, read_map, phased_vcf, germline_vcf=N
         shutil.rmtree(run_temp_dir, ignore_errors=True)
 
 
+ALLELE_NAME_COLUMN = 1  # the counts table's second column, name, whose last field is the group
+
+
 def _counted_groups(fh):
     "the haplotype group of each allele row of the open counts table"
     next(fh, None)  # the column names
-    return [line.split('\t')[1].rsplit('|', 1)[-1] for line in fh if line.strip() != '']
+    return [line.split('\t')[ALLELE_NAME_COLUMN].rsplit('|', 1)[-1]
+            for line in fh if line.strip() != '']
 
 
 def _report_alleles(output):

@@ -7,9 +7,17 @@ assignment, and isoform filtering.
 """
 
 from bisect import bisect_left
-from flair import FlairInputDataError
+from typing import NamedTuple
+from flair import FlairInputDataError, PosRange
 from flair.interval_index import IntervalIndex
 from flair.isoform_data import Exon, exons_to_juncs, merge_intervals
+
+
+class TerminalEnd(NamedTuple):
+    """a confirmed genomic end of an annotated transcript, with the splice site of the
+    terminal exon it is in: what has_transcript_end matches a candidate's end against"""
+    splice_site: int
+    pos: int
 
 
 class AnnotData(object):
@@ -110,8 +118,8 @@ class AnnotData(object):
         and end within window of start and end"""
         ends = self.transcript_ends[strand]
         i = bisect_left(ends, (start - window,))
-        while i < len(ends) and ends[i][0] <= start + window:
-            if abs(ends[i][1] - end) <= window:
+        while i < len(ends) and ends[i].start <= start + window:
+            if abs(ends[i].end - end) <= window:
                 return True
             i += 1
         return False
@@ -122,8 +130,8 @@ class AnnotData(object):
         confirmed genomic start or end there within window of pos"""
         ends = self.confirmed_terminal_ends.get((strand, side), [])
         i = bisect_left(ends, (splice_site - ss_window,))
-        while i < len(ends) and ends[i][0] <= splice_site + ss_window:
-            if abs(ends[i][1] - pos) <= window:
+        while i < len(ends) and ends[i].splice_site <= splice_site + ss_window:
+            if abs(ends[i].pos - pos) <= window:
                 return True
             i += 1
         return False
@@ -259,13 +267,15 @@ def _save_transcript_ends(annots, strand, t_start, t_end, transcript_tags, t_exo
     five_prime_found = _MRNA_START_NOT_FOUND_TAG not in transcript_tags
     three_prime_found = _MRNA_END_NOT_FOUND_TAG not in transcript_tags
     if five_prime_found and three_prime_found:
-        annots.transcript_ends[strand].append((t_start, t_end))
+        annots.transcript_ends[strand].append(PosRange(t_start, t_end))
     if t_exons is not None and len(t_exons) > 1 and _BASIC_TAG in transcript_tags:
         # the genomic start is the 5' end on +, the 3' end on -
         if (five_prime_found if strand == '+' else three_prime_found):
-            annots.confirmed_terminal_ends.setdefault((strand, 0), []).append((t_exons[0].end, t_start))
+            annots.confirmed_terminal_ends.setdefault((strand, 0), []).append(
+                TerminalEnd(t_exons[0].end, t_start))
         if (three_prime_found if strand == '+' else five_prime_found):
-            annots.confirmed_terminal_ends.setdefault((strand, 1), []).append((t_exons[-1].start, t_end))
+            annots.confirmed_terminal_ends.setdefault((strand, 1), []).append(
+                TerminalEnd(t_exons[-1].start, t_end))
 
 def _save_transcript_annot(transcript_id, gene_id, region, region_map, t_start, t_end,
                            strand, t_exons, transcript_tags, start_codon):

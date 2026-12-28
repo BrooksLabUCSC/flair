@@ -31,6 +31,7 @@ def sample_column_index(reader, colname, events_quant_tsv):
 
 # an event's two rows, which are the two by two table the test is of
 SIDE_PREFIXES = ('exclusion_', 'inclusion_')
+EXCLUSION_PREFIX, INCLUSION_PREFIX = SIDE_PREFIXES
 
 
 def feature_of(row):
@@ -54,7 +55,7 @@ def check_event_sides(events, events_quant_tsv):
             raise FlairInputDataError(
                 f"{events_quant_tsv}: event {feature} has {len(rows)} row{'' if len(rows) == 1 else 's'}, "
                 f"{', '.join(row.feature_id for row in rows)}; each event has one "
-                f"{SIDE_PREFIXES[1]} row and one {SIDE_PREFIXES[0]} row, which are the two by two "
+                f"{INCLUSION_PREFIX} row and one {EXCLUSION_PREFIX} row, which are the two by two "
                 f"table Fisher's exact test is of, so give the whole table of one flair diffsplice run")
 
 def group_events(reader, col1, col2):
@@ -78,7 +79,7 @@ def _read_events(reader, colname1, colname2, events_quant_tsv):
 def _write_fishers(writer, events, sps):
     "each event's rows with the p-value of its feature's inclusion against exclusion"
     for feature in sorted(events.keys()):
-        pval = sps.fisher_exact(events[feature]['counts'])[1]
+        pval = sps.fisher_exact(events[feature]['counts']).pvalue
         for row in events[feature]['entries']:
             writer.writeRow(list(row) + [pval])
 

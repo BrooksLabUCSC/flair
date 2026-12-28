@@ -202,7 +202,8 @@ def do_mtc_ttest(rows, norm_rows, gene_to_tot_counts, ref_cols, test_cols, unrep
     # as this comment used to read: the adjusted values control the family-wise error
     # rate, not the false discovery rate
 
-    corrpval = list(multipletests(allpval)[1])
+    _, corrected, _, _ = multipletests(allpval)
+    corrpval = list(corrected)
     return allids, alldeltas, corrpval
 
 

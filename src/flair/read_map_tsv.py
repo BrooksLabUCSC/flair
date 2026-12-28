@@ -21,14 +21,16 @@ TYPE_MAP = {'isoform_id': str, 'reads': commaListType}
 # every other flair table gives a column of isoform ids
 FORMER_ID_COLUMN = 'name'
 
+ISOFORM_ID_COLUMN, READS_COLUMN = COLUMNS
+
 
 def check_read_map_columns(read_map_tsv, columns):
     "a read map of a FLAIR before 3.1, whose first column was named name"
-    if tuple(columns) == (FORMER_ID_COLUMN, COLUMNS[1]):
+    if tuple(columns) == (FORMER_ID_COLUMN, READS_COLUMN):
         raise FlairInputDataError(
-            f'{read_map_tsv}: its columns are {FORMER_ID_COLUMN} and {COLUMNS[1]}, the read map of a '
+            f'{read_map_tsv}: its columns are {FORMER_ID_COLUMN} and {READS_COLUMN}, the read map of a '
             f'FLAIR before 3.1, which named the isoform column {FORMER_ID_COLUMN}; make it again with '
-            'flair quantify --generate_map, or rename that column to ' + COLUMNS[0])
+            'flair quantify --generate_map, or rename that column to ' + ISOFORM_ID_COLUMN)
 
 
 # repeated ids named in an error, the rest being redundant

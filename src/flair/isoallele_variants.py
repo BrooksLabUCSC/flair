@@ -27,6 +27,7 @@ from flair import FlairInputDataError
 from flair.isoform_data import AMBIGUOUS_BASES
 
 Variant = namedtuple('Variant', ('chrom', 'pos', 'ref', 'alt'))
+OpenVcf = namedtuple('OpenVcf', ('path', 'reader'))
 
 GermlineVariant = namedtuple('GermlineVariant', ('key', 'kind', 'haplotype', 'phase_set'))
 HOMOZYGOUS, PHASED_HET, UNPHASED_HET = 'homozygous', 'phased het', 'unphased het'
@@ -214,7 +215,7 @@ def variant_keys(texts, vcf_paths, genome):
     CHROM:POS:REF>ALT is taken as given; CHROM:POS takes every alt that a record of one
     of the VCFs has at that position, and is an error if none has."""
     keys = []
-    vcfs = [(path, open_vcf(path)) for path in vcf_paths if path]
+    vcfs = [OpenVcf(path, open_vcf(path)) for path in vcf_paths if path]
     for text in texts:
         chrom, pos, ref, alt = parse_variant(text)
         if ref:
@@ -229,7 +230,7 @@ def variant_keys(texts, vcf_paths, genome):
                                           'CHROM:POS:REF>ALT')
             keys.extend(sorted(found))
     for vcf in vcfs:
-        vcf[1].close()
+        vcf.reader.close()
     return sorted(set(keys))
 
 

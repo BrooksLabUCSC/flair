@@ -48,24 +48,29 @@ def task_start(weight=1):
     _task_weight = weight
 
 
+# the two counters of the shared Array: tasks running, and threads borrowed from idle ones
+RUNNING_TASKS = 0
+BORROWED_THREADS = 1
+
+
 def task_done():
     "record that the task running in this process has finished"
     if _state is not None:
         with _state.get_lock():
-            _state[0] -= 1
+            _state[RUNNING_TASKS] -= 1
 
 
 def _borrow_idle_threads(want):
     "take up to want - 1 threads from the idle part of the budget, returning how many"
-    idle = _threads - min(_threads, _state[0]) - _state[1]
+    idle = _threads - min(_threads, _state[RUNNING_TASKS]) - _state[BORROWED_THREADS]
     extra = max(0, min(want - 1, idle))
-    _state[1] += extra
+    _state[BORROWED_THREADS] += extra
     return extra
 
 
 def _return_threads(extra):
     "give back the threads borrowed by _borrow_idle_threads"
-    _state[1] -= extra
+    _state[BORROWED_THREADS] -= extra
 
 
 @contextmanager

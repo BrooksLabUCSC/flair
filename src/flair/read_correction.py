@@ -62,11 +62,11 @@ def _correct_and_group_read(read, *, read_to_annot_transcript, annots,
         # alignment targets are named by transcript id, unique across genes
         gene = annots.transcript_to_gene[tid]
         exons = annots.transcript_to_exons[(tid, gene)]
-        annot_juncs = [(exons[x].end, exons[x + 1].start) for x in range(len(exons) - 1)]
+        annot_juncs = [Junc(exons[x].end, exons[x + 1].start) for x in range(len(exons) - 1)]
         if len(annot_juncs) > 0 and not (trust_strand and annots.gene_to_strand[gene] != readrec.strand):
-            newstart = annot_juncs[startindex][0] - startdist
-            newend = annot_juncs[endindex][1] + enddist
-            juncs = tuple([Junc(x[0], x[1]) for x in annot_juncs[startindex:endindex + 1]])
+            newstart = annot_juncs[startindex].start - startdist
+            newend = annot_juncs[endindex].end + enddist
+            juncs = tuple(annot_juncs[startindex:endindex + 1])
             from_introns = (len(juncs) < len(readrec.juncs)
                             and junction_corrector.correct_readrec(readrec, trust_strand, genome if check_motifs else None))
             if from_introns:

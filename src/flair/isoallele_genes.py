@@ -25,7 +25,8 @@ import collections
 import copy
 import io
 import pysam
-from flair import read_usage
+from typing import NamedTuple
+from flair import PosRange, read_usage
 from flair.count_sam_transcripts import SPLICE_SITE_FLANK
 from flair.read_usage import ReadUsage
 from flair.isoallele_sequences import (build_transcript, call_cds, exon_index, frameshift_residue, protein_change,
@@ -52,8 +53,8 @@ def site_class(iso, key):
     isn't in an exon.  A single-exon isoform needs only half its length covered, so all
     of its sites are terminal."""
     start, end = key.pos - 1, key.pos - 1 + len(key.ref)
-    blocks = sorted((b.start, b.end) for b in iso.blocks)
-    i = next((j for j, (s, e) in enumerate(blocks) if s <= start and end <= e), None)
+    blocks = sorted(PosRange(b.start, b.end) for b in iso.blocks)
+    i = next((j for j, block in enumerate(blocks) if block.start <= start and end <= block.end), None)
     if i is None:
         return None
     if len(blocks) == 1:
@@ -61,8 +62,14 @@ def site_class(iso, key):
     if 0 < i < len(blocks) - 1:
         return GUARANTEED
     if i == 0:  # leftmost exon: guaranteed only next to its splice site, on its right
-        return GUARANTEED if start >= blocks[0][1] - SPLICE_SITE_FLANK else TERMINAL
-    return GUARANTEED if end <= blocks[-1][0] + SPLICE_SITE_FLANK else TERMINAL
+        return GUARANTEED if start >= blocks[0].end - SPLICE_SITE_FLANK else TERMINAL
+    return GUARANTEED if end <= blocks[-1].start + SPLICE_SITE_FLANK else TERMINAL
+
+
+class ProteinEntry(NamedTuple):
+    "one protein, with the names of the isoform alleles that encode it"
+    aaseq: str
+    names: list
 
 
 class GeneOutput:
@@ -78,7 +85,7 @@ class GeneOutput:
         # sample -> why its reads were grouped or not (read_usage), summed by the
         # parent, since a batch of genes is processed in a worker
         self.usages = {}
-        self.proteins = {}  # protein id -> (aaseq, [isoform|group])
+        self.proteins = {}  # protein id -> ProteinEntry
         self.labels = collections.defaultdict(list)  # sample -> [(read, isoform|group)]
 
 
@@ -486,19 +493,19 @@ def _isoform_sequences(ctx, gene_id, name, iso, germline, reads_by_sample, termi
         somatic_applied = [k for k in applied if k not in alleles.get(hap, [])]
         if hap not in germline_protein:
             germline_protein[hap] = call_cds(iso, *build_transcript(ctx.genome, iso, alleles.get(hap, []))[:3],
-                                             exempt)[1]
+                                             exempt).protein
         somatic_change = (protein_change(germline_protein[hap], aaseq, frameshift_residue(iso, somatic_applied))
                           if somatic_applied else 'none')
         pid = protein_id(aaseq) if aaseq else ''
         if aaseq:
-            out.proteins.setdefault(pid, (aaseq, []))[1].append(f'{name}|{g}')
+            out.proteins.setdefault(pid, ProteinEntry(aaseq, [])).names.append(f'{name}|{g}')
         seq_name = f'{name}|{g}'
         main = [variant_label(k) for k in applied if k not in added[g]]
         term_added = [variant_label(k) for k in added[g] if k not in skipped]
         out.fasta.append(f'>{seq_name}\n{seq}\n')
         out.sequences.append([gene_id, name, g, ','.join(main), ','.join(term_added), productivity, note, pid,
                               change, somatic_change,
-                              f'{iso.chrom}:{thick[0]}-{thick[1]}' if thick[1] > thick[0] else '',
+                              f'{iso.chrom}:{thick.start}-{thick.end}' if len(thick) > 0 else '',
                               ','.join(map(str, sorted(blocks)))])
         bed = copy.deepcopy(iso)
         bed.name = seq_name

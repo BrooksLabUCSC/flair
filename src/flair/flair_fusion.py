@@ -8,7 +8,7 @@ from collections import namedtuple
 from flair import FlairInputDataError, PosRange
 from flair.gtf_to_bed import gtf_data_to_bed
 from flair.convert_synthetic_to_genome_bed import convert_synthetic_isos, get_paralog_ref, paralog_groups_for_genes
-from flair.identify_prelim_fusions import GeneInfo, id_chimeras, scan_genome_alignment
+from flair.identify_prelim_fusions import GeneInfo, GenePos, id_chimeras, scan_genome_alignment
 from flair.prelim_fusion_bed import PrelimFusionLocus, write_prelim_fusion_locus
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.annotation_data import AnnotsByChrom
@@ -365,7 +365,7 @@ def parse_gtf(gtf_data):
                 genetoexons.setdefault(gene_id, {})[transcript.transcript_id] = [(e.start, e.end)
                                                                                  for e in transcript.exons]
     for gene_id, info in genetoinfo.items():
-        chrom_to_gene_pos.setdefault(info.chrom, []).append((info.start, info.end, info.strand, gene_id))
+        chrom_to_gene_pos.setdefault(info.chrom, []).append(GenePos(info.start, info.end, info.strand, gene_id))
     for chrom in chrom_to_gene_pos:
         chrom_to_gene_pos[chrom] = sorted(chrom_to_gene_pos[chrom])
     return genetoinfo, genetoexons, genetoname, chrom_to_gene_pos, juncs_to_gene
@@ -395,10 +395,10 @@ def gene_exons_and_junctions(genetoexons, genetoinfo, juncs_to_gene):
         allexons = set()
         chrom = genetoinfo[gene].chrom
         for t in genetoexons[gene]:
-            exons = sorted(list(genetoexons[gene][t]))
+            exons = [PosRange(*exon) for exon in sorted(genetoexons[gene][t])]
             allexons.update(set(exons))
             for x in range(len(exons) - 1):
-                juncs_to_gene[chrom].setdefault(Junc(exons[x][1], exons[x + 1][0]), set()).add(gene)
+                juncs_to_gene[chrom].setdefault(Junc(exons[x].end, exons[x + 1].start), set()).add(gene)
         gene_to_all_exons[gene] = merge_exons(sorted(list(allexons)))
     return gene_to_all_exons
 

@@ -3,6 +3,7 @@
 import argparse
 import logging
 from flair.cli_help import FlairHelpFormatter
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.iso_usage_tsv import iso_usage_writer
 from flair.counts_matrix_tsv import read_grouped_counts
@@ -44,23 +45,30 @@ def sample_column_index(sample_columns, colname, counts_matrix_tsv):
             f"{' '.join(sample_columns)}")
     return sample_columns.index(colname)
 
+class SampleCounts(NamedTuple):
+    "a read count in each of the two samples being compared"
+    first: int
+    second: int
+
+
 def iso_psi(iso_counts, other_counts):
     """each sample's PSI for one isoform, and the change, empty where it cannot be
     taken.  The change is taken before rounding, so it is the difference of the PSIs
     rather than of the three places they are written to"""
-    psis = [iso / (iso + other) if iso + other > 0 else None
-            for iso, other in zip(iso_counts, other_counts)]
-    delta_psi = round(psis[1] - psis[0], 3) if None not in psis else ''
+    psis = SampleCounts(*(iso / (iso + other) if iso + other > 0 else None
+                          for iso, other in zip(iso_counts, other_counts)))
+    delta_psi = round(psis.second - psis.first, 3) if None not in psis else ''
     return [round(psi, 3) if psi is not None else '' for psi in psis] + [delta_psi]
 
 def gene_total_counts(gene_counts):
     "the gene's counts in each sample, of all its isoforms"
-    return [sum(counts[0] for counts in gene_counts.values()), sum(counts[1] for counts in gene_counts.values())]
+    return SampleCounts(sum(counts.first for counts in gene_counts.values()),
+                        sum(counts.second for counts in gene_counts.values()))
 
 def other_isoform_counts(gene_total, iso_counts):
     """the gene's counts without this isoform: its total less the isoform's, so a gene
     of many isoforms, or an event of many alternatives, is not summed again for each"""
-    return [gene_total[0] - iso_counts[0], gene_total[1] - iso_counts[1]]
+    return SampleCounts(gene_total.first - iso_counts.first, gene_total.second - iso_counts.second)
 
 def gene_usage_rows(gene, gene_counts, colname1, colname2, unreported=frozenset(), min_expression=0):
     """one row per isoform of a gene, but those of unreported, which count toward the
@@ -79,14 +87,15 @@ def _usage_row(sps, gene, iso, iso_counts, gene_total, min_expression):
     "one isoform's row: its counts in the two samples, its gene's other isoforms', and the test"
     other_counts = other_isoform_counts(gene_total, iso_counts)
     # an isoform with no expression of its gene in one sample cannot be tested
-    if (iso_counts[0] + other_counts[0] == 0 or iso_counts[1] + other_counts[1] == 0
+    if (iso_counts.first + other_counts.first == 0 or iso_counts.second + other_counts.second == 0
             or sum(iso_counts) == 0 or sum(other_counts) == 0):
-        return [gene, iso, ''] + iso_counts + other_counts + ['', '', '']
+        return [gene, iso, ''] + list(iso_counts) + list(other_counts) + ['', '', '']
     elif sum(iso_counts) < min_expression:
-        return [gene, iso, ''] + iso_counts + other_counts + iso_psi(iso_counts, other_counts)
+        return ([gene, iso, ''] + list(iso_counts) + list(other_counts)
+                + iso_psi(iso_counts, other_counts))
     else:
-        return ([gene, iso, sps.fisher_exact([iso_counts, other_counts])[1]] + iso_counts
-                + other_counts + iso_psi(iso_counts, other_counts))
+        return ([gene, iso, sps.fisher_exact([iso_counts, other_counts]).pvalue]
+                + list(iso_counts) + list(other_counts) + iso_psi(iso_counts, other_counts))
 
 def add_adjusted_pvalues(rows):
     """put after each row's p-value its Benjamini-Hochberg adjusted one, over the
@@ -108,7 +117,7 @@ def diff_iso_usage(counts_matrix_tsv, colname1, colname2, outfilename,
     for row in grouped.rows:
         if row.gene_id not in counts:
             counts[row.gene_id] = {}
-        counts[row.gene_id][row.isoform_id] = [row.counts[col1], row.counts[col2]]
+        counts[row.gene_id][row.isoform_id] = SampleCounts(row.counts[col1], row.counts[col2])
 
     rows = [row for gene in sorted(counts.keys())
             for row in gene_usage_rows(gene, counts[gene], colname1, colname2, grouped.unreported, min_expression)]

@@ -260,9 +260,13 @@ class GenomeFasta(pysam.FastaFile):
 # sort_bed_file.
 ##
 
+BED_CHROM_COLUMN = 0
+BED_START_COLUMN = 1
+
+
 def bed_row_sort_key(row):
     "position order of a BED row of strings, which is what Bed.genome_sort_key gives a record"
-    return row[0], int(row[1])
+    return row[BED_CHROM_COLUMN], int(row[BED_START_COLUMN])
 
 def _bed_sort_cmds(path):
     cmds = [BED_SORT_CMD]

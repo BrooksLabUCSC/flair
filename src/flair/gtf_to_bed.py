@@ -2,7 +2,7 @@
 import argparse
 import logging
 from typing import NamedTuple
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair.cli_help import FlairHelpFormatter
 from flair.gtf_io import gtf_record_parser, GtfAttrsSet
 from flair.pycbio.sys import cli, loggingOps
@@ -88,6 +88,13 @@ def _check_one_transcript(gtf, transcript_id, was, rec):
             "a transcript id must name one transcript of the GTF")
 
 
+class IsoInfo(NamedTuple):
+    "a GTF's transcripts, by transcript id: where each is, its exons and its CDS"
+    iso_to_info: dict
+    iso_to_exons: dict
+    iso_to_cds: dict
+
+
 def get_iso_info(gtf):
     iso_to_cds = {}
     iso_to_exons = {}
@@ -98,19 +105,19 @@ def get_iso_info(gtf):
             # sort CDS records, so taking the start from the first record seen put
             # thickStart inside the CDS whenever the lines were out of order
             if rec.transcript_id not in iso_to_cds:
-                iso_to_cds[rec.transcript_id] = [rec.start, rec.end]
+                iso_to_cds[rec.transcript_id] = PosRange(rec.start, rec.end)
             else:
                 cds = iso_to_cds[rec.transcript_id]
-                cds[0] = min(cds[0], rec.start)
-                cds[1] = max(cds[1], rec.end)
+                iso_to_cds[rec.transcript_id] = PosRange(min(cds.start, rec.start),
+                                                         max(cds.end, rec.end))
         elif rec.feature == 'exon':
             if rec.transcript_id not in iso_to_exons:
                 iso_to_exons[rec.transcript_id] = []
                 iso_to_info[rec.transcript_id] = TranscriptInfo(rec.chrom, rec.strand, rec.gene_id)
             else:
                 _check_one_transcript(gtf, rec.transcript_id, iso_to_info[rec.transcript_id], rec)
-            iso_to_exons[rec.transcript_id].append((rec.start, rec.end))
-    return iso_to_info, iso_to_exons, iso_to_cds
+            iso_to_exons[rec.transcript_id].append(PosRange(rec.start, rec.end))
+    return IsoInfo(iso_to_info, iso_to_exons, iso_to_cds)
 
 def iso_info_from_gtf_data(gtf_data):
     "get_iso_info's maps, from an already parsed GTF (GtfData)"
@@ -119,11 +126,12 @@ def iso_info_from_gtf_data(gtf_data):
         if len(transcript.exons) > 0:
             iso_to_info[transcript.transcript_id] = TranscriptInfo(transcript.chrom, transcript.strand,
                                                                    transcript.gene_id)
-            iso_to_exons[transcript.transcript_id] = [(exon.start, exon.end) for exon in transcript.exons]
+            iso_to_exons[transcript.transcript_id] = [PosRange(exon.start, exon.end)
+                                                      for exon in transcript.exons]
             if len(transcript.cds_recs) > 0:
-                iso_to_cds[transcript.transcript_id] = [min(cds.start for cds in transcript.cds_recs),
-                                                        max(cds.end for cds in transcript.cds_recs)]
-    return iso_to_info, iso_to_exons, iso_to_cds
+                iso_to_cds[transcript.transcript_id] = PosRange(min(cds.start for cds in transcript.cds_recs),
+                                                                max(cds.end for cds in transcript.cds_recs))
+    return IsoInfo(iso_to_info, iso_to_exons, iso_to_cds)
 
 
 def check_exons(exons, transcript_id, chrom):
@@ -145,8 +153,8 @@ def _write_bed_rows(outfile, iso_info, include_gene, name_sep):
     for transcript in iso_to_exons:
         chrom, strand, gene = iso_to_info[transcript]
         exons = check_exons(sorted(iso_to_exons[transcript]), transcript, chrom)
-        blockstarts = [x[0] for x in exons]
-        blocksizes = [x[1] - x[0] for x in exons]
+        blockstarts = [exon.start for exon in exons]
+        blocksizes = [len(exon) for exon in exons]
         write_bed_row(include_gene, name_sep, iso_to_cds, transcript, blockstarts, blocksizes,
                       gene, chrom, strand, outfile)
 
@@ -155,7 +163,7 @@ def write_bed(outputfile, iso_info, include_gene, name_sep):
     "the transcripts, returning how many rows were written"
     with open_sorted_bed(outputfile) as outfile:
         _write_bed_rows(outfile, iso_info, include_gene, name_sep)
-    return len(iso_info[1])
+    return len(iso_info.iso_to_exons)
 
 
 def gtf_to_bed(outputfile, gtf, include_gene=False, name_sep=None):

@@ -20,6 +20,7 @@ transcript alignment would find.
 from bisect import bisect_left
 import pysam
 from flair.count_sam_transcripts import SPLICE_SITE_FLANK
+from flair.isoform_data import Junc
 from flair.read_processing import fetch_reads
 
 # mismatches allowed in the window on each side of a splice site
@@ -37,13 +38,13 @@ class AnnotJunctionIndex:
         self._tx_juncs = {}
         self._junc_index = {}
         for key, exons in annots.transcript_to_exons.items():
-            juncs = tuple((exons[i].end, exons[i + 1].start) for i in range(len(exons) - 1))
+            juncs = tuple(Junc(exons[i].end, exons[i + 1].start) for i in range(len(exons) - 1))
             self._tx_juncs[key] = juncs
             for i, junc in enumerate(juncs):
                 self._junc_index.setdefault(junc, []).append((key, i))
         # intron starts and ends, which a read's right and left ends may be near
-        self._intron_starts = sorted({j[0] for j in self._junc_index})
-        self._intron_ends = sorted({j[1] for j in self._junc_index})
+        self._intron_starts = sorted({j.start for j in self._junc_index})
+        self._intron_ends = sorted({j.end for j in self._junc_index})
 
     def is_annotated_chain(self, juncs):
         "are juncs a contiguous run of one annotated transcript's junctions"

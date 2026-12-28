@@ -803,8 +803,8 @@ def get_best_transcript(tinfo, info, genomicclipping,
         # clipping is checked less strictly; what that changes in the counts needs a
         # measurement
         if genomicclipping:
-            query_clipping = EndPair(query_clipping.left - genomicclipping[0],
-                                     query_clipping.right - genomicclipping[1])
+            query_clipping = EndPair(query_clipping.left - genomicclipping.left,
+                                     query_clipping.right - genomicclipping.right)
 
         filter_transcript_by_align_issue(passing_transcripts, outcomes, tname, indel_detected, exoninfo, thist,
                                          coverage, blockstarts, blocksizes, tendpos, info, stringent, check_splice,
@@ -850,7 +850,7 @@ def read_clipping(trimmedreads):
             rname, left_clipping, right_clipping = line.rstrip().split('\t')
             if rname in readstoclipping:
                 raise repeated_read_id_error(rname)
-            readstoclipping[rname] = [int(left_clipping), int(right_clipping)]
+            readstoclipping[rname] = EndPair(int(left_clipping), int(right_clipping))
     return readstoclipping
 
 def _read_alignment(read, samfile):

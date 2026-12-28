@@ -4,7 +4,7 @@ adjusting the p-values of the four types as one family.
 """
 import pytest
 from flair import FlairInputDataError
-from flair.drimseq_result_tsv import (DrimseqResult, adjust_over_results,
+from flair.drimseq_result_tsv import (AdjustedResult, DrimseqResult, adjust_over_results,
                                       read_raw_results, write_results)
 
 SAMPLES = ['A1', 'A2', 'B1', 'B2']
@@ -58,7 +58,7 @@ def test_an_event_type_that_tested_nothing_is_still_a_key():
 
 def test_only_the_significant_are_written(tmp_path):
     path = str(tmp_path / 'drimseq_es_A_v_B.tsv')
-    adjusted = [(result('e1', 0.001), 0.002), (result('e2', 0.5), 0.5)]
+    adjusted = [AdjustedResult(result('e1', 0.001), 0.002), AdjustedResult(result('e2', 0.5), 0.5)]
     reported = write_results(path, SAMPLES, adjusted)
     with open(path) as fh:
         lines = fh.read().splitlines()

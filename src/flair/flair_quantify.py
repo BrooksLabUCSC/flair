@@ -10,7 +10,7 @@ from bisect import bisect_right
 from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import NamedTuple
-from flair import FlairInputDataError
+from flair import FlairInputDataError, PosRange
 from flair.counts_matrix_tsv import CountsRow, write_counts_matrix
 from flair import read_usage
 from flair.read_map_tsv import ReadMapReader, ReadMapWriter, check_read_ids_unique
@@ -299,12 +299,12 @@ def make_batches(gene_data, num_batches):
             if chrom_batches and chrom_batches[-1]['weight'] < per_batch:
                 batch = chrom_batches[-1]
                 batch['end'] = locus.end
-                batch['loci'].append((locus.start, locus.end))
+                batch['loci'].append(PosRange(locus.start, locus.end))
                 batch['gene_ids'].extend(locus.gene_ids)
                 batch['weight'] += locus.weight
             else:
                 chrom_batches.append({'chrom': chrom, 'start': locus.start, 'end': locus.end,
-                                      'loci': [(locus.start, locus.end)],
+                                      'loci': [PosRange(locus.start, locus.end)],
                                       'prev_end': chrom_batches[-1]['end'] if chrom_batches else None,
                                       'gene_ids': list(locus.gene_ids), 'weight': locus.weight})
         batches.extend(chrom_batches)
@@ -335,9 +335,9 @@ def _overlapping_loci(genes):
 
 
 def _overlaps_loci(loci, start, end):
-    "does start-end overlap any of loci, sorted (start, end) not overlapping each other"
+    "does start-end overlap any of loci, sorted PosRanges not overlapping each other"
     i = bisect_right(loci, (end, -1)) - 1
-    return i >= 0 and loci[i][1] > start
+    return i >= 0 and loci[i].end > start
 
 def direct_assignment_chains(isoform_beds):
     """The isoforms reads can be assigned to without the realignment, by chromosome and
@@ -466,12 +466,12 @@ def _batch_intake_reason(read, loci, prev_end, fusion_reads):
 def _merged_spans(spans):
     "the spans, sorted, with the overlapping ones joined"
     spans = sorted(spans)
-    merged = [list(spans[0])]
+    merged = [PosRange(*spans[0])]
     for start, end in spans[1:]:
-        if start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], end)
+        if start <= merged[-1].end:
+            merged[-1] = PosRange(merged[-1].start, max(merged[-1].end, end))
         else:
-            merged.append([start, end])
+            merged.append(PosRange(start, end))
     return merged
 
 def _batch_alignments(bam_file, batch):

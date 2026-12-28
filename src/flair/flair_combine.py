@@ -2,7 +2,7 @@
 
 import logging
 from typing import NamedTuple
-from flair import FlairError, FlairInputDataError
+from flair import FlairError, FlairInputDataError, PosRange
 from flair.bed_to_gtf import bed_to_gtf
 from flair.cli_options import option_values
 from flair.combined_map_tsv import CombinedMapWriter
@@ -114,12 +114,12 @@ def _longest_first(bed_list):
 
 def _bed_edges(bed_list):
     "the start and end of each piece of one isoform, a fusion's pieces in fusion order"
-    return [(bed.start, bed.end) for bed in bed_list]
+    return [PosRange(bed.start, bed.end) for bed in bed_list]
 
 
 def _within_window(group_edges, my_edges, endwindow):
     "whether every end of every piece is within endwindow of the first isoform's"
-    return all(abs(first[0] - mine[0]) <= endwindow and abs(first[1] - mine[1]) <= endwindow
+    return all(abs(first.start - mine.start) <= endwindow and abs(first.end - mine.end) <= endwindow
                for first, mine in zip(group_edges, my_edges))
 
 
@@ -191,6 +191,12 @@ def _check_one_sample(bedfile, bed):
                                   f"{','.join(bed.samples)}; flair combine takes a BED of one sample, as flair "
                                   f"transcriptome, flair fusion and flair isoalleles write one.  Combine every "
                                   f"sample's BED in a single run rather than combining combined BEDs")
+
+
+class SourceName(NamedTuple):
+    "a combined isoform or gene named as it was in the samples it came from"
+    samples: tuple
+    name: str
 
 
 class PieceJuncs(NamedTuple):
@@ -469,12 +475,12 @@ def assign_gene_keys(combined):
     for i, bed_list_group in enumerate(combined):
         if not _is_fusion(bed_list_group[0]):
             for x in bed_list_group:
-                og_to_key.setdefault((x[0].samples, x[0].gene_id), gene_keys[i])
+                og_to_key.setdefault(SourceName(x[0].samples, x[0].gene_id), gene_keys[i])
 
     key_to_og = {}
     result = []
     for i, bed_list_group in enumerate(combined):
-        og_genes = sorted((x[0].samples, x[0].gene_id) for x in bed_list_group)
+        og_genes = sorted(SourceName(x[0].samples, x[0].gene_id) for x in bed_list_group)
         partner_keys = _partner_gene_keys(i, bed_list_group, og_to_key, key_to_og)
         if _is_fusion(bed_list_group[0]):
             # a fusion is the gene of its partners together, each keyed on its own
@@ -511,7 +517,7 @@ def _partner_gene_keys(i, bed_list_group, og_to_key, key_to_og):
     ref_genes = _ref_genes(bed_list_group)
     partner_keys = []
     for p in range(_fused_gene_count(bed_list_group)):
-        og_partner = sorted((x[0].samples, x[0].fused_genes[p]) for x in bed_list_group)
+        og_partner = sorted(SourceName(x[0].samples, x[0].fused_genes[p]) for x in bed_list_group)
         if p < len(ref_genes) and ref_genes[p] is not None:
             partner_key = ('ref', (ref_genes[p],))
         else:
@@ -616,7 +622,7 @@ def correct_bed_fields_write_out(bed_list_group, new_iso_id, new_gene_id, new_fu
     all_samples = [x[0].samples for x in bed_list_group]
     all_samples = tuple(sorted(list(set([x for xs in all_samples for x in xs]))))
 
-    new_iso_to_og[new_iso_id] = set([(x[0].samples, x[0].name) for x in bed_list_group])
+    new_iso_to_og[new_iso_id] = set([SourceName(x[0].samples, x[0].name) for x in bed_list_group])
     iso_to_samples_to_counts[new_iso_id] = {}
     get_iso_counts_per_sample(bed_list_group, new_iso_id, iso_to_samples_to_counts)
 
@@ -704,7 +710,8 @@ def write_map_file(combined_map_tsv, new_to_og):
     with CombinedMapWriter(combined_map_tsv) as writer:
         for new_id, sources in new_to_og.items():
             # sorted, since sources is a set and an unordered file cannot be diffed
-            writer.writeSources(new_id, sorted(','.join(x[0]) + ':' + x[1] for x in sources))
+            writer.writeSources(new_id, sorted(','.join(source.samples) + ':' + source.name
+                                               for source in sources))
 
 def write_map_files(output, new_iso_to_og, new_gene_to_og):
     write_map_file(compressed_path(output + '.combined.isoforms.map.tsv'), new_iso_to_og)

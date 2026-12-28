@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import logging
+from flair import PosRange
 from flair.cli_help import FlairHelpFormatter
 from flair.marked_isoforms_bed import bed_column_count, marked_isoforms_writer
 from flair.interval_index import IntervalIndex
@@ -50,7 +51,7 @@ def _chrom_isoform_index(chrom_isoforms):
     can retain each other's introns."""
     index = IntervalIndex()
     for iso in chrom_isoforms:
-        index.add(iso['range'][0], iso['range'][1], iso)
+        index.add(iso['range'].start, iso['range'].end, iso)
     index.build()
     return index
 
@@ -59,7 +60,7 @@ def _mark_chrom_intron_retention(chrom, chrom_isoforms, introncoords):
     "the isoforms of one chromosome against those overlapping them on the same strand"
     index = _chrom_isoform_index(chrom_isoforms)
     for iso0 in chrom_isoforms:
-        for iso1 in index.overlap(iso0['range'][0], iso0['range'][1]):
+        for iso1 in index.overlap(iso0['range'].start, iso0['range'].end):
             if (iso0 is not iso1) and (iso0['strand'] == iso1['strand']):
                 _mark_retained_introns(chrom, iso0, iso1, introncoords)
 
@@ -70,7 +71,7 @@ def _read_isoform(bed):
             'sizes': [len(blk) for blk in bed.blocks],
             'strand': bed.strand,
             'starts': [blk.start for blk in bed.blocks],
-            'range': (bed.chromStart, bed.chromEnd),
+            'range': PosRange(bed.chromStart, bed.chromEnd),
             'ir': False}   # detection of intron retention event
 
 

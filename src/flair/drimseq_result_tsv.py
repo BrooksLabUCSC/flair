@@ -21,12 +21,14 @@ family and is not reported.
 """
 from collections import namedtuple
 from contextlib import contextmanager
+from typing import NamedTuple
 from flair import FlairInputDataError
 from flair.pycbio.sys import fileOps
 from flair.pycbio.tsv import TsvReader, TsvWriter
 
 # the fixed columns of a raw result table, before and after the sample proportions
 RAW_ID_COLUMNS = ('feature_id', 'gene_id')
+RAW_FEATURE_ID_COLUMN, RAW_GENE_ID_COLUMN = range(len(RAW_ID_COLUMNS))
 RAW_STAT_COLUMNS = ('lr', 'df', 'pvalue', 'adj_pvalue')
 
 # the fixed columns of the table written here
@@ -79,7 +81,7 @@ def _check_raw_columns(raw_result_tsv, found, samples):
 def _raw_result(row, nsamples):
     "one row of the raw table, its sample proportions taken by position"
     proportions = [float(row[i]) for i in range(len(RAW_ID_COLUMNS), len(RAW_ID_COLUMNS) + nsamples)]
-    return DrimseqResult(row[0], row[1], proportions,
+    return DrimseqResult(row[RAW_FEATURE_ID_COLUMN], row[RAW_GENE_ID_COLUMN], proportions,
                          _float_or_none(row[len(row) - 4]), _float_or_none(row[len(row) - 2]))
 
 
@@ -113,11 +115,18 @@ def adjust_over_results(results_by_event):
     return _split_by_event(tested, adjusted)
 
 
+class AdjustedResult(NamedTuple):
+    "one tested feature's result with the adjusted p-value of the pooled family"
+    result: object
+    adjusted: float
+
+
 def _split_by_event(tested, adjusted):
     "the adjusted p-values of the pooled family, paired again with the results they came from"
     by_event, start = {}, 0
     for event, results in tested.items():
-        by_event[event] = list(zip(results, adjusted[start:start + len(results)]))
+        by_event[event] = [AdjustedResult(result, value)
+                           for result, value in zip(results, adjusted[start:start + len(results)])]
         start += len(results)
     return by_event
 
@@ -147,8 +156,8 @@ def write_results(result_tsv, samples, adjusted):
     significant first.  adjusted is the (result, adjusted p-value) pairs of the type,
     as adjust_over_results gives them.  Returns the events reported, each of which has
     a row for each of its two sides."""
-    reported = sorted((pair for pair in adjusted if pair[1] <= SIGNIFICANCE_CUT),
-                      key=lambda pair: pair[1])
+    reported = sorted((pair for pair in adjusted if pair.adjusted <= SIGNIFICANCE_CUT),
+                      key=lambda pair: pair.adjusted)
     with drimseq_result_writer(result_tsv, samples) as writer:
         for result, adj_pvalue in reported:
             writer.writeRow(_result_row(result, adj_pvalue))

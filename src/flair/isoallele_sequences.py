@@ -3,6 +3,8 @@ how the protein differs from the isoform's own, for flair isoalleles.
 """
 import difflib
 import hashlib
+from typing import NamedTuple
+from flair import PosRange
 from flair.isoform_data import COMPBASE, translate_codon
 from flair.predictProductivity import STOP_CODON_SEQS, calc_ptc
 
@@ -30,7 +32,7 @@ def build_transcript(genome, iso, variants):
     exons = sorted((b.start, b.end) for b in iso.blocks)
     pieces = [[(base, s + k) for k, base in enumerate(genome.fetch(iso.chrom, s, e).upper())] for s, e in exons]
     skipped, taken = [], []
-    for key in sorted(variants, key=lambda k: -k[1]):  # from the right, so earlier positions don't shift
+    for key in sorted(variants, key=lambda k: -k.pos):  # from the right, so earlier positions don't shift
         _, pos, ref, alt = key
         i = exon_index(exons, pos, ref)
         offset = None if i is None else pos - 1 - exons[i][0]
@@ -51,6 +53,14 @@ def build_transcript(genome, iso, variants):
     return ''.join(b for b, _ in bases), [p for _, p in bases], sizes, skipped
 
 
+class CdsCall(NamedTuple):
+    "what call_cds determines about a variant transcript's coding sequence"
+    productivity: str
+    protein: str
+    thick: PosRange
+    note: str
+
+
 def call_cds(iso, seq, origins, sizes, nmd_exempt):
     """The coding sequence of a variant transcript, from the isoform's annotated start
     codon, the BED's thickStart and thickEnd, found in the variant sequence by its
@@ -65,15 +75,15 @@ def call_cds(iso, seq, origins, sizes, nmd_exempt):
     Returns (productivity, protein or None, (thickStart, thickEnd), note).  The protein,
     without its stop, is given for PRO, PTC and NST: a truncated protein is also what
     the transcript encodes."""
-    none = (iso.chromStart, iso.chromStart)
+    none = PosRange(iso.chromStart, iso.chromStart)
     if iso.thickStart is None or iso.thickEnd is None or iso.thickStart >= iso.thickEnd or iso.productivity == 'NGO':
-        return 'NGO', None, none, 'non-coding isoform'
+        return CdsCall('NGO', None, none, 'non-coding isoform')
     start_g = iso.thickStart if iso.strand == '+' else iso.thickEnd - 1  # the start codon's first base
     if start_g not in origins:
-        return 'NGO', None, none, 'start codon deleted'
+        return CdsCall('NGO', None, none, 'start codon deleted')
     i = origins.index(start_g)
     if seq[i:i + 3] != 'ATG':
-        return 'NGO', None, none, f'start codon {seq[i:i + 3]}, not ATG'
+        return CdsCall('NGO', None, none, f'start codon {seq[i:i + 3]}, not ATG')
     aas, stop = [], None
     for j in range(i, len(seq) - 2, 3):
         codon = seq[j:j + 3]
@@ -83,11 +93,11 @@ def call_cds(iso, seq, origins, sizes, nmd_exempt):
         aas.append(translate_codon(codon))
     last = (stop + 2) if stop is not None else (i + 3 * len(aas) - 1)
     end_g = next(origins[k] for k in range(last, -1, -1) if origins[k] is not None)  # an inserted base has none
-    thick = (start_g, end_g + 1) if iso.strand == '+' else (end_g, start_g + 1)
+    thick = PosRange(start_g, end_g + 1) if iso.strand == '+' else PosRange(end_g, start_g + 1)
     if stop is None:
-        return 'NST', ''.join(aas), thick, 'no stop codon'
+        return CdsCall('NST', ''.join(aas), thick, 'no stop codon')
     productivity = calc_ptc(sizes, stop + 3, 'isoform', {'isoform': nmd_exempt})
-    return productivity, ''.join(aas), thick, ''
+    return CdsCall(productivity, ''.join(aas), thick, '')
 
 
 def _cds_bases_before(iso, key):

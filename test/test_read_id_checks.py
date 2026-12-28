@@ -5,6 +5,7 @@ import pysam
 import pytest
 from flair import FlairInputDataError
 from flair.count_sam_transcripts import parse_sam, read_clipping, read_isoforms_bed
+from flair.isoform_data import EndPair
 from flair.read_usage import ReadUsage
 from flair.flair_isoalleles import LABEL_TAG, _write_labelled_read
 from flair.read_map_tsv import ReadMapWriter, check_read_ids_unique
@@ -71,7 +72,7 @@ def test_read_map_empty(tmp_path):
 def test_clipping_of_each_read(tmp_path):
     clipping = read_clipping(write_clipping(tmp_path / 'c.tsv',
                                             [('readA', 10, 20), ('readB', 0, 5)]))
-    assert clipping == {'readA': [10, 20], 'readB': [0, 5]}
+    assert clipping == {'readA': EndPair(10, 20), 'readB': EndPair(0, 5)}
 
 
 def test_clipping_of_a_repeated_read_id(tmp_path):

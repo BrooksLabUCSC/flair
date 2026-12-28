@@ -5,7 +5,7 @@ extended to its transcripts' furthest ends, and the alignment of reads to it, wh
 passing matches correct the reads' junctions and ends.
 """
 import logging
-from flair import thread_share
+from flair import PosRange, thread_share
 from flair.annotation_precheck import reads_skipping_annotation_alignment
 from flair.count_sam_transcripts import run_count_sam_transcripts, MINIMAP2_SECONDARY_ALIGNMENTS
 from flair.isoform_data import Exon, get_bed_exons_from_exons, get_sequence_for_exons
@@ -17,7 +17,8 @@ from flair.terminal_exon_ends import TerminalExonEnds
 # terminal exon normalization
 ####
 def _exon_bounds(exons):
-    return [(e.start, e.end) for e in exons]
+    "the exons as PosRanges, which is what terminal_exon_ends takes"
+    return [PosRange(e.start, e.end) for e in exons]
 
 def max_terminal_exons_ends_from_annots(annots):
     max_terminal_exons_ends = TerminalExonEnds()

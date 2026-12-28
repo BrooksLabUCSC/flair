@@ -137,17 +137,17 @@ def get_exon_intron_blocks(read):
     for operation, length in read.cigartuples:
         if operation == pysam.CIGAR_OPS.CREF_SKIP:  # intron
             if has_match:
-                intron_blocks.append([ref_pos, ref_pos + length])
+                intron_blocks.append(Junc(ref_pos, ref_pos + length))
             # this fixes weird bug if there's an intron, then an insertion, then another intron???
             elif len(intron_blocks) > 0:
-                intron_blocks[-1][1] += length
+                intron_blocks[-1] = Junc(intron_blocks[-1].start, intron_blocks[-1].end + length)
             has_match = False
             ref_pos += length
         elif operation in REF_CONSUMING_CIGAR_OPS:
             ref_pos += length
             if operation in ALIGNED_CIGAR_OPS:
                 has_match = True
-    intron_blocks = tuple(Junc(start, end) for start, end in intron_blocks)
+    intron_blocks = tuple(intron_blocks)
     if len(intron_blocks) == 0:
         exon_blocks = [PosRange(align_start, align_end)]
     else:
@@ -174,8 +174,22 @@ def _junction_gene(juncs_to_gene, chrom, intron_blocks):
     return min(counts, key=lambda gene: (-counts[gene], gene))
 
 
+class GenePos(NamedTuple):
+    "where one gene is, as chrom_to_gene_pos sorts them"
+    start: int
+    end: int
+    strand: str
+    gene: str
+
+
+class GeneOverlap(NamedTuple):
+    "how many of a read piece's bases a gene's exons cover, and which gene"
+    covered: int
+    gene: str
+
+
 def _gene_exonic_overlaps(gene_positions, gene_to_all_exons, exon_blocks, thisdir):
-    "(overlapping bases, gene) for each gene on thisdir whose exons the blocks overlap"
+    "a GeneOverlap for each gene on thisdir whose exons the blocks overlap"
     s, e = exon_blocks[0].start, exon_blocks[-1].end
     overlaps = []
     for start, end, strand, gene in gene_positions:
@@ -184,7 +198,7 @@ def _gene_exonic_overlaps(gene_positions, gene_to_all_exons, exon_blocks, thisdi
         if strand == thisdir and min(e, end) > max(start, s):  # require strand match
             totoverlap = exonic_overlap(exon_blocks, gene_to_all_exons.get(gene, ()))
             if totoverlap > 0:
-                overlaps.append((totoverlap, gene))
+                overlaps.append(GeneOverlap(totoverlap, gene))
     return overlaps
 
 
@@ -197,7 +211,7 @@ def _exon_overlapping_gene(chrom_to_gene_pos, gene_to_all_exons, chrom, exon_blo
     if len(gene_overlaps) == 0:
         return None
     gene_overlaps.sort(reverse=True)
-    return gene_overlaps[0][1]
+    return gene_overlaps[0].gene
 
 
 def getCorrectGene(chrom_to_gene_pos, gene_to_all_exons, juncs_to_gene, chrom, readblocks, thisdir):
@@ -263,9 +277,9 @@ def _chrom_sharing_genes(genes, gene_to_all_exons, sharing):
     "one chromosome's genes, each against those still open where it starts"
     active = []
     for start, end, strand, gene in genes:
-        active = [a for a in active if a[1] > start]
+        active = [a for a in active if a.end > start]
         _record_sharing(gene, strand, active, gene_to_all_exons, sharing)
-        active.append((start, end, strand, gene))
+        active.append(GenePos(start, end, strand, gene))
 
 
 def exon_sharing_genes(chrom_to_gene_pos, gene_to_all_exons):
@@ -748,12 +762,14 @@ def _num_genes(pieces):
 
 
 def _query_span(piece):
-    return min(piece.start.qpos, piece.end.qpos), max(piece.start.qpos, piece.end.qpos)
+    "the read bases a piece aligns, in query order"
+    return PosRange(min(piece.start.qpos, piece.end.qpos), max(piece.start.qpos, piece.end.qpos))
 
 
 def _singly_aligned(pieces):
     "the number of read bases in exactly one of a read's pieces"
-    edges = sorted(edge for piece in pieces for edge in ((_query_span(piece)[0], 1), (_query_span(piece)[1], -1)))
+    spans = [_query_span(piece) for piece in pieces]
+    edges = sorted(edge for span in spans for edge in ((span.start, 1), (span.end, -1)))
     total, depth, prev = 0, 0, 0
     for pos, step in edges:
         if depth == 1:
