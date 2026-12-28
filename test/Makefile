@@ -2115,7 +2115,7 @@ spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceev
 		test-spliceevents-temp-dir test-spliceevents-keep-intermediate-with-temp-dir test-spliceevents-reuse-other-options \
 		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help \
 		test-spliceevents-semicanonical test-spliceevents-trust-junctions \
-		test-spliceevents-junction-support
+		test-spliceevents-junction-support test-spliceevents-noalign
 
 # a rerun with --keep_intermediate and other correction options corrects the samples
 # again rather than reading the first run's corrected reads, which are not what this
@@ -2224,6 +2224,15 @@ test-spliceevents: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	$(call spliceevents_diff,$@)
 	$(call cmp_expect,$@.read_usage.tsv)
 	$(call cmp_expect,$@.read_discards.tsv)
+
+# the reads corrected without being aligned to the annotation first, where
+# test-spliceevents aligns them: three events are each supported by one read fewer,
+# two intron retentions of DDX5 and a tss of ERGIC3.  The diff against
+# test-spliceevents fails where the option stops changing the counts
+test-spliceevents-noalign: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
+	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --no_align_to_annot -o $O/$@
+	! diff -q $E/test-spliceevents.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
+	$(call spliceevents_diff,$@)
 
 test-spliceevents-extraannot: mkdirs ${BASIC_ALIGN_BAM} ${SPLICEEVENTS_MANIFEST}
 	flair spliceevents --manifest $(SPLICEEVENTS_MANIFEST) -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) --annot_basic $(BASIC_ANNOTATION) -o $O/$@
