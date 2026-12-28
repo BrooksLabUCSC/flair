@@ -227,8 +227,10 @@ flair quantify
    * - ``-r``, ``--reads_manifest``
      - ``--manifest``
      - The manifest names each sample's reads as a sorted, indexed BAM aligned to
-       the genome, where it named a reads file before.  Its first three columns,
-       sample id, condition and batch, are unchanged.
+       the genome, where it named a reads file before.  It is now a TSV with a
+       header, ``sample_id``, ``condition``, ``batch``, ``bam``; those first three
+       columns are otherwise unchanged.  Add the header line to a 3.0 manifest
+       whose reads files are replaced by BAMs.
    * - ``--isoformbed``
      - ``--isoform_bed``
      - Given with ``-g``, ``--genome``.

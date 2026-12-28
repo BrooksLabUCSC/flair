@@ -63,7 +63,7 @@ Input files
    * - ``--isoform_bed``
      - a FLAIR isoform BED, the 25 columns below
    * - ``--manifest``
-     - a sample a line, tab separated, for ``flair quantify`` and ``flair
+     - a TSV of the samples, with a header, for ``flair quantify`` and ``flair
        spliceevents``; an isoform BED path a line for ``flair combine``; see below
    * - phased VCF
      - a VCF with genotypes, of any caller, as ``flair isoalleles`` takes; its
@@ -72,15 +72,23 @@ Input files
 The manifest
 ~~~~~~~~~~~~
 
-``flair quantify`` and ``flair spliceevents`` take a manifest of four fields, the
-sample id, its condition, its batch and its BAM::
+``flair quantify`` and ``flair spliceevents`` take a TSV with a header, the sample
+id, its condition, its batch and its BAM::
 
+   sample_id	condition	batch	bam
    sample1	ctl	batch1	mydata/sample1.bam
    sample2	test	batch1	mydata/sample2.bam
 
-``flair spliceevents`` also takes the two field form, a sample id and its BAM, and
-then writes no conditions beside its counts.  Every line has the same number of
-fields; a manifest of both forms is an error.
+``flair spliceevents`` also takes the two column form, and then writes no conditions
+beside its counts::
+
+   sample_id	bam
+   sample1	mydata/sample1.bam
+   sample2	mydata/sample2.bam
+
+The header names the columns, so which of the two forms a manifest is in is read
+from it, and every row has the columns it names.  As in the other tables, the header
+may begin with ``#``.
 
 A sample id may not contain a comma, which separates the samples of an isoform BED
 and of a GTF attribute, a tab, which separates the fields of every table, or a
@@ -94,8 +102,9 @@ a line, and no other fields::
    sample1/sample1.isoforms.bed
    sample2/sample2.isoforms.bed
 
-In both kinds, lines starting with ``#`` and blank lines are skipped, and a
-relative path is resolved against the directory FLAIR runs in.
+In both kinds, lines starting with ``#`` and blank lines are skipped, after the
+header where there is one, and a relative path is resolved against the directory
+FLAIR runs in.
 
 A counts matrix written by a FLAIR before 3.1 has no sample info file beside it,
 and its conditions and batches are read from its ``sample_condition_batch`` column

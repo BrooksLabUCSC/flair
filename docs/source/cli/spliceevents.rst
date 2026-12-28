@@ -120,7 +120,7 @@
 
 .. option:: --manifest MANIFEST
 
-   tab-separated manifest, a line per sample: its name and the path to its sorted and indexed bam file aligned to the genome, or the four fields of a flair quantify manifest, the name, its condition, its batch and that file. With the conditions, the sample info file flair diffexp reads is written beside the counts
+   TSV of the samples, with the header sample_id, bam: the sample's id and the path to its sorted and indexed bam file aligned to the genome. A flair quantify manifest is also taken, its header sample_id, condition, batch, bam; with those conditions, the sample info file flair diffexp reads is written beside the counts
 
 .. option:: -g, --genome GENOME
 

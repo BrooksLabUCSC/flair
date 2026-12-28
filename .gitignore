@@ -24,3 +24,6 @@ test/output*/
 
 # logs from dev/bin/flair-test-python-versions
 /pyver-test-logs/
+
+# mutmut copies the tree here to mutate it
+/mutants/

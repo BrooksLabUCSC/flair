@@ -1,14 +1,14 @@
 import os
 from contextlib import ExitStack
-from flair import FlairInputDataError, resolve_deprecated_option
+from flair import resolve_deprecated_option
 import shutil
 import logging
 from flair.partition_runner import PartitionRunner, run_flair_partition
 from flair import SeqRange
 from flair.junction_correct import junction_corrector_factory
 from collections import namedtuple
-from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir, read_manifest_rows
-from flair.manifest_tsv import ManifestSample, SAMPLE_AND_BAM_COLUMNS, WITH_CONDITIONS_COLUMNS
+from flair.io_utils import GenomeFasta, make_run_temp_dir, make_temp_dir
+from flair.manifest_tsv import read_manifest
 from flair.output_compress import compressed_path, output_paths
 from flair.read_discards_tsv import ReadDiscardsWriter
 from flair.read_usage import (ALIGNMENT, READ, READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage,
@@ -17,8 +17,7 @@ from flair.reuse import provenance, record_provenance, reuse_file
 from flair.sample_info_tsv import sample_info_path, write_sample_info
 from flair.run_logging import plural
 from flair.run_checks import (check_annotation, check_bam_indexes, check_option_ranges,
-                              check_sample_name, check_seq_names, precheck,
-                              report_result_count, count_records)
+                              check_seq_names, precheck, report_result_count, count_records)
 from flair.gtf_io import gtf_data_parser, GtfAttrsSet, TRANSCRIPT_EXON_FEATURES
 from flair.annotation_data import annot_data_from_gtf
 from flair.spliceevents_events import Thresholds
@@ -62,10 +61,10 @@ def add_subparser(subparsers):
                                    description=desc)
     required = parser.add_argument_group('required named arguments')
     required.add_argument('--manifest', required=True,
-                          help='tab-separated manifest, a line per sample: its name and the path to its '
-                               'sorted and indexed bam file aligned to the genome, or the four fields of a '
-                               "flair quantify manifest, the name, its condition, its batch and that file.  "
-                               'With the conditions, the sample info file flair diffexp reads is written '
+                          help='TSV of the samples, with the header sample_id, bam: the sample\'s id and '
+                               'the path to its sorted and indexed bam file aligned to the genome.  A flair '
+                               'quantify manifest is also taken, its header sample_id, condition, batch, bam; '
+                               'with those conditions, the sample info file flair diffexp reads is written '
                                'beside the counts')
     required.add_argument('-g', '--genome', required=True, type=str,
                           help='FASTA of reference genome, can be minimap2 indexed')
@@ -303,24 +302,13 @@ def write_counts_sample_info(output, sample_infos):
     write_sample_info(sample_info_path(counts_tsv), sample_infos)
 
 
-def read_manifest(path):
+def load_manifest(path):
     """A manifest's samples, (name, bam file) each, and their SampleInfo when the
-    manifest is the four column form of flair quantify, None when it is the two
-    column form, which names no conditions (manifest_tsv, io_utils.read_manifest_rows)."""
-    rows = read_manifest_rows(
-        path, (SAMPLE_AND_BAM_COLUMNS, WITH_CONDITIONS_COLUMNS),
-        'a sample name and its sorted, indexed bam file, or that file preceded by the sample '
-        "id, its condition and its batch, as a flair quantify manifest is", {-1: 'bam file'})
-    counts = {len(row) for row in rows}
-    if len(counts) > 1:
-        raise FlairInputDataError(f'{path}: every line of a manifest has the same number of fields, and '
-                                  'these have 2 and 4; give the condition and the batch of every sample '
-                                  'or of none')
-    manifest = [ManifestSample.from_row(row) for row in rows]
-    for sample in manifest:
-        check_sample_name(sample.sample_id, where=f'{path}: sample')
+    manifest names conditions, None when it is the two column form, which names none
+    (manifest_tsv)."""
+    manifest = read_manifest(path)
     samples = [(sample.sample_id, sample.bam) for sample in manifest]
-    # every row has the same columns, checked above, so the first says which form it is
+    # every row has the columns the header names, so the first states which form it is
     sample_infos = ([sample.sample_info() for sample in manifest]
                     if manifest[0].has_conditions else None)
     return samples, sample_infos
@@ -432,7 +420,7 @@ def spliceevents(args):
 
 def run_spliceevents(args, temp_dir):
     "correct each partition's reads, find its events, and combine the partitions' tables"
-    allsamples, sample_infos = read_manifest(args.manifest)
+    allsamples, sample_infos = load_manifest(args.manifest)
     bamfiles = [bamfile for _, bamfile in allsamples]
     # the manifest names the BAMs, so they are checked once it is read
     check_bam_indexes(bamfiles)

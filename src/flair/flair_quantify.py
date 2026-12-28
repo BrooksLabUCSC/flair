@@ -20,8 +20,9 @@ from flair.read_usage import (READ_DISCARDS_SUFFIX, READ_USAGE_SUFFIX, ReadUsage
 from flair.read_usage_tsv import ReadUsageWriter
 from flair.transcript_counts_tsv import TranscriptCountsReader
 from flair.sample_info_tsv import SampleInfo, sample_info_path, write_sample_info
-from flair.io_utils import GenomeFasta, make_run_temp_dir, read_manifest_rows
-from flair.run_checks import check_option_ranges, check_sample_name, precheck, report_result_count
+from flair.io_utils import GenomeFasta, make_run_temp_dir
+from flair.manifest_tsv import read_manifest
+from flair.run_checks import check_option_ranges, precheck, report_result_count
 from flair.run_logging import (count_reads_read, plural, report_reads_used, report_task_done,
                                start_task_progress)
 from flair.output_compress import compressed_path, open_seekable_output, output_paths
@@ -68,9 +69,10 @@ def add_subparser(subparsers):
                                    description=desc)
     required = parser.add_argument_group('required named arguments')
     required.add_argument('--manifest', type=str, required=True,
-                          help='tab-separated file of the samples, a line each of four fields: sample id, condition, '
-                               "batch, and the sample's reads aligned to the genome as a sorted, indexed BAM.  Blank "
-                               "lines and lines starting with '#' are skipped; each sample id once")
+                          help='TSV of the samples, with the header sample_id, condition, batch, bam: the '
+                               "sample's id, the condition and batch it is assigned, and its reads aligned to the "
+                               "genome as a sorted, indexed BAM.  Blank lines and lines starting with '#' after "
+                               'the header are skipped; each sample id once')
     required.add_argument('-g', '--genome', type=str, required=True,
                           help='FASTA of the genome the reads are aligned to, plain or bgzip, indexed with samtools '
                                'faidx (for a plain FASTA, a .fai is made beside it if missing and the directory is '
@@ -136,20 +138,21 @@ def quantify_cmd(args):
              normalize_ends=args.normalize_ends,
              temp_dir=args.temp_dir, keep_intermediate=args.keep_intermediate)
 
+def _bam_has_index(bamfile):
+    "a BAM read by region must be indexed"
+    with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
+        return bam_file.has_index()
+
 def load_manifest(manifest):
-    """the manifest rows, (id, condition, batch, bam) each (io_utils.read_manifest_rows),
-    each bam indexed.  The id, condition and batch fields may contain anything:
-    they are written to the sample info file as their own columns rather than being
-    joined into the counts column names."""
-    sample_data = [tuple(row) for row in read_manifest_rows(
-        manifest, (4,), "a sample id, its condition, its batch, and the sample's reads aligned to the genome as a "
-        'sorted, indexed BAM', {3: 'reads file'})]
-    for sample, group, batch, bamfile in sample_data:
-        check_sample_name(sample, where=f'{manifest}: sample')
-        with pysam.AlignmentFile(bamfile, 'rb') as bam_file:
-            if not bam_file.has_index():
-                raise FlairInputDataError(f"{manifest}: sample {sample}'s BAM {bamfile} has no index; make one with "
-                                          'samtools index')
+    """the manifest's samples, (id, condition, batch, bam) each (manifest_tsv), each
+    bam indexed.  The id, condition and batch fields may contain anything: they are
+    written to the sample info file as their own columns rather than being joined
+    into the counts column names."""
+    sample_data = read_manifest(manifest, require_conditions=True)
+    for sample in sample_data:
+        if not _bam_has_index(sample.bam):
+            raise FlairInputDataError(f"{manifest}: sample {sample.sample_id}'s BAM {sample.bam} has no index; "
+                                      'make one with samtools index')
     return sample_data
 
 def check_bam_chromosomes(sample_data, gene_data, fusions, isoform_bed):

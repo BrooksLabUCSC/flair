@@ -70,3 +70,19 @@ build-backend = "poetry.core.masonry.api"
 packages = [
     { include = "flair", from = "src"},
 ]
+
+##
+# mutation testing: mkdir -p mutants/test, then mutmut run and mutmut results.  The
+# directory is made first because mutmut copies an also_copy file without making the
+# directory it goes in.  Scoped to one module and the tests of that module; widen
+# only_mutate and pytest_add_cli_args together.
+##
+[tool.mutmut]
+source_paths = ["src/flair"]
+only_mutate = ["src/flair/manifest_tsv.py"]
+do_not_mutate = ["src/flair/pycbio/**"]
+also_copy = ["test/test_quantify_inputs.py", "test/conftest.py", "pyproject.toml"]
+pytest_add_cli_args = ["test/test_quantify_inputs.py"]
+# docstrings and the wording inside error messages, which no test asserts on and
+# which say nothing about what the code does
+disable_mutation_types = ["string.lower", "string.upper", "string.wrap", "string.method.swap"]

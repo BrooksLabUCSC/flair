@@ -3,12 +3,11 @@ import pysam
 from flair import FlairInputDataError
 from flair.flair_bed import FlairBed
 from flair.pycbio.hgdata.bed import BedBlock
-from flair.io_utils import read_manifest_rows
 from flair.counts_matrix_tsv import CountsRow
 from flair.flair_quantify import (load_manifest, load_isoform_data, check_bam_chromosomes,
                                   write_cpm_matrix)
-from flair.flair_spliceevents import read_manifest as spliceevents_manifest
-from flair.manifest_tsv import ManifestSample
+from flair.flair_spliceevents import load_manifest as spliceevents_manifest
+from flair.manifest_tsv import ManifestReader, ManifestSample, read_manifest
 from flair.sample_info_tsv import SampleInfo
 
 _HEADER = pysam.AlignmentHeader.from_dict({'SQ': [{'SN': 'chr1', 'LN': 2000}]})
@@ -28,73 +27,116 @@ def _manifest(tmp_path, *lines):
     return str(path)
 
 
-def _rows(path):
-    return read_manifest_rows(path, (2,), 'a sample name and its bam file', {1: 'bam file'})
+SAMPLE_AND_BAM_HEADER = 'sample_id\tbam'
+WITH_CONDITIONS_HEADER = 'sample_id\tcondition\tbatch\tbam'
 
 
-def test_manifest_skips_comments_and_blank_lines(tmp_path):
+def test_manifest_skips_comments_and_blank_lines_after_the_header(tmp_path):
     bam = _bam(tmp_path / 's1.bam')
-    manifest = _manifest(tmp_path, '# sample\tbam', '', f's1\t{bam}\r', '   ')
-    assert _rows(manifest) == [['s1', bam]]
+    manifest = _manifest(tmp_path, SAMPLE_AND_BAM_HEADER, '', f's1\t{bam}', '   ', f'# s2\t{bam}')
+    assert read_manifest(manifest) == [ManifestSample('s1', None, None, bam)]
 
 
-def test_manifest_line_errors(tmp_path):
+def test_the_header_may_begin_with_a_hash(tmp_path):
+    "as the header of the other tables of a run may"
     bam = _bam(tmp_path / 's1.bam')
-    with pytest.raises(FlairInputDataError, match=r'manifest.tsv:1: a manifest line is a sample name and its bam file, '
-                                                  r'tab-separated: '):
-        _rows(_manifest(tmp_path, f's1\t{bam}\textra'))
-    with pytest.raises(FlairInputDataError, match='tab-separated; fields are separated by tabs, not spaces'):
-        _rows(_manifest(tmp_path, f's1 {bam}'))
-    with pytest.raises(FlairInputDataError, match='manifest.tsv:1: a manifest line'):
-        _rows(_manifest(tmp_path, f'\t{bam}'))
-    with pytest.raises(FlairInputDataError, match=r'manifest.tsv:2: bam file .*s2.bam does not exist'):
-        _rows(_manifest(tmp_path, f's1\t{bam}', f's2\t{tmp_path}/s2.bam'))
+    assert read_manifest(_manifest(tmp_path, '#' + SAMPLE_AND_BAM_HEADER, f's1\t{bam}')) == [
+        ManifestSample('s1', None, None, bam)]
+
+
+def test_a_manifest_names_its_columns(tmp_path):
+    bam = _bam(tmp_path / 's1.bam')
+    with pytest.raises(FlairInputDataError, match=r"manifest.tsv: a manifest's first line names its columns"):
+        read_manifest(_manifest(tmp_path, f's1\t{bam}'))
+    with pytest.raises(FlairInputDataError, match=r"this one names: s1, .*s1.bam"):
+        read_manifest(_manifest(tmp_path, f's1\t{bam}'))
+    with pytest.raises(FlairInputDataError, match='this one names: sample, bam'):
+        read_manifest(_manifest(tmp_path, 'sample\tbam', f's1\t{bam}'))
+
+
+def test_a_manifest_row_has_the_columns_of_its_header(tmp_path):
+    bam = _bam(tmp_path / 's1.bam')
+    with pytest.raises(FlairInputDataError, match=r'manifest.tsv:2: a manifest row has a field for each column'):
+        read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1\t{bam}\textra'))
+    with pytest.raises(FlairInputDataError, match='separated by tabs rather than spaces'):
+        read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1 {bam}'))
+
+
+def test_manifest_fields_are_given_and_the_bam_is_there(tmp_path):
+    bam = _bam(tmp_path / 's1.bam')
+    with pytest.raises(FlairInputDataError, match='manifest.tsv: sample : its sample_id column is empty'):
+        read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f'\t{bam}'))
+    with pytest.raises(FlairInputDataError, match='its condition column is empty'):
+        read_manifest(_manifest(tmp_path, WITH_CONDITIONS_HEADER, f's1\t\tb0\t{bam}'))
+    with pytest.raises(FlairInputDataError, match=r'sample s2: bam file .*s2.bam does not exist'):
+        read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1\t{bam}', f's2\t{tmp_path}/s2.bam'))
+
+
+def test_an_empty_manifest_is_an_error(tmp_path):
+    path = tmp_path / 'manifest.tsv'
+    path.write_text('')
+    with pytest.raises(FlairInputDataError, match='manifest is empty; its first line names its columns'):
+        read_manifest(str(path))
 
 
 def test_manifest_samples_named_once_and_some(tmp_path):
     bam = _bam(tmp_path / 's1.bam')
-    with pytest.raises(FlairInputDataError, match='more than once: s1'):
-        _rows(_manifest(tmp_path, f's1\t{bam}', f's1\t{bam}'))
+    with pytest.raises(FlairInputDataError, match='manifest.tsv: samples named more than once: s1'):
+        read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1\t{bam}', f's1\t{bam}'))
     with pytest.raises(FlairInputDataError, match='no samples'):
-        _rows(_manifest(tmp_path, '# nothing'))
+        read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, '# nothing'))
+
+
+def test_a_sample_id_is_usable_in_the_files_named_for_it(tmp_path):
+    "the manifest is where check_sample_name is reached for a sample of a run"
+    bam = _bam(tmp_path / 's1.bam')
+    for name, what in (('a,b', 'a comma'), ('a/b', 'a slash')):
+        with pytest.raises(FlairInputDataError,
+                           match=f"manifest.tsv: sample '{name}' contains {what}"):
+            read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f'{name}\t{bam}'))
+
+
+def test_the_manifest_is_closed_once_it_is_read(tmp_path):
+    "a run reads a manifest a sample at a time, so its handle is not left open"
+    bam = _bam(tmp_path / 's1.bam')
+    reader = ManifestReader(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1\t{bam}'))
+    manifest_fh = reader._manifest_fh
+    with reader:
+        assert list(reader) == [ManifestSample('s1', None, None, bam)]
+    assert manifest_fh.closed
 
 
 def test_quantify_manifest_needs_indexed_bams(tmp_path):
     bam, unindexed = _bam(tmp_path / 's1.bam'), _bam(tmp_path / 's2.bam', index=False)
-    assert load_manifest(_manifest(tmp_path, f's1\tA\tb0\t{bam}')) == [('s1', 'A', 'b0', bam)]
+    assert load_manifest(_manifest(tmp_path, WITH_CONDITIONS_HEADER, f's1\tA\tb0\t{bam}')) == [('s1', 'A', 'b0', bam)]
     with pytest.raises(FlairInputDataError, match="sample s2's BAM .*s2.bam has no index"):
-        load_manifest(_manifest(tmp_path, f's1\tA\tb0\t{bam}', f's2\tB\tb0\t{unindexed}'))
-    with pytest.raises(FlairInputDataError, match='a sample id, its condition, its batch'):
-        load_manifest(_manifest(tmp_path, f's1\t{bam}'))
+        load_manifest(_manifest(tmp_path, WITH_CONDITIONS_HEADER, f's1\tA\tb0\t{bam}', f's2\tB\tb0\t{unindexed}'))
+    with pytest.raises(FlairInputDataError, match='manifest.tsv: flair quantify takes a manifest of'):
+        load_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1\t{bam}'))
 
 
 def test_spliceevents_manifest(tmp_path):
     bam = _bam(tmp_path / 's1.bam')
-    assert spliceevents_manifest(_manifest(tmp_path, '# sample\tbam', f's1\t{bam}')) == ([('s1', bam)], None)
+    assert spliceevents_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1\t{bam}')) == ([('s1', bam)], None)
 
 
 def test_spliceevents_manifest_with_conditions(tmp_path):
-    "the four field form, which is a flair quantify manifest"
+    "the four column form, which is a flair quantify manifest"
     bam = _bam(tmp_path / 's1.bam')
-    samples, sample_infos = spliceevents_manifest(_manifest(tmp_path, f's1\tctl\tb0\t{bam}'))
+    samples, sample_infos = spliceevents_manifest(_manifest(tmp_path, WITH_CONDITIONS_HEADER, f's1\tctl\tb0\t{bam}'))
     assert samples == [('s1', bam)]
     assert sample_infos == [SampleInfo('s1', 'ctl', 'b0')]
 
 
-def test_manifest_rows_of_either_form_name_their_fields():
-    "a two field row assigns no condition or batch, a four field row does"
-    two = ManifestSample.from_row(('s1', 'reads.bam'))
-    assert (two.sample_id, two.bam) == ('s1', 'reads.bam')
-    assert two.condition is None and two.batch is None and not two.has_conditions
-    four = ManifestSample.from_row(('s1', 'ctl', 'b0', 'reads.bam'))
-    assert four.has_conditions and four.bam == 'reads.bam'
-    assert four.sample_info() == SampleInfo('s1', 'ctl', 'b0')
-
-
-def test_spliceevents_manifest_of_both_forms(tmp_path):
+def test_manifest_samples_of_either_form_name_their_fields(tmp_path):
+    "the two column form assigns no condition or batch, the four column form does"
     bam = _bam(tmp_path / 's1.bam')
-    with pytest.raises(FlairInputDataError, match='these have 2 and 4'):
-        spliceevents_manifest(_manifest(tmp_path, f's1\t{bam}', f's2\tctl\tb0\t{bam}'))
+    two = read_manifest(_manifest(tmp_path, SAMPLE_AND_BAM_HEADER, f's1\t{bam}'))[0]
+    assert (two.sample_id, two.bam) == ('s1', bam)
+    assert two.condition is None and two.batch is None and not two.has_conditions
+    four = read_manifest(_manifest(tmp_path, WITH_CONDITIONS_HEADER, f's1\tctl\tb0\t{bam}'))[0]
+    assert four.has_conditions and four.bam == bam
+    assert four.sample_info() == SampleInfo('s1', 'ctl', 'b0')
 
 
 def _iso(name, gene_id, chrom='chr1', strand='+', exons=((100, 200), (300, 400))):

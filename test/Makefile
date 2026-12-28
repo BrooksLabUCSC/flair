@@ -875,7 +875,7 @@ test-quantify-fusion: mkdirs ${TOME_OUT_FAI} ${QUANTIFY_INPUT_BAMS} ${GENOME_FA}
 
 # a three-piece fusion: flair fusion's counts (test-fusion-3gene)
 test-quantify-fusion-3gene: mkdirs ${GENOME_FA} ${FUSION3_TEST_BAM}
-	printf 'fusion3\tF\tb0\t%s\n' ${FUSION3_TEST_BAM} > $O/$@.manifest.tsv
+	printf 'sample_id\tcondition\tbatch\tbam\nfusion3\tF\tb0\t%s\n' ${FUSION3_TEST_BAM} > $O/$@.manifest.tsv
 	flair quantify --manifest $O/$@.manifest.tsv --genome ${GENOME_FA} --isoform_bed $E/test-fusion-3gene.fusions.isoforms.bed \
 	   -o $O/$@
 	$(call cmp_expect,$@.isoforms.counts.tsv)
@@ -1658,7 +1658,7 @@ regen-isoalleles-inputs: ${GENOME_FA} ${BASIC_ALIGN_BAM} ${BASIC_LONGSHOT}
 	rm -f $O/regen.phased.vcf.gz $O/regen.phased.vcf.gz.tbi $O/regen.haplotagged.bam
 
 ${ISOALLELES_READ_MAP}: ${BASIC_HAPLOTAGGED_BAM}
-	printf 'basic\tA\tb1\t%s\n' ${BASIC_HAPLOTAGGED_BAM} > ${ISOALLELES_QUANTIFY}.manifest.tsv
+	printf 'sample_id\tcondition\tbatch\tbam\nbasic\tA\tb1\t%s\n' ${BASIC_HAPLOTAGGED_BAM} > ${ISOALLELES_QUANTIFY}.manifest.tsv
 	flair quantify --manifest ${ISOALLELES_QUANTIFY}.manifest.tsv -g ${GENOME_FA} --isoform_bed $(TOME_ISOFORM_BED) \
 	   --generate_map -o ${ISOALLELES_QUANTIFY}
 

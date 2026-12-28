@@ -1,3 +1,4 @@
+sample_id	condition	batch	bam
 s1	ctl	b1	output/spliceevents.s1.bam
 s2	ctl	b1	output/spliceevents.s2.bam
 s3	ctl	b1	output/spliceevents.s3.bam

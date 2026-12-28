@@ -232,9 +232,9 @@ maximization and no partial assignment, so each count is of reads that fit the
 isoform alone.  That is why fewer reads are counted than a gene-level method counts,
 55 to 90 percent of them.
 
-- Make a new manifest of all samples, a line per sample with its id, condition,
-  batch and its reads aligned to the genome as a sorted, indexed BAM,
-  tab-separated; see :ref:`quantify-label`.  These are the BAM files the
+- Make a new manifest of all samples, a TSV headed ``sample_id``, ``condition``,
+  ``batch``, ``bam``, a row per sample with its reads aligned to the genome as a
+  sorted, indexed BAM; see :ref:`quantify-label`.  These are the BAM files the
   transcriptomes were built from.
 
 - Run ``flair quantify``:
@@ -344,9 +344,8 @@ Counting splicing events from reads
 -----------------------------------
 
 If you chose splicing events counted from reads, ``flair spliceevents`` takes the
-genome-aligned BAM files directly, with a manifest of each sample's name and
-BAM file, tab-separated.  As with ``flair transcriptome``, include a junction
-reference.
+genome-aligned BAM files directly, with a manifest headed ``sample_id``, ``bam``, a
+row per sample.  As with ``flair transcriptome``, include a junction reference.
 
 - ``flair spliceevents --manifest MANIFEST.tsv -g GENOME.fa -f ANNOTATION.gtf --junction_bed LONGREAD.ip_junctions.bed -o OUTPUT``
 - For a few loci, add ``--region chr12:25,205,001-25,210,000`` or

@@ -383,18 +383,20 @@ samples, and of the isoforms of a gene, can be compared.
 
 **Samples**
 
-``--manifest`` is a tab-separated file of a line per sample, of four fields: its id, its
+``--manifest`` is a TSV with a header, a row per sample, of four columns: its id, its
 condition, its batch, and its reads aligned to the genome as a sorted, indexed BAM::
 
+   sample_id	condition	batch	bam
    sample1	condition1	batch1	mydata/sample1.bam
    sample2	condition1	batch1	mydata/sample2.bam
    sample3	condition2	batch1	mydata/sample3.bam
    sample4	condition2	batch1	mydata/sample4.bam
 
-Lines starting with ``#`` and blank lines are skipped.  A line of other than four
-fields, fields separated by spaces, a sample id given twice, a missing or unindexed
-BAM, and a BAM with none of the isoforms' chromosomes (as ``chr1`` against ``1``) are
-errors.  A relative path in a manifest is read relative to the directory flair runs
+The header may begin with ``#``; after it, lines starting with ``#`` and blank lines
+are skipped, which is how a sample is commented out.  A header naming other columns,
+a row of other than four fields, fields separated by spaces, a sample id given twice,
+a missing or unindexed BAM, and a BAM with none of the isoforms' chromosomes (as
+``chr1`` against ``1``) are errors.  A relative path in a manifest is read relative to the directory flair runs
 in, not the manifest's directory, so absolute paths are safest.
 
 **Isoforms**
@@ -849,21 +851,24 @@ Clusters are grouped into partitions of about 1000 reads and annotated transcrip
 run in parallel, one task each.  ``--partition_items`` sets the count, and 0 gives a
 partition per chromosome.  It sets how much work a task is and changes no result.
 
-The manifest is a tab-separated file of a sample name and the path to its sorted and
-indexed BAM file, a line per sample::
+The manifest is a TSV with a header, a row per sample: the sample's id and the path
+to its sorted and indexed BAM file::
 
+   sample_id	bam
    sample1	sample1.genome_aligned.bam
    sample2	sample2.genome_aligned.bam
 
-It may instead be a ``flair quantify`` manifest, the same four fields: the sample id,
+It may instead be a ``flair quantify`` manifest, the same four columns: the sample id,
 its condition, its batch and the BAM file.  The conditions are written beside the
 counts table as ``OUTPUT.spliceevents.sample_info.tsv``, which is what ``flair
 diffexp`` reads to compare the events of two conditions::
 
+   sample_id	condition	batch	bam
    sample1	ctl	batch1	sample1.genome_aligned.bam
    sample2	test	batch1	sample2.genome_aligned.bam
 
-Every line has the same number of fields; a manifest of both forms is an error.
+The header states which of the two forms a manifest is in, and every row has the
+columns it names.
 
 **Outputs**
 

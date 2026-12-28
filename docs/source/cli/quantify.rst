@@ -48,7 +48,7 @@
 
 .. option:: --manifest MANIFEST
 
-   tab-separated file of the samples, a line each of four fields: sample id, condition, batch, and the sample's reads aligned to the genome as a sorted, indexed BAM. Blank lines and lines starting with '#' are skipped; each sample id once
+   TSV of the samples, with the header sample_id, condition, batch, bam: the sample's id, the condition and batch it is assigned, and its reads aligned to the genome as a sorted, indexed BAM. Blank lines and lines starting with '#' after the header are skipped; each sample id once
 
 .. option:: -g, --genome GENOME
 
