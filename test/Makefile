@@ -697,6 +697,7 @@ endef
 
 
 combine-tests: test-combine test-combine-files test-combine-prefixes test-combine-nose test-combine-10pct test-combine-multends test-combine-multends-10pct \
+	test-combine-minreads test-combine-endwindow \
 	test-combine-conflict test-combine-conflict-gtf test-combine-isoalleles test-combine-compress \
 	test-combine-combined test-combine-help
 
@@ -763,6 +764,26 @@ test-combine-10pct: mkdirs ${GENOME_FA}
 	$(combine_diff)
 	$(call cmp_expect,$@.combined.isoforms.fa)
 	$(call cmp_expect,$@.combined.isoforms.gtf)
+
+# --min_reads above the reads of the least supported junction chains, which are
+# dropped; the diff against test-combine, which runs the default of 3, fails if the
+# option stops changing which isoforms are combined
+test-combine-minreads: mkdirs ${GENOME_FA}
+	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --min_reads 12
+	! diff -q $E/test-combine.combined.isoforms.bed $O/$@.combined.isoforms.bed > /dev/null
+	$(combine_diff)
+	$(call cmp_expect,$@.read_usage.tsv)
+
+# ends grouped only where they are within one base, with --max_ends above 1 so that
+# each group is an isoform of its own: two chains of these samples are then split in
+# two, where the default window of 100 gives one isoform each.  A window of 10 gives
+# the same isoforms as the default here, so 1 is the value these samples distinguish.
+# The diff against test-combine-multends, which runs the same but for the window,
+# fails if the option stops changing the grouping
+test-combine-endwindow: mkdirs ${GENOME_FA}
+	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --max_ends 10 --end_window 1
+	! diff -q $E/test-combine-multends.combined.isoforms.bed $O/$@.combined.isoforms.bed > /dev/null
+	$(combine_diff)
 
 test-combine-multends: mkdirs ${GENOME_FA}
 	flair combine --manifest $(COMBINE_MANIFEST) --genome ${GENOME_FA} -o $O/$@ --max_ends 10
