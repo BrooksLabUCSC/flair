@@ -586,8 +586,8 @@ the matrix was built from:
    likelihood ratio, and ``adj_pvalue``.
  - ``isoforms_sig_exp_change_norm_by_gene.tsv``: ``gene_id``, ``isoform_id``,
    ``delta_usage``, the change in the isoform's share of its gene, B minus A,
-   between -1 and 1, and ``adj_pval``, Holm-Sidak adjusted; only rows below 0.05
-   are written.
+   between -1 and 1, and ``adj_pval``, Holm-Sidak adjusted and written to six
+   significant digits; only rows below 0.05 are written.
 
 
 Options
