@@ -233,8 +233,11 @@ directional.
   junction chain or exons it matches.  One matching no gene is dropped, and counted
   as ``strand_unresolved`` in ``<output>.read_usage.tsv``.
 - An unspliced read has no strand of its own.  Its single-exon isoform's strand comes
-  from the poly(A) tails of the reads grouped at the same locus, and a group whose
-  reads give none is dropped.
+  from the poly(A) tails of the reads grouped at the same locus.  Where none of them
+  has a tail, as the reads of a Kinnex library do not, the strand comes from the
+  annotated single-exon transcripts the group overlaps, when they are all on one
+  strand.  A group left without a strand is dropped, and the run reports how many
+  reads that was.
 - ``--stranded``, which ``--directRNA`` implies, states that the reads are in their
   sense orientation.  Every read then keeps its alignment's strand, is corrected only
   with junctions on that strand, and is assigned only to transcripts on that strand.

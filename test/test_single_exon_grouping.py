@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from flair.interval_index import IntervalIndex
 from flair.isoform_data import Exon, Isoform, Junc, EndPair
 from flair.read_usage import ReadUsage
 from flair.flair_transcriptome import (CandidateIsoforms, _longest_supported_read_ends, _single_exon_end_variants,
@@ -11,10 +12,22 @@ def _read(start, end, strand, polyA=(0, 0), intprim=(False, False)):
                            polyA=EndPair(*polyA), intprim=EndPair(*intprim))
 
 
-def _groups(reads, stranded, se_support=2):
+def _se_index_annots(*annotated_se):
+    """annotation data with the single-exon index alone, which is all the strand
+    lookup reads: (strand, start, end, gene_id) for each annotated transcript"""
+    index = {'+': IntervalIndex(), '-': IntervalIndex()}
+    for strand, start, end, gene_id in annotated_se:
+        index[strand].add(start, end, Exon(start, end, gene_id))
+    for strand_index in index.values():
+        strand_index.build()
+    return SimpleNamespace(annot_se_index=index)
+
+
+def _groups(reads, stranded, se_support=2, annots=None):
     isoform = Isoform('chr1', '+', (), reads=reads)
     return sorted((strand, [(r.start, r.end) for r in group])
-                  for _, strand, group in group_se_by_overlap('chr1', isoform, se_support, stranded, ReadUsage()))
+                  for _, strand, group in group_se_by_overlap('chr1', isoform, se_support, stranded,
+                                                              ReadUsage(), annots))
 
 
 def test_stranded_groups_each_strand_separately():
@@ -182,8 +195,8 @@ def test_with_stranded_only_the_3_prime_end_is_checked():
 def test_keep_internally_primed_keeps_internally_primed_reads():
     reads = [_read(1000, 2000, '+', intprim=(False, True))] * 3
     isoform = Isoform('chr1', '+', (), reads=reads)
-    assert list(group_se_by_overlap('chr1', isoform, 3, True, ReadUsage())) == []
-    ((_, strand, kept),) = group_se_by_overlap('chr1', isoform, 3, True, ReadUsage(),
+    assert list(group_se_by_overlap('chr1', isoform, 3, True, ReadUsage(), None)) == []
+    ((_, strand, kept),) = group_se_by_overlap('chr1', isoform, 3, True, ReadUsage(), None,
                                                keep_internally_primed=True)
     assert strand == '+' and len(kept) == 3
 
@@ -244,3 +257,32 @@ def test_clustered_pair_takes_the_longest_supported_ends_in_a_cluster():
     reads = [(1000, 1900)] * 10 + [(1000, 2000)] * 3 + [(1300, 2000)] * 2
     assert _variants(reads, support=4) == [(1000, 2000, 15)]
     assert _longest_flags(reads, support=4) == [(1000, 2000, True)]
+
+
+# an annotated single-exon transcript gives the strand where no read has a poly(A)
+# tail, as Kinnex reads do not (BrooksLabUCSC/flair#726)
+
+def test_annotated_single_exon_transcript_strands_a_group_without_poly_a():
+    reads = [_read(1000, 2000, '+'), _read(1010, 1990, '-'), _read(1005, 1995, '+')]
+    assert _groups(reads, stranded=False) == []
+    assert _groups(reads, stranded=False, annots=_se_index_annots(('-', 990, 2010, 'G1'))) == \
+        [('-', [(1000, 2000), (1005, 1995), (1010, 1990)])]
+
+
+def test_annotation_on_both_strands_leaves_the_group_unstranded():
+    reads = [_read(1000, 2000, '+'), _read(1010, 1990, '-')]
+    annots = _se_index_annots(('+', 990, 2010, 'G1'), ('-', 990, 2010, 'G2'))
+    assert _groups(reads, stranded=False, annots=annots) == []
+
+
+def test_poly_a_gives_the_strand_before_the_annotation_does():
+    # the tails say -, the only annotation is +: the reads are what is being grouped
+    reads = [_read(1000, 2000, '-', (20, 0)), _read(1010, 1990, '-', (15, 0))]
+    annots = _se_index_annots(('+', 990, 2010, 'G1'))
+    assert _groups(reads, stranded=False, annots=annots) == [('-', [(1000, 2000), (1010, 1990)])]
+
+
+def test_annotation_covering_too_little_of_the_group_does_not_strand_it():
+    # MIN_ISOFORM_OVERLAP_FRAC: the annotation covers 100 of the group's 1000 bases
+    reads = [_read(1000, 2000, '+'), _read(1010, 1990, '-')]
+    assert _groups(reads, stranded=False, annots=_se_index_annots(('+', 900, 1100, 'G1'))) == []

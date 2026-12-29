@@ -1,0 +1,3 @@
+chr12	TEST	gene	25205245	25209840	.	-	.	gene_id "TESTSEG0000001.1"; gene_type "protein_coding"; gene_name "TESTSE1"; level 2;
+chr12	TEST	transcript	25205245	25209840	.	-	.	gene_id "TESTSEG0000001.1"; transcript_id "TESTSET0000001.1"; gene_type "protein_coding"; gene_name "TESTSE1"; transcript_type "protein_coding"; transcript_name "TESTSE1-201"; level 2; tag "basic";
+chr12	TEST	exon	25205245	25209840	.	-	.	gene_id "TESTSEG0000001.1"; transcript_id "TESTSET0000001.1"; gene_type "protein_coding"; gene_name "TESTSE1"; transcript_type "protein_coding"; transcript_name "TESTSE1-201"; exon_number 1; exon_id "TESTSEE0000001.1"; level 2; tag "basic";

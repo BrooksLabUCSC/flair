@@ -27,7 +27,7 @@ from flair.region_spec import REGION_FORMAT_HELP, parse_regions, write_regions, 
 from flair.io_utils import GenomeFasta, make_run_temp_dir, open_sorted_bed, run_program
 from flair.bed_to_gtf import bed_to_gtf
 from flair.isoform_data import (Exon, Isoform, ReadRec, convert_to_bed12, convert_to_flair_bed, make_big_bed)
-from flair.gene_identification import build_genes, _gene_span
+from flair.gene_identification import build_genes, _gene_span, get_single_exon_annot_strand
 from flair.read_processing import generate_genomic_alignment_read_to_clipping_file
 from flair.read_correction import filter_correct_group_reads
 from flair import read_usage
@@ -859,6 +859,17 @@ def correct_se_strand_polyA(read_group, se_support):
         return None
     return '+' if right_polyA_count > left_polyA_count else '-'
 
+def _se_group_strand(read_group, se_support, annots):
+    """The strand of a single-exon read group: the poly(A) consensus of its reads,
+    or, where they have no tails, the strand of the annotated single-exon
+    transcripts the group overlaps."""
+    strand = correct_se_strand_polyA(read_group, se_support)
+    if (strand is None) and (annots is not None):
+        strand = get_single_exon_annot_strand(Exon(read_group[0].start,
+                                                   max(read.end for read in read_group)),
+                                              annots)
+    return strand
+
 def _group_se_reads_by_overlap(reads):
     """Group single-exon reads into clusters by coordinate overlap."""
     read_groups = []
@@ -889,7 +900,7 @@ def _internally_primed(read, stranded):
         return right if read.strand == '+' else left
     return left or right
 
-def _se_read_groups(reads, se_support, stranded, usage, keep_internally_primed=False):
+def _se_read_groups(reads, se_support, stranded, usage, annots, keep_internally_primed=False):
     """(strand, reads) for each overlap group of single-exon reads.  With
     stranded, the reads' strands are their transcripts', and each strand's reads
     are grouped separately, so sense and antisense transcripts at a locus are both
@@ -911,12 +922,12 @@ def _se_read_groups(reads, se_support, stranded, usage, keep_internally_primed=F
             by_strand.setdefault(read.strand, []).append(read)
         return [(strand, read_group) for strand, strand_reads in sorted(by_strand.items())
                 for read_group in _group_se_reads_by_overlap(strand_reads)]
-    return [(correct_se_strand_polyA(read_group, se_support), read_group)
+    return [(_se_group_strand(read_group, se_support, annots), read_group)
             for read_group in _group_se_reads_by_overlap(reads)]
 
-def group_se_by_overlap(chrom, isoform, se_support, stranded, usage, keep_internally_primed=False):
+def group_se_by_overlap(chrom, isoform, se_support, stranded, usage, annots, keep_internally_primed=False):
     for new_strand, read_group in _se_read_groups(isoform.reads, se_support, stranded, usage,
-                                                  keep_internally_primed):
+                                                  annots, keep_internally_primed):
         # filter out single exon groups that fail stranding
         if new_strand is None:
             # the group is sorted by (start, end), so the last read to start is not
@@ -955,10 +966,11 @@ class IsoformOverlapGroups:
         """Add a spliced isoform, keyed by chrom, median ends, and junction chain."""
         self._groups[(chrom, median(isoform.starts), median(isoform.ends), juncs)] = isoform
 
-    def add_se_overlap_groups(self, chrom, isoform, se_support, stranded, usage, keep_internally_primed=False):
+    def add_se_overlap_groups(self, chrom, isoform, se_support, stranded, usage, annots,
+                              keep_internally_primed=False):
         """Split single-exon reads into overlap groups and resolve strand."""
         for new_key, new_strand, read_group in group_se_by_overlap(chrom, isoform, se_support, stranded,
-                                                                   usage, keep_internally_primed):
+                                                                   usage, annots, keep_internally_primed):
             self._groups[new_key] = Isoform.regroup(isoform, newreads=read_group, newstrand=new_strand)
 
     def __iter__(self):
@@ -974,13 +986,14 @@ class IsoformOverlapGroups:
         return self._groups.items()
 
 
-def group_by_overlap(sj_to_ends, se_support, stranded, usage, keep_internally_primed=False):
+def group_by_overlap(sj_to_ends, se_support, stranded, usage, annots, keep_internally_primed=False):
     groups = IsoformOverlapGroups()
     for (chrom, juncs), isoform in sj_to_ends.items():
         if len(juncs) > 0:
             groups.add_spliced(chrom, juncs, isoform)
         else:
-            groups.add_se_overlap_groups(chrom, isoform, se_support, stranded, usage, keep_internally_primed)
+            groups.add_se_overlap_groups(chrom, isoform, se_support, stranded, usage, annots,
+                                         keep_internally_primed)
     return groups
 
 
@@ -992,7 +1005,7 @@ def _grouped_reads(groups):
 def process_juncs_to_firstpass_isos(args, temp_prefix, sj_to_ends, annots, region_chrom, usage):
     usage.entered(read_usage.GROUPING, sum(isoform.num_reads for isoform in sj_to_ends.values()))
     sjc_with_overlap_groups = group_by_overlap(sj_to_ends, args.single_exon_support, args.stranded,
-                                               usage, args.keep_internally_primed)
+                                               usage, annots, args.keep_internally_primed)
     # FIXME everything below here requires confidence in transcript strand
     build_genes(sjc_with_overlap_groups, annots, region_chrom, sjc_with_overlap_groups, usage,
                 stranded=args.stranded)
@@ -2039,6 +2052,19 @@ TSV_SUFFIXES = ('.isoforms.counts.tsv', '.isoforms.read.map.tsv')
 JOINED_PREFIX = '.joined'
 
 
+def _report_unstranded_single_exon(usage_rows, output):
+    """Report the single-exon reads dropped for want of a strand at the default log
+    level.  The gene they cover is then absent from the transcriptome, and the run
+    reported nothing else that states why (BrooksLabUCSC/flair#726)."""
+    dropped = sum(row.count for row in usage_rows
+                  if row.stage == read_usage.GROUPING and row.reason == read_usage.STRAND_UNRESOLVED)
+    if dropped > 0:
+        logging.info(f'{plural(dropped, "single-exon read")} dropped for want of a strand: '
+                     f'no poly(A) tail and no annotated single-exon transcript at the locus, '
+                     f'so the transcripts they support are not reported.  Counted in '
+                     f'{output + READ_USAGE_SUFFIX}, and --stranded gives the reads the '
+                     f'strand of their alignment')
+
 def combine_chunks(args, output, partitions):
     prefixes = [p.file_prefix for p in partitions]
     with_hash_ids = ['.isoforms.bed', '.isoforms.fa', '.isoforms.counts.tsv']
@@ -2051,8 +2077,9 @@ def combine_chunks(args, output, partitions):
                                       '.firstpass.bed'], headers=TSV_SUFFIXES)
     # summed rather than joined, so that a reason counted in several regions is one
     # row per region rather than one per partition file
-    write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX),
-                     combine_usage_files([p.file_prefix + READ_USAGE_SUFFIX for p in partitions]))
+    usage_rows = combine_usage_files([p.file_prefix + READ_USAGE_SUFFIX for p in partitions])
+    _report_unstranded_single_exon(usage_rows, output)
+    write_usage_rows(compressed_path(output + READ_USAGE_SUFFIX), usage_rows)
     if args.read_discards:
         # joined rather than summed: a row is one read, and the partitions' rows are
         # of different reads

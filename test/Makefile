@@ -256,6 +256,12 @@ REFSEQ_GENOME_FA = ${TI}/genome.refseq.fa
 ##
 BASIC_READS_FA = $I/basic.reads.fa
 BASIC_ANNOTATION = $I/basic.annotation.gtf
+# the basic annotation with one single-exon transcript added, over the single-exon
+# reads at chr12:25205245-25209840.  The annotation has no single-exon transcript of
+# its own, so nothing else reaches the stranding of a single-exon group from the
+# annotation (BrooksLabUCSC/flair#726)
+BASIC_SE_GENE_GTF = $I/basic.annotation.single-exon.gtf
+BASIC_SE_ANNOTATION = $O/basic.annotation.single-exon.gtf
 BASIC_SHORTREAD_JUNCTIONS = $I/basic.shortread_junctions.tab
 # the same junctions as a BED, which --junction_bed takes
 BASIC_SHORTREAD_JUNCTIONS_BED = $I/basic.shortread_junctions.bed
@@ -1320,7 +1326,7 @@ test-plot-usage-help: mkdirs
 ###
 
 transcriptome-tests: test-transcriptome test-transcriptome-directrna test-transcriptome-region test-transcriptome-readthrough-region test-transcriptome-lowannot test-transcriptome-noannot test-transcriptome-noannot-trust-junctions test-transcriptome-normends test-transcriptome-comprehensive test-transcriptome-comprehensive-basic test-transcriptome-ginormous-basic test-transcriptome-comprehensive-subsets \
-                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-stranded test-transcriptome-read-discards test-transcriptome-semicanonical test-transcriptome-intprimed-removed test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-unstranded test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
+                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-stranded test-transcriptome-nopolya-annot-se test-transcriptome-read-discards test-transcriptome-semicanonical test-transcriptome-intprimed-removed test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-unstranded test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
 					test-transcriptome-seg1-badannot test-transcriptome-seg1-badannot-multends test-transcriptome-help \
 					test-transcriptome-keep-intermediate-no-temp-dir test-transcriptome-trust-ends-removed \
 					test-transcriptome-no-stringent-removed test-transcriptome-no-check-splice-removed \
@@ -1616,6 +1622,10 @@ ${DDX5_BYSUPPORT_BAM}: ${DDX5_READTHROUGH_BAM} ${DDX5_BYSUPPORT_DROP_READS}
 	samtools index $@
 
 # basic reads with poly(A) trimmed, keeping single-exon isoforms.  Without poly(A),
+${BASIC_SE_ANNOTATION}: ${BASIC_ANNOTATION} ${BASIC_SE_GENE_GTF}
+	@mkdir -p $O
+	cat ${BASIC_ANNOTATION} ${BASIC_SE_GENE_GTF} > $@.$$(hostname).$$$$.tmp && mv -f $@.$$(hostname).$$$$.tmp $@
+
 # single-exon reads can only be stranded with --stranded, so compare these two
 test-transcriptome-nopolya: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \
@@ -1625,6 +1635,19 @@ test-transcriptome-nopolya: mkdirs ${NOPOLYA_ALIGN_BAM}
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 	$(call cmp_expect,$@.isoforms.fa)
 	$(call cmp_expect,$@.regions.bed)
+
+# a single-exon read group whose reads have no poly(A) tail takes the strand of an
+# annotated single-exon transcript it overlaps, BrooksLabUCSC/flair#726.  The second
+# run, on the annotation without that transcript, drops the group's 23 reads and
+# reports two isoforms fewer.
+test-transcriptome-nopolya-annot-se: mkdirs ${NOPOLYA_ALIGN_BAM} ${BASIC_SE_ANNOTATION}
+	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f ${BASIC_SE_ANNOTATION} -o $O/$@ --sample_name $@ \
+	   --filter ginormous --single_exon_support 2
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f ${BASIC_ANNOTATION} -o $O/$@-no-annot-se --sample_name $@ \
+	   --filter ginormous --single_exon_support 2
+	! diff -q $O/$@-no-annot-se.isoforms.bed $O/$@.isoforms.bed > /dev/null
 
 test-transcriptome-nopolya-stranded: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \

@@ -139,18 +139,32 @@ def _record_se_overlap(exon, annot_exon_info, gene_hits):
             gene_hits[annot_exon_info.name] = [frac_of_iso, frac_of_annot]
 
 
-def get_single_exon_gene_overlaps(strand, iso_readrec, annots):
-    """Genes whose single-exon transcripts overlap a single-exon isoform, as
-    gene_id -> [fraction of the isoform covered, fraction of the annotation covered].
+def _se_gene_hits(strand, exon, annots):
+    """Genes on strand whose single-exon transcripts overlap exon, as
+    gene_id -> [fraction of exon covered, fraction of the annotation covered].
     Every overlapping annotation is found: a few entries each side of a binary
     search index were read before, which missed an annotation containing the isoform
     whenever other annotations started between the two, and put the isoform in a
     novel gene."""
     gene_hits = {}
-    exon = iso_readrec.exons[0]
     for annot_exon_info in annots.annot_se_index[strand].overlap(exon.start, exon.end):
         _record_se_overlap(exon, annot_exon_info, gene_hits)
     return gene_hits
+
+
+def get_single_exon_gene_overlaps(strand, iso_readrec, annots):
+    """Genes whose single-exon transcripts overlap a single-exon isoform, as
+    gene_id -> [fraction of the isoform covered, fraction of the annotation covered]."""
+    return _se_gene_hits(strand, iso_readrec.exons[0], annots)
+
+
+def get_single_exon_annot_strand(exon, annots):
+    """The strand of the annotated single-exon transcripts exon overlaps, None where
+    none overlap or both strands do.  This strands a single-exon read group whose
+    reads have no poly(A) tail, as Kinnex reads do not, which would otherwise be
+    dropped along with the annotated gene it covers (BrooksLabUCSC/flair#726)."""
+    strands = [strand for strand in ('+', '-') if _se_gene_hits(strand, exon, annots)]
+    return strands[0] if len(strands) == 1 else None
 
 class GeneHit(NamedTuple):
     """A gene whose annotated exons overlap an isoform's.  covered is first, as the

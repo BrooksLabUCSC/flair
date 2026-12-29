@@ -33,9 +33,10 @@ reads were not primed on poly(A).
 A read that is kept must also pass two tests:
 
 - ``--single_exon_support`` reads at the same clustered ends, 3 by default
-- a poly(A) consensus across the group giving it a strand, a group that gets none
-  being dropped; a single exon read's alignment has no strand, unless
-  ``--stranded`` or ``--directRNA`` states that the library is directional
+- a strand for the group, from a poly(A) consensus across its reads, from the
+  annotated single-exon transcripts it overlaps where no read has a tail, or from
+  the alignments with ``--stranded`` or ``--directRNA``, which state that the
+  library is directional; a group left without a strand is dropped
   (:ref:`strand-label`)
 
 ``--annotation_reliant`` is gone.  Reads are aligned to the annotation's transcripts
