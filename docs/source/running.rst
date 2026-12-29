@@ -98,3 +98,63 @@ take no option: end the name in ``.gz`` and the output is gzipped, as with
 
 ``spliceevents_outliers`` and ``plot_isoform_usage`` take ``-o`` as an output prefix
 and build fixed names from it.
+
+.. _library-options-label:
+
+What a library requires
+=======================
+
+Which options a run needs depends on how the reads were made.  The default path is
+oligo-dT primed cDNA whose poly(A) tails are still on the reads: a single-exon read
+group takes its strand from the tails of its reads, and an unspliced read ending in
+genomic A is taken to be primed inside a transcript.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 24 52
+
+   * - library
+     - options
+     - why
+   * - Kinnex, MAS-seq, other segmented cDNA
+     - ``--stranded``
+     - segmentation removes the poly(A) tail before alignment, so a single-exon read
+       group has no tail to take a strand from.  A group that overlaps annotated
+       single-exon transcripts of one strand takes theirs without the option; an
+       unannotated single-exon locus is reported only with it
+       (:ref:`strand-label`).  The option states that the reads are in their sense
+       orientation, which is what segmentation leaves.
+   * - direct RNA
+     - ``--directRNA``
+     - implies ``--stranded``, and accepts the large deletions in UTRs that reverse
+       transcriptase leaves across double-stranded RNA
+   * - random primed total RNA
+     - ``--keep_internally_primed``
+     - nothing was primed on poly(A), so the internal priming check only drops real
+       transcript ends that lie in A-rich genome
+   * - oligo-dT primed cDNA, tails on the reads
+     - none
+     - the default path
+
+Whether the tails reached the aligner is a property of the BAM, and this counts the
+alignments FLAIR reads a tail from, a clipped run of 10 or more A at an end::
+
+   samtools view -F 0x904 sample.bam | awk '
+       { total++ }
+       match($6, /^[0-9]+S/) {
+           n = substr($6, 1, RLENGTH - 1) + 0
+           if (n >= 10 && substr($10, n - 9, 10) == "TTTTTTTTTT") { tailed++; next }
+       }
+       match($6, /[0-9]+S$/) {
+           n = substr($6, RSTART, RLENGTH - 1) + 0
+           if (n >= 10 && substr($10, length($10) - n + 1, 10) == "AAAAAAAAAA") tailed++
+       }
+       END { printf "%d of %d alignments have a clipped poly(A) tail\n", tailed, total }'
+
+Near zero on a cDNA library means the tails were trimmed or segmented off, and
+single-exon genes need ``--stranded``.  On FLAIR's own test reads, which keep their
+tails, the count is 351 of 1013.
+
+A run reports how many single-exon reads it dropped for want of a strand, and
+``<output>.read_usage.tsv`` counts them by region under ``strand_unresolved``.  A
+large number on a library of this kind is the reads of its single-exon genes.

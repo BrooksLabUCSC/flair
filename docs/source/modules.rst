@@ -255,6 +255,9 @@ directional.
 ``flair quantify`` does not have ``--stranded``: an unspliced read there is counted
 for the single-exon isoform it covers of either strand (:ref:`quantify-label`).
 
+Which libraries require ``--stranded``, and how to tell from a BAM whether the reads
+still have their poly(A) tails, is in :ref:`library-options-label`.
+
 
 ----
 

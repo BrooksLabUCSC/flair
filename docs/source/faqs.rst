@@ -39,6 +39,10 @@ A read that is kept must also pass two tests:
   library is directional; a group left without a strand is dropped
   (:ref:`strand-label`)
 
+Reads whose poly(A) tails were removed before alignment, as a Kinnex library's are,
+need ``--stranded`` for their unannotated single-exon genes: see
+:ref:`library-options-label`.
+
 ``--annotation_reliant`` is gone.  Reads are aligned to the annotation's transcripts
 by default when a GTF is given with ``-f``, and ``--no_align_to_annot`` turns that
 off; the annotation is what names a gene, not what restricts the output to one.
