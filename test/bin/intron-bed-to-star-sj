@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""
+Convert a BED6 of introns, as intron-prospector writes with --intron-bed6, to the
+STAR SJ.out.tab format that flair's --junction_star reads.  No STAR run produced the
+test data, and a file of this format is the only input that option takes.
+
+The BED score is the number of supporting reads, which becomes STAR's seventh
+column, the unique mapping count that intron_support.py reads as the support.  The
+motif, annotation, multi-mapping and overhang columns are not read, and are written
+as zero.
+"""
+import argparse
+
+# STAR codes the strand 0 undefined, 1 plus, 2 minus
+STRAND_CODES = {'+': 1, '-': 2}
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('intron_bed', help='BED6 of introns, the read count in the score column')
+    parser.add_argument('star_sj_tab', help='SJ.out.tab to write')
+    return parser.parse_args()
+
+
+def star_row(intron_bed, line_num, line):
+    "one BED6 line as the columns of a STAR SJ.out.tab row"
+    row = line.split('\t')
+    if len(row) < 6:
+        raise Exception(f'{intron_bed}:{line_num}: expected at least the six BED columns, '
+                        f'got {len(row)}: {line!r}')
+    chrom, start, end, _, score, strand = row[:6]
+    if strand not in STRAND_CODES:
+        raise Exception(f'{intron_bed}:{line_num}: the strand column must be + or -, got '
+                        f'{strand!r}; flair drops a junction whose strand STAR left undefined')
+    # the first base of a STAR intron is 1-based, where a BED start is 0-based
+    return (chrom, str(int(start) + 1), end, str(STRAND_CODES[strand]), '0', '0', score, '0', '0')
+
+
+def intron_lines(intron_bed):
+    "the lines of the BED that describe an intron, with their numbers"
+    with open(intron_bed) as fh:
+        lines = fh.read().splitlines()
+    return [(num, line) for num, line in enumerate(lines, start=1)
+            if (line.strip() != '') and not line.startswith(('#', 'track', 'browser'))]
+
+
+def write_star_sj(intron_bed, star_sj_tab):
+    lines = intron_lines(intron_bed)
+    if len(lines) == 0:
+        raise Exception(f'{intron_bed}: no intron to convert; a line is one intron as BED6')
+    rows = [star_row(intron_bed, num, line) for num, line in lines]
+    with open(star_sj_tab, 'w') as fh:
+        fh.writelines('\t'.join(row) + '\n' for row in rows)
+
+
+def main():
+    args = parse_args()
+    write_star_sj(args.intron_bed, args.star_sj_tab)
+
+
+main()

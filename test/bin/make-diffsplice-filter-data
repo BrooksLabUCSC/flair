@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+Write the isoform BED and counts matrix that the flair diffsplice filter and --batch
+tests run on, BrooksLabUCSC/flair#729.  The committed basic data has six events over
+six samples, all in one batch, where no value of --min_samps_gene_expr,
+--min_samps_feature_expr, --min_gene_expr or --min_feature_expr changes a result.
+
+Each gene here has two isoforms, which differ by one alternative splicing event, and
+every gene is on the plus strand so that the 5' and 3' site events are the ones their
+names say.  The genes are synthetic and lie in their own windows of chr20 above every
+locus of the test data.
+
+A gene's counts come from its tier, and a tier is a threshold the four filters have
+between it and a tested event:
+
+  strong               tested by every run, and its usage changes between conditions
+  batch                its usage follows the batch, so --batch changes its p-value
+  sparse_gene          expressed in five samples of eight: under --min_samps_gene_expr
+  low_gene             twelve reads an event, under --min_gene_expr
+  low_feature          four reads the exclusion, under --min_feature_expr
+  few_feature_samples  the exclusion expressed in two samples: under
+                       --min_samps_feature_expr
+
+The two batches are crossed with the two conditions, two samples in each pair, so the
+batch term of the DRIMSeq model is estimable.
+"""
+import argparse
+
+CHROM = 'chr20'
+GENE_WINDOW = 20000
+FIRST_GENE_START = 40000000
+
+# sample name, condition, batch; the column name a counts matrix has is all three
+SAMPLES = (('A1', 'A', 'b0'), ('A2', 'A', 'b0'), ('A3', 'A', 'b1'), ('A4', 'A', 'b1'),
+           ('B1', 'B', 'b0'), ('B2', 'B', 'b0'), ('B3', 'B', 'b1'), ('B4', 'B', 'b1'))
+
+# exons of the longer isoform, as offsets in the gene's window
+EXONS = ((0, 300), (2000, 2200), (5000, 5300))
+
+# the 13 FLAIR columns after BED12, of which a diffsplice run reads the gene id and
+# the transcript class; the rest are written empty, as the committed basic BED has them
+FLAIR_COLUMN_COUNT = 13
+TRANSCRIPT_CLASS_COLUMN = 6
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('isoform_bed', help='BED12 of the two isoforms of every gene')
+    parser.add_argument('counts_matrix', help='counts matrix over those isoforms')
+    return parser.parse_args()
+
+
+def _skipped(exons):
+    "exon skipping: the middle exon is left out"
+    return (exons[0], exons[2])
+
+
+def _retained(exons):
+    "intron retention: the last two exons and the intron between them are one exon"
+    return (exons[0], (exons[1][0], exons[2][1]))
+
+
+def _alt5(exons):
+    "an alternative 5' site: the first exon's donor is 50 bases earlier"
+    return ((exons[0][0], exons[0][1] - 50), exons[1], exons[2])
+
+
+def _alt3(exons):
+    "an alternative 3' site: the middle exon's acceptor is 50 bases later"
+    return (exons[0], (exons[1][0] + 50, exons[1][1]), exons[2])
+
+
+EVENT_ISOFORMS = (('es', _skipped), ('ir', _retained), ('alt5', _alt5), ('alt3', _alt3))
+
+
+def _strong(condition, batch):
+    return (60, 20) if condition == 'A' else (30, 50)
+
+
+def _batch(condition, batch):
+    inclusion, exclusion = (70, 10) if batch == 'b0' else (10, 70)
+    return (inclusion + 10, exclusion) if condition == 'A' else (inclusion, exclusion + 10)
+
+
+def _sparse_gene(condition, batch):
+    return (40, 20) if batch == 'b0' else (0, 0)
+
+
+def _low_gene(condition, batch):
+    return (7, 5)
+
+
+def _low_feature(condition, batch):
+    return (50, 4)
+
+
+def _few_feature_samples(condition, batch):
+    return (50, 8) if batch == 'b0' else (50, 0)
+
+
+TIERS = (('strong', _strong), ('batch', _batch), ('sparse_gene', _sparse_gene),
+         ('low_gene', _low_gene), ('low_feature', _low_feature),
+         ('few_feature_samples', _few_feature_samples))
+
+
+def gene_specs():
+    "every gene to write: its name, the isoform the event is of, and its counts"
+    return [(f'{event}_{tier}', isoforms, counts)
+            for event, isoforms in EVENT_ISOFORMS
+            for tier, counts in TIERS]
+
+
+def flair_columns(gene):
+    "the 13 FLAIR columns of an isoform row: its gene id, its class, and empty fields"
+    columns = [''] * FLAIR_COLUMN_COUNT
+    columns[0] = gene
+    columns[TRANSCRIPT_CLASS_COLUMN] = 'basic'
+    return tuple(columns)
+
+
+def bed_row(gene, name, start, exons):
+    "one FLAIR isoform BED row, its exons given as offsets in the gene's window"
+    blocks = [(start + exon_start, start + exon_end) for exon_start, exon_end in exons]
+    chrom_start, chrom_end = blocks[0][0], blocks[-1][1]
+    sizes = ','.join(str(end - block_start) for block_start, end in blocks) + ','
+    starts = ','.join(str(block_start - chrom_start) for block_start, _ in blocks) + ','
+    return (CHROM, str(chrom_start), str(chrom_end), name, '1000', '+', str(chrom_start),
+            str(chrom_end), '20,47,181', str(len(blocks)), sizes, starts) + flair_columns(gene)
+
+
+def gene_rows(index, gene, isoforms, counts):
+    "the two BED rows and two counts rows of one gene"
+    start = FIRST_GENE_START + (index * GENE_WINDOW)
+    inclusion, exclusion = f'{gene}.inclusion', f'{gene}.exclusion'
+    beds = [bed_row(gene, inclusion, start, EXONS),
+            bed_row(gene, exclusion, start, isoforms(EXONS))]
+    per_sample = [counts(condition, batch) for _, condition, batch in SAMPLES]
+    tsvs = [(gene, inclusion) + tuple(str(c[0]) for c in per_sample),
+            (gene, exclusion) + tuple(str(c[1]) for c in per_sample)]
+    return beds, tsvs
+
+
+def write_rows(path, rows):
+    with open(path, 'w') as fh:
+        fh.writelines('\t'.join(row) + '\n' for row in rows)
+
+
+def write_data(isoform_bed, counts_matrix):
+    beds, tsvs = [], []
+    for index, (gene, isoforms, counts) in enumerate(gene_specs()):
+        gene_beds, gene_tsvs = gene_rows(index, gene, isoforms, counts)
+        beds += gene_beds
+        tsvs += gene_tsvs
+    header = ('gene_id', 'isoform_id') + tuple(f'{name}_{cond}_{batch}'
+                                               for name, cond, batch in SAMPLES)
+    write_rows(isoform_bed, beds)
+    write_rows(counts_matrix, [header] + tsvs)
+
+
+def main():
+    args = parse_args()
+    write_data(args.isoform_bed, args.counts_matrix)
+
+
+main()

@@ -9,23 +9,23 @@ from flair.read_processing import should_process_read, add_corrected_read_to_gro
 
 
 def _correct_from_annot_match(read, readrec, match, aligned_juncs, *, annots, genome, sj_to_ends,
-                              junction_corrector, trust_strand, check_motifs):
+                              junction_corrector, stranded, check_motifs):
     """Correct a read that aligned to an annotated transcript, from the annotation, or
     from intron support where the match would drop junctions the alignment has.
     Returns whether the read was corrected; it is not when the transcript has no
-    junctions, or when trust_strand and the gene is on the other strand."""
+    junctions, or when stranded and the gene is on the other strand."""
     tid, startindex, startdist, endindex, enddist = match
     # alignment targets are named by transcript id, unique across genes
     gene = annots.transcript_to_gene[tid]
     exons = annots.transcript_to_exons[(tid, gene)]
     annot_juncs = [Junc(exons[x].end, exons[x + 1].start) for x in range(len(exons) - 1)]
-    if len(annot_juncs) == 0 or (trust_strand and annots.gene_to_strand[gene] != readrec.strand):
+    if len(annot_juncs) == 0 or (stranded and annots.gene_to_strand[gene] != readrec.strand):
         return False
     newstart = annot_juncs[startindex].start - startdist
     newend = annot_juncs[endindex].end + enddist
     juncs = tuple(annot_juncs[startindex:endindex + 1])
     from_introns = (len(juncs) < len(readrec.juncs)
-                    and junction_corrector.correct_readrec(readrec, trust_strand,
+                    and junction_corrector.correct_readrec(readrec, stranded,
                                                            genome if check_motifs else None))
     if from_introns:
         logging.debug(f"annotation match would drop read junctions, corrected from intron support: {readrec.name}")
@@ -54,7 +54,7 @@ def _add_corrected_spliced_read(read, readrec, aligned_juncs, genome, sj_to_ends
 
 def _correct_and_group_read(read, *, read_to_annot_transcript, annots,
                             junction_corrector, sj_to_ends, genome,
-                            keep_single_exon, trust_strand, check_motifs, usage):
+                            keep_single_exon, stranded, check_motifs, usage):
     """Correct a single read's splice junctions and add it to sj_to_ends groups,
     reporting whether it joined one and counting the reason into usage, a ReadUsage,
     where it did not.
@@ -67,7 +67,7 @@ def _correct_and_group_read(read, *, read_to_annot_transcript, annots,
     supported by introns that are weak strand evidence (unannotated, without a
     GT-AG motif) gets UNKNOWN_STRAND, to be resolved by gene identification.
 
-    With trust_strand, a spliced read keeps the strand of its alignment: an
+    With stranded, a spliced read keeps the strand of its alignment: an
     annotated transcript match on the other strand is not used, and junctions are
     corrected only from introns on the read's strand.
 
@@ -90,13 +90,13 @@ def _correct_and_group_read(read, *, read_to_annot_transcript, annots,
                                                          annots=annots, genome=genome,
                                                          sj_to_ends=sj_to_ends,
                                                          junction_corrector=junction_corrector,
-                                                         trust_strand=trust_strand,
+                                                         stranded=stranded,
                                                          check_motifs=check_motifs):
         return True
 
     # unannotated spliced: correct junctions and strand from intron support
     if readrec.juncs:
-        if junction_corrector.correct_readrec(readrec, trust_strand, genome if check_motifs else None):
+        if junction_corrector.correct_readrec(readrec, stranded, genome if check_motifs else None):
             _add_corrected_spliced_read(read, readrec, aligned_juncs, genome, sj_to_ends,
                                         junction_corrector.flank_window, from_annotation=False)
             return True
@@ -115,7 +115,7 @@ def filter_correct_group_reads(*, bam_file, region, read_to_annot_transcript,
                                annots, junction_corrector, genome,
                                quality, keep_sup, sj_to_ends, usage,
                                allow_outside_range=False,
-                               keep_single_exon=True, trust_strand=False, check_motifs=True, windows=None):
+                               keep_single_exon=True, stranded=False, check_motifs=True, windows=None):
     """Filter reads, correct splice junctions, and group by junction chain.  Given
     windows, ReadWindows, only the reads in them (fetch_reads).
     sj_to_ends is mutated in place.  The alignments read, those the filter passed and
@@ -133,7 +133,7 @@ def filter_correct_group_reads(*, bam_file, region, read_to_annot_transcript,
                                                sj_to_ends=sj_to_ends,
                                                genome=genome,
                                                keep_single_exon=keep_single_exon,
-                                               trust_strand=trust_strand,
+                                               stranded=stranded,
                                                check_motifs=check_motifs,
                                                usage=usage)
     usage.entered(read_usage.INTAKE, fetched, unit=read_usage.ALIGNMENT)

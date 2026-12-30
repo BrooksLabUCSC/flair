@@ -72,13 +72,13 @@ class JunctionCorrector:
             self._strong_strand_cache[key] = (donor, acceptor) == _CANONICAL_MOTIFS.get(intron.strand)
         return self._strong_strand_cache[key]
 
-    def correct_readrec(self, readrec, trust_strand=False, genome=None):
+    def correct_readrec(self, readrec, stranded=False, genome=None):
         """Correct a ReadRec's junctions and strand in place from intron support.
-        With trust_strand, the read's strand is kept and only introns on that strand
+        With stranded, the read's strand is kept and only introns on that strand
         (or of unknown strand) are used.  Otherwise, given the genome, a read whose
         introns are all weak strand evidence (see has_strong_strand) gets
         UNKNOWN_STRAND.  Returns True if corrected, False if there is no support."""
-        new_junctions, strand = _correct_junctions(self, readrec, trust_strand, genome)
+        new_junctions, strand = _correct_junctions(self, readrec, stranded, genome)
         if new_junctions is None:
             return False
         else:
@@ -197,16 +197,16 @@ def _determine_strand(readrec, intron_supports, is_strong=lambda intron: True):
         return UNKNOWN_STRAND
     return strand
 
-def _correct_junctions(corrector, readrec, trust_strand=False, genome=None):
+def _correct_junctions(corrector, readrec, stranded=False, genome=None):
     """Create a list of new junctions for a read and determine
     strand.  Returns (None, None) if can't be corrected or strands are inconsistent.
-    With trust_strand, the strand is the read's, and the introns used are all on it
+    With stranded, the strand is the read's, and the introns used are all on it
     or of unknown strand.  Otherwise, if the introns that are strong strand evidence
     (see JunctionCorrector.has_strong_strand) are all on one strand, but weak ones
     are on the other, the read is corrected again with only introns on the strong
     strand, as a weak intron on the other strand is not a plausible intron on the
     read's strand."""
-    if trust_strand:
+    if stranded:
         new_junctions, _ = _correct_junction_chain(corrector, readrec, readrec.strand)
         return (None, None) if new_junctions is None else (new_junctions, readrec.strand)
 

@@ -33,9 +33,15 @@ reads were not primed on poly(A).
 A read that is kept must also pass two tests:
 
 - ``--single_exon_support`` reads at the same clustered ends, 3 by default
-- a poly(A) consensus across the group giving it a strand, a group that gets none
-  being dropped; a single exon read's alignment has no strand, unless
-  ``--trust_strand`` or ``--directRNA`` states that the library is directional
+- a strand for the group, from a poly(A) consensus across its reads, from the
+  annotated single-exon transcripts it overlaps where no read has a tail, or from
+  the alignments with ``--stranded`` or ``--directRNA``, which state that the
+  library is directional; a group left without a strand is dropped
+  (:ref:`strand-label`)
+
+Reads whose poly(A) tails were removed before alignment, as a Kinnex library's are,
+need ``--stranded`` for their unannotated single-exon genes: see
+:ref:`library-options-label`.
 
 ``--annotation_reliant`` is gone.  Reads are aligned to the annotation's transcripts
 by default when a GTF is given with ``-f``, and ``--no_align_to_annot`` turns that

@@ -29,7 +29,7 @@ class _Corrector:
     def __init__(self, supported):
         self.supported, self.called = supported, False
 
-    def correct_readrec(self, readrec, trust_strand, genome):
+    def correct_readrec(self, readrec, stranded, genome):
         self.called = True
         return self.supported
 
@@ -40,7 +40,7 @@ def _correct(read, corrector, annots=ANNOTS):
     # matched to the transcript from its first junction to its first, 100 bases before it and 400 past
     _correct_and_group_read(read, read_to_annot_transcript={'r': (tid, 0, 100, 0, 400)}, annots=annots,
                             junction_corrector=corrector, sj_to_ends=sj_to_ends, genome=None,
-                            keep_single_exon=True, trust_strand=False, check_motifs=False,
+                            keep_single_exon=True, stranded=False, check_motifs=False,
                             usage=ReadUsage())
     ((chrom, juncs), isoform), = sj_to_ends.items()
     read_rec = isoform.reads[0]
@@ -99,7 +99,7 @@ def _flags(read, annotated, all_flags=False):
     sj_to_ends = {}
     _correct_and_group_read(read, read_to_annot_transcript={'r': ('TX', 0, 100, 0, 400)} if annotated else {},
                             annots=ANNOTS, junction_corrector=_Corrector(supported=True), sj_to_ends=sj_to_ends,
-                            genome=GENOME, keep_single_exon=True, trust_strand=False, check_motifs=False,
+                            genome=GENOME, keep_single_exon=True, stranded=False, check_motifs=False,
                             usage=ReadUsage())
     read_rec = next(iter(sj_to_ends.values())).reads[0]
     if all_flags:
@@ -139,7 +139,7 @@ def _grouped_with_usage(read, *, supported=True, keep_single_exon=True):
     grouped = _correct_and_group_read(read, read_to_annot_transcript={}, annots=ANNOTS,
                                       junction_corrector=_Corrector(supported=supported),
                                       sj_to_ends=sj_to_ends, genome=None,
-                                      keep_single_exon=keep_single_exon, trust_strand=False,
+                                      keep_single_exon=keep_single_exon, stranded=False,
                                       check_motifs=False, usage=usage)
     return grouped, sj_to_ends, [(row.stage, row.reason, row.count) for row in usage.rows()]
 

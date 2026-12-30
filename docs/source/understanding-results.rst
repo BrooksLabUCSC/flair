@@ -172,9 +172,10 @@ reasons under them, are ``flair transcriptome`` alone.
        rather than at its end.  ``--keep_internally_primed`` keeps these.
    * - ``strand_unresolved``
      - grouping
-     - Neither the read's junctions nor an annotated gene gave the strand.  An
-       annotation that covers the locus resolves it; ``--trust_strand`` takes the
-       strand of the alignment.
+     - Neither the read's junctions nor an annotated gene gave the strand.  For a
+       single-exon group, an annotated single-exon transcript it overlaps gives the
+       strand; ``--stranded`` takes the strand of the alignment.  See
+       :ref:`strand-label`.
    * - ``not_a_terminal_exon_fragment``
      - grouping
      - flair spliceevents only: an unspliced read that is a fragment of no annotated

@@ -17,10 +17,10 @@
                              [--event_support EVENT_SUPPORT]
                              [--event_frac_of_tot EVENT_FRAC_OF_TOT]
                              [--junc_frac_of_event JUNC_FRAC_OF_EVENT]
-                             [--quality QUALITY] [--trust_strand]
-                             [--trust_junctions] [--keep_supplementary]
-                             [--no_align_to_annot] [--temp_dir TEMP_DIR]
-                             [--keep_intermediate] [--read_discards]
+                             [--quality QUALITY] [--stranded] [--trust_junctions]
+                             [--keep_supplementary] [--no_align_to_annot]
+                             [--temp_dir TEMP_DIR] [--keep_intermediate]
+                             [--read_discards]
 
 .. rubric:: options
 
@@ -88,9 +88,9 @@
 
    minimum mapping quality of genomic alignments (default: 1)
 
-.. option:: --trust_strand
+.. option:: --stranded
 
-   trust the stranding of the input reads and do not attempt strand correction: reads keep the strand of their alignment, and spliced reads are corrected only with splice junctions on that strand, and are only assigned to transcripts on that strand
+   the reads are in their sense orientation, so each keeps the strand of its alignment and no strand correction is attempted: a spliced read is corrected only with splice junctions on that strand, and is assigned only to transcripts on that strand
 
 .. option:: --trust_junctions
 

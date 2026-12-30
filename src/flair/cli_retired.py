@@ -69,6 +69,7 @@ _ISOALLELES_NO_ANNOTATION = ("has been removed: flair isoalleles reads the isofo
 RETIRED_BY_COMMAND = {
     'transcriptome': {
         '--genomealignedbam': "is now -b, --genome_aligned_bam",
+        '--trust_strand': "is now --stranded: it states that the reads are in their sense orientation",
         '--query': _ALIGNED_READS,
         '-q': _ALIGNED_READS,
         '--reads': _ALIGNED_READS,
@@ -119,7 +120,7 @@ RETIRED_BY_COMMAND = {
         '-i': _ENDS_FROM_READS,
         '--no_gtf_end_adjustment': _ENDS_FROM_READS,
         '--nvrna': ("has been removed: correcting a read's strand against the annotation is what "
-                    "correction does, and --trust_strand and --directRNA keep the alignment's "
+                    "correction does, and --stranded and --directRNA keep the alignment's "
                     "strand instead"),
         '--mm2_args': "has been removed: the minimap2 runs are internal",
         '--longshot_bam': "has been removed: haplotypes come from flair isoalleles",
@@ -190,6 +191,7 @@ RETIRED_BY_COMMAND = {
     },
     'spliceevents': {
         '--annot': "is now -f, --gtf",
+        '--trust_strand': "is now --stranded: it states that the reads are in their sense orientation",
         '--junc_support': "is now --junction_support",
         '--keep_sup': "is now --keep_supplementary",
         '--noaligntoannot': "is now --no_align_to_annot",

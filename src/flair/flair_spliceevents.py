@@ -119,10 +119,10 @@ def add_subparser(subparsers):
                              "it in some sample.  Set to 0 for max recall (default: %(default)s)")
     parser.add_argument('--quality', type=int, default=1,
                         help='minimum mapping quality of genomic alignments (default: %(default)s)')
-    parser.add_argument('--trust_strand', action='store_true',
-                        help='trust the stranding of the input reads and do not attempt strand correction: '
-                             'reads keep the strand of their alignment, and spliced reads are corrected only '
-                             'with splice junctions on that strand, and are only assigned to transcripts '
+    parser.add_argument('--stranded', action='store_true',
+                        help='the reads are in their sense orientation, so each keeps the strand of its '
+                             'alignment and no strand correction is attempted: a spliced read is corrected '
+                             'only with splice junctions on that strand, and is assigned only to transcripts '
                              'on that strand')
     parser.add_argument('--trust_junctions', action='store_true',
                         help='trust the strand of every input splice junction for read correction, without '
@@ -201,7 +201,7 @@ def _correct_cluster_sample(args, cluster, work_dir, bamfile, genome, junction_c
     # depend on how many clusters the partition contains
     cluster_juncs = junction_corrector.subset_for_region(cluster.name, cluster.start, cluster.end)
     return sample_read_chains(cluster, work_dir, bamfile, genome, cluster_juncs, annots, cluster_terminal,
-                              no_align_to_annot=args.no_align_to_annot, trust_strand=args.trust_strand,
+                              no_align_to_annot=args.no_align_to_annot, stranded=args.stranded,
                               trust_junctions=args.trust_junctions, quality=args.quality,
                               keep_supplementary=args.keep_supplementary, usage=usage,
                               windows=windows)
@@ -218,7 +218,7 @@ def _correction_provenance(args, bamfile):
                              args.junction_bed, args.junction_star),
                       options={opt: getattr(args, opt)
                                for opt in ('ss_window', 'junction_support', 'quality',
-                                           'keep_supplementary', 'trust_strand', 'trust_junctions',
+                                           'keep_supplementary', 'stranded', 'trust_junctions',
                                            'no_align_to_annot', 'read_discards')}
                       | {'regions': sorted(str(region) for region in args.regions),
                          'region_bed': args.region_bed})

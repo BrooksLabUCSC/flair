@@ -256,6 +256,12 @@ REFSEQ_GENOME_FA = ${TI}/genome.refseq.fa
 ##
 BASIC_READS_FA = $I/basic.reads.fa
 BASIC_ANNOTATION = $I/basic.annotation.gtf
+# the basic annotation with one single-exon transcript added, over the single-exon
+# reads at chr12:25205245-25209840.  The annotation has no single-exon transcript of
+# its own, so nothing else reaches the stranding of a single-exon group from the
+# annotation (BrooksLabUCSC/flair#726)
+BASIC_SE_GENE_GTF = $I/basic.annotation.single-exon.gtf
+BASIC_SE_ANNOTATION = $O/basic.annotation.single-exon.gtf
 BASIC_SHORTREAD_JUNCTIONS = $I/basic.shortread_junctions.tab
 # the same junctions as a BED, which --junction_bed takes
 BASIC_SHORTREAD_JUNCTIONS_BED = $I/basic.shortread_junctions.bed
@@ -267,6 +273,12 @@ BASIC_DIFFSPLICE_MATRIX = $I/basic.counts_matrix.diffsplice.tsv
 # isoforms matching BASIC_DIFFSPLICE_MATRIX; test-collapse-annot.isoforms.bed
 # is a different generation of the data and does not match the counts
 BASIC_DIFFSPLICE_BED = $I/basic.isoforms.diffsplice.bed
+# the filter and batch tests of BrooksLabUCSC/flair#729: 24 synthetic genes over
+# eight samples in two batches, written by bin/make-diffsplice-filter-data, whose
+# docstring states what each gene's counts are for.  The basic data above has six
+# events in one batch, which no value of the four filters or --batch changes
+DIFFSPLICE_FILTERS_BED = $I/diffsplice_filters.isoforms.bed
+DIFFSPLICE_FILTERS_MATRIX = $I/diffsplice_filters.counts_matrix.tsv
 STRANDS_DIFFSPLICE_BED = $I/strands.isoforms.diffsplice.bed
 STRANDS_DIFFSPLICE_MATRIX = $I/strands.counts_matrix.diffsplice.tsv
 COLLAPSE_ANNOT_ISOFORMS_BED = $I/test-collapse-annot.isoforms.bed
@@ -1051,7 +1063,80 @@ test-diffexp-help: mkdirs
 # FLAIR DIFFSPLICE
 ###
 diffsplice-tests: test-diffsplice test-diffsplice-cond test-diffsplice-strands test-diffsplice-help test-diffsplice-compress \
-	test-diffsplice-keep-intermediate
+	test-diffsplice-keep-intermediate test-diffsplice-filters \
+	test-diffsplice-min-samps-gene-expr test-diffsplice-min-gene-expr \
+	test-diffsplice-min-feature-expr test-diffsplice-min-samps-feature-expr \
+	test-diffsplice-batch
+
+##
+# the four dmFilter options and --batch, over the synthetic genes of
+# DIFFSPLICE_FILTERS_MATRIX.  What a filter changes is which events DRIMSeq tests,
+# and no final table reports that: a final table holds the events under the
+# significance cut alone.  So each run keeps its intermediates and the events are
+# read from the results R wrote, which has a row per feature of every tested event.
+##
+define diffsplice_filters_run
+	rm -rf $O/$(1).tmp
+	mkdir -p $O/$(1).tmp
+	flair diffsplice --isoform_bed ${DIFFSPLICE_FILTERS_BED} --counts_matrix ${DIFFSPLICE_FILTERS_MATRIX} \
+	   --test --temp_dir $O/$(1).tmp --keep_intermediate $(2) -o $O/$(1)
+endef
+
+define diffsplice_tested_events
+	for type in alt3 alt5 es ir ; do \
+	    awk -v type=$$type -F'\t' 'NR > 1 {print type "\t" $$2}' \
+	       $O/$(1).tmp/*.intermediate/$${type}_A_v_B_drimseq_results.tsv ; \
+	done | sort -u > $O/$(1).tested_events.tsv
+endef
+
+# the events the default thresholds test: the strong and batch genes of each event
+# type, and the two whose counts are above the default filters
+test-diffsplice-filters: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,)
+	$(call diffsplice_tested_events,$@)
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_samps_gene_expr 4: the sparse_gene genes, which have counts in four samples
+# of eight, are tested where the default 6 leaves them out
+test-diffsplice-min-samps-gene-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_samps_gene_expr 4)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_gene_expr 8: the low_gene genes, twelve reads an event, are tested where the
+# default 15 leaves them out
+test-diffsplice-min-gene-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_gene_expr 8)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_feature_expr 6: the low_feature genes, whose exclusion has four reads, are
+# left out where the default 5 tests them
+test-diffsplice-min-feature-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_feature_expr 6)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --min_samps_feature_expr 5: the few_feature_samples genes, whose exclusion is
+# expressed in four samples, are left out where the default 3 tests them
+test-diffsplice-min-samps-feature-expr: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--min_samps_feature_expr 5)
+	$(call diffsplice_tested_events,$@)
+	! diff -q $E/test-diffsplice-filters.tested_events.tsv $O/$@.tested_events.tsv > /dev/null
+	$(call cmp_expect,$@.tested_events.tsv)
+
+# --batch: the batch term changes no event's place in the filter, so the same events
+# are tested, and every p-value DRIMSeq reports differs from the run without it
+test-diffsplice-batch: mkdirs ${DIFFSPLICE_FILTERS_BED} ${DIFFSPLICE_FILTERS_MATRIX}
+	$(call diffsplice_filters_run,$@,--batch)
+	$(call diffsplice_tested_events,$@)
+	$(call cmp_expect_named,$@.tested_events.tsv,test-diffsplice-filters.tested_events.tsv)
+	$(call diffsplice_filters_run,$@-nobatch,)
+	! diff -q $O/$@.tmp/*.intermediate/es_A_v_B_drimseq_results.tsv \
+	   $O/$@-nobatch.tmp/*.intermediate/es_A_v_B_drimseq_results.tsv > /dev/null
 
 test-diffsplice: mkdirs
 	flair diffsplice --isoform_bed $(BASIC_DIFFSPLICE_BED) --counts_matrix $(BASIC_DIFFSPLICE_MATRIX) --test -o $O/$@
@@ -1200,7 +1285,10 @@ test-diff-iso-usage-help: mkdirs
 # ##
 # # plot isoform usage
 # ##
-plot-usage-tests: test-plot-usage test-plot-usage-compress test-plot-usage-help
+PLOT_USAGE_PALETTE = $I/plot_usage.palette.txt
+
+plot-usage-tests: test-plot-usage test-plot-usage-compress test-plot-usage-palette \
+	test-plot-usage-help
 
 test-plot-usage: mkdirs
 	plot_isoform_usage $(TOME_ISOFORM_BED) $E/test-quantify.isoforms.counts.tsv FLG00000002 --min_reads 1 -o $O/$@
@@ -1213,6 +1301,22 @@ test-plot-usage-compress: mkdirs ${TI}/test-transcriptome.isoforms.bed.gz ${TI}/
 	file $O/$@_FLG00000002_usage.pdf | grep 'PDF document' >/dev/null
 	file $O/$@_FLG00000002_isoforms.pdf | grep 'PDF document' >/dev/null
 
+# --palette: six colors read from a file, which the plot is then drawn with.
+# bin/pdf-fill-colors reads the fill colors back out of the PDF, where matplotlib
+# leaves them in a compressed stream.  The same run without the option draws the
+# built-in colors, so the two color lists must differ.
+test-plot-usage-palette: mkdirs bin/pdf-fill-colors ${PLOT_USAGE_PALETTE}
+	plot_isoform_usage $(TOME_ISOFORM_BED) $E/test-quantify.isoforms.counts.tsv FLG00000002 --min_reads 1 \
+	   --palette ${PLOT_USAGE_PALETTE} -o $O/$@
+	plot_isoform_usage $(TOME_ISOFORM_BED) $E/test-quantify.isoforms.counts.tsv FLG00000002 --min_reads 1 \
+	   -o $O/$@-default
+	bin/pdf-fill-colors $O/$@_FLG00000002_usage.pdf > $O/$@.usage_colors.txt
+	bin/pdf-fill-colors $O/$@_FLG00000002_isoforms.pdf > $O/$@.isoform_colors.txt
+	bin/pdf-fill-colors $O/$@-default_FLG00000002_usage.pdf > $O/$@-default.usage_colors.txt
+	! diff -q $O/$@-default.usage_colors.txt $O/$@.usage_colors.txt > /dev/null
+	$(call cmp_expect,$@.usage_colors.txt)
+	$(call cmp_expect,$@.isoform_colors.txt)
+
 test-plot-usage-help: mkdirs
 	plot_isoform_usage --help > $O/$@.out
 	$(call cmp_expect_help,$@.out)
@@ -1222,7 +1326,7 @@ test-plot-usage-help: mkdirs
 ###
 
 transcriptome-tests: test-transcriptome test-transcriptome-directrna test-transcriptome-region test-transcriptome-readthrough-region test-transcriptome-lowannot test-transcriptome-noannot test-transcriptome-noannot-trust-junctions test-transcriptome-normends test-transcriptome-comprehensive test-transcriptome-comprehensive-basic test-transcriptome-ginormous-basic test-transcriptome-comprehensive-subsets \
-                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-trust-strand test-transcriptome-read-discards test-transcriptome-semicanonical test-transcriptome-intprimed-removed test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-no-trust-strand test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
+                    test-transcriptome-seg1 test-transcriptome-mutant-splice test-transcriptome-readthrough test-transcriptome-readthrough-gene test-transcriptome-nosubset test-transcriptome-filter-1.2X test-transcriptome-nopolya test-transcriptome-nopolya-stranded test-transcriptome-nopolya-annot-se test-transcriptome-read-discards test-transcriptome-semicanonical test-transcriptome-intprimed-removed test-transcriptome-keep-intprimed test-transcriptome-keep-intprimed-unstranded test-transcriptome-polyt test-transcriptome-shared-junc test-transcriptome-no-firstpass test-transcriptome-onechrom test-transcriptome-mult-ends \
 					test-transcriptome-seg1-badannot test-transcriptome-seg1-badannot-multends test-transcriptome-help \
 					test-transcriptome-keep-intermediate-no-temp-dir test-transcriptome-trust-ends-removed \
 					test-transcriptome-no-stringent-removed test-transcriptome-no-check-splice-removed \
@@ -1297,12 +1401,12 @@ test-transcriptome-comprehensive: mkdirs ${KRAS_MUT_SPLICE_BAM}
 # one.
 ##
 test-transcriptome-comprehensive-basic: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --single_exon_support 2 --filter comprehensive
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --single_exon_support 2 --filter comprehensive
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 test-transcriptome-ginormous-basic: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --single_exon_support 2 --filter ginormous
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --single_exon_support 2 --filter ginormous
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
@@ -1518,7 +1622,11 @@ ${DDX5_BYSUPPORT_BAM}: ${DDX5_READTHROUGH_BAM} ${DDX5_BYSUPPORT_DROP_READS}
 	samtools index $@
 
 # basic reads with poly(A) trimmed, keeping single-exon isoforms.  Without poly(A),
-# single-exon reads can only be stranded with --trust_strand, so compare these two
+${BASIC_SE_ANNOTATION}: ${BASIC_ANNOTATION} ${BASIC_SE_GENE_GTF}
+	@mkdir -p $O
+	cat ${BASIC_ANNOTATION} ${BASIC_SE_GENE_GTF} > $@.$$(hostname).$$$$.tmp && mv -f $@.$$(hostname).$$$$.tmp $@
+
+# single-exon reads can only be stranded with --stranded, so compare these two
 test-transcriptome-nopolya: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \
 	   --filter ginormous --single_exon_support 2
@@ -1528,9 +1636,22 @@ test-transcriptome-nopolya: mkdirs ${NOPOLYA_ALIGN_BAM}
 	$(call cmp_expect,$@.isoforms.fa)
 	$(call cmp_expect,$@.regions.bed)
 
-test-transcriptome-nopolya-trust-strand: mkdirs ${NOPOLYA_ALIGN_BAM}
+# a single-exon read group whose reads have no poly(A) tail takes the strand of an
+# annotated single-exon transcript it overlaps, BrooksLabUCSC/flair#726.  The second
+# run, on the annotation without that transcript, drops the group's 23 reads and
+# reports two isoforms fewer.
+test-transcriptome-nopolya-annot-se: mkdirs ${NOPOLYA_ALIGN_BAM} ${BASIC_SE_ANNOTATION}
+	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f ${BASIC_SE_ANNOTATION} -o $O/$@ --sample_name $@ \
+	   --filter ginormous --single_exon_support 2
+	$(diff_bed_gtf)
+	$(call cmp_expect,$@.isoforms.counts.tsv)
+	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f ${BASIC_ANNOTATION} -o $O/$@-no-annot-se --sample_name $@ \
+	   --filter ginormous --single_exon_support 2
+	! diff -q $O/$@-no-annot-se.isoforms.bed $O/$@.isoforms.bed > /dev/null
+
+test-transcriptome-nopolya-stranded: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \
-	   --filter ginormous --single_exon_support 2 --trust_strand
+	   --filter ginormous --single_exon_support 2 --stranded
 	$(diff_bed_gtf)
 	$(call cmp_expect_named,$@.aaseq.tsv,test-transcriptome.aaseq.tsv)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
@@ -1622,7 +1743,7 @@ test-transcriptome-keep-intermediate-no-temp-dir: mkdirs ${BASIC_ALIGN_BAM}
 # --read_discards was tested.
 ##
 test-transcriptome-read-discards: mkdirs ${BASIC_ALIGN_BAM}
-	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --read_discards
+	flair transcriptome -b ${BASIC_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --read_discards
 	$(call cmp_expect,$@.read_discards.tsv)
 	$(call cmp_expect,$@.read_usage.tsv)
 
@@ -1636,19 +1757,19 @@ test-transcriptome-read-discards: mkdirs ${BASIC_ALIGN_BAM}
 # nothing and these targets compared files byte-identical to test-transcriptome's.
 ##
 test-transcriptome-intprimed-removed: mkdirs ${INTPRIM_ALIGN_BAM}
-	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand \
+	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded \
 	   --filter ginormous --single_exon_support 2
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 test-transcriptome-keep-intprimed: mkdirs ${INTPRIM_ALIGN_BAM}
-	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --trust_strand --keep_internally_primed \
+	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --stranded --keep_internally_primed \
 	   --filter ginormous --single_exon_support 2
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
 
 ##
-# --keep_internally_primed without --trust_strand: single-exon groups are stranded by
+# --keep_internally_primed without --stranded: single-exon groups are stranded by
 # their poly(A) tails, and the added reads have none, so the isoform the target above
 # keeps is dropped here for being unstranded and this run gives the 9 isoforms of
 # test-transcriptome-intprimed-removed.  The added reads carry no tail because flair
@@ -1656,7 +1777,7 @@ test-transcriptome-keep-intprimed: mkdirs ${INTPRIM_ALIGN_BAM}
 # was clipped there; a read given a tail has minimap2 align it into that same genomic
 # A run, which moves the end.
 ##
-test-transcriptome-keep-intprimed-no-trust-strand: mkdirs ${INTPRIM_ALIGN_BAM}
+test-transcriptome-keep-intprimed-unstranded: mkdirs ${INTPRIM_ALIGN_BAM}
 	flair transcriptome -b ${INTPRIM_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ --keep_internally_primed \
 	   --filter ginormous --single_exon_support 2
 	$(diff_bed_gtf)
@@ -1667,7 +1788,7 @@ test-transcriptome-keep-intprimed-no-trust-strand: mkdirs ${INTPRIM_ALIGN_BAM}
 # their cluster's reads
 test-transcriptome-frac-support-0: mkdirs ${NOPOLYA_ALIGN_BAM}
 	flair transcriptome -b ${NOPOLYA_ALIGN_BAM} -g ${GENOME_FA} --junction_star ${BASIC_SHORTREAD_JUNCTIONS} -t 4 -f $(BASIC_ANNOTATION) -o $O/$@ --sample_name $@ \
-	   --filter ginormous --single_exon_support 2 --trust_strand --frac_support 0
+	   --filter ginormous --single_exon_support 2 --stranded --frac_support 0
 	$(diff_bed_gtf)
 	$(call cmp_expect,$@.aaseq.tsv)
 	$(call cmp_expect,$@.isoforms.counts.tsv)
@@ -2240,7 +2361,8 @@ spliceevents-tests: test-spliceevents test-spliceevents-extraannot test-spliceev
 		test-spliceevents-temp-dir test-spliceevents-keep-intermediate-with-temp-dir test-spliceevents-reuse-other-options \
 		test-spliceevents-conditions test-spliceevents-stop test-spliceevents-help \
 		test-spliceevents-semicanonical test-spliceevents-trust-junctions \
-		test-spliceevents-junction-support test-spliceevents-noalign \
+		test-spliceevents-junction-star test-spliceevents-junction-support \
+		test-spliceevents-noalign \
 		test-spliceevents-lowquality test-spliceevents-quality \
 		test-spliceevents-fusionreads test-spliceevents-keep-supplementary
 
@@ -2345,6 +2467,20 @@ test-spliceevents-trust-junctions: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_
 	   --junction_bed $O/$@.ip_junctions.bed --junction_support 2 --trust_junctions -o $O/$@
 	! diff -q $E/test-spliceevents-semicanonical.spliceevents.counts.tsv $O/$@.spliceevents.counts.tsv > /dev/null
 	$(call spliceevents_diff,$@)
+
+# the same junctions as a STAR SJ.out.tab, which is what --junction_star takes.  The
+# six result files must be test-spliceevents-semicanonical's: a run that did not read
+# the file would correct nothing and give the counts of a run with no junctions, which
+# those are not.  --junction_tab, the deprecated name, runs the same file again
+test-spliceevents-junction-star: mkdirs ${SEMICANON_ALIGN_BAM} ${SPLICEEVENTS_SEMICANON_MANIFEST} bin/intron-bed-to-star-sj
+	intron-prospector --genome-fasta=${GENOME_FA} --intron-bed6=$O/$@.ip_junctions.bed -C 0.0 ${SEMICANON_ALIGN_BAM}
+	bin/intron-bed-to-star-sj $O/$@.ip_junctions.bed $O/$@.SJ.out.tab.$$$$.tmp && mv -f $O/$@.SJ.out.tab.$$$$.tmp $O/$@.SJ.out.tab
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_star $O/$@.SJ.out.tab --junction_support 2 -o $O/$@
+	$(call spliceevents_diff_named,$@,test-spliceevents-semicanonical)
+	flair spliceevents --manifest ${SPLICEEVENTS_SEMICANON_MANIFEST} -g ${GENOME_FA} -t 4 -f $(BASIC_ANNOTATION) \
+	   --junction_tab $O/$@.SJ.out.tab --junction_support 2 -o $O/$@-deprecated
+	diff $O/$@.spliceevents.counts.tsv $O/$@-deprecated.spliceevents.counts.tsv
 
 # a support threshold above the GC-AG intron's 5 reads, which drops the intron that
 # --trust_junctions would take the strand from, and the junctions supported by fewer
